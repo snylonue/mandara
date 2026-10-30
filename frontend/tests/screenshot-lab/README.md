@@ -32,7 +32,7 @@ an isolated comparator.
 
 ## Coverage
 
-Twenty synthetic publications cover mixed-language text, variable font weights,
+Twenty-one synthetic publications cover mixed-language text, variable font weights,
 italic synthesis, ruby, bidi, emoji, vertical writing, inherited variables,
 pseudo-elements, counters, grid/flex/table layout, shadows/transforms/clipping,
 media queries and container units, raster/background/SVG images, EPUB semantic

@@ -21,6 +21,13 @@ export const fixtures = [
     body: '<p id="selection"><span class="prefix">Wide WWW iii 12345 Wide WWW iii 12345 Wide WWW iii 12345 Wide WWW iii 12345 Wide WWW iii 12345 Wide WWW iii 12345 </span><span id="start">选中的文字必须保持原来的字体、位置和换行。选中的文字必须保持原来的字体、位置和换行。选中的文字必须保持原来的字体、位置和换行。</span></p>',
   },
   {
+    id: "partial-ruby",
+    selection: "#selection",
+    range: { start: "#start", startOffset: 0, end: "#end", endOffset: 12 },
+    css: 'p{font-size:17px;line-height:1.75;text-indent:1em}.translation{opacity:.4}rt{font-size:.5em}',
+    body: '<p id="selection"><span id="start">「这是一段中日混排的截图测试，注音与字体都应当保持原样。</span>请保留换行与标点。」</p><p class="translation">「これは<ruby><rb>漢字</rb><rt>かんじ</rt></ruby>と<ruby>注音<rt>ちゅうおん</rt></ruby>の<ruby>表示<rt>ひょうじ</rt></ruby>テストです。<span id="end">最後の文字まで表示します。</span></p>',
+  },
+  {
     id: "vertical",
     css: "#capture{height:320px;writing-mode:vertical-rl;text-orientation:mixed}p{margin:0 0 0 18px}",
     body: "<p><ruby>纵排<rt>たてがき</rt></ruby>正文，标点与换行应当一致。</p><p>这是第二段。ABC 123 与日文「こんにちは」。</p><p>第三段包含<strong>强调</strong>和<em>斜体</em>。</p>",
