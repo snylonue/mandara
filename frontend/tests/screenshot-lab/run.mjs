@@ -133,7 +133,30 @@ async function nativeScreenshot(page, fixture, profile) {
   if (fixture.range) {
     const { clip, mask } = await page.evaluate(() => window.lab.nativeRange());
     const viewport = fixture.format === "txt" ? { x: 0, y: 0 } : await page.locator("iframe").boundingBox();
-    const png = PNG.sync.read(await page.screenshot({ clip: { ...clip, x: clip.x + viewport.x, y: clip.y + viewport.y }, animations: "disabled", caret: "hide" }));
+    const inner = fixture.format === "txt" ? page.mainFrame() : await (await page.locator("iframe").elementHandle()).contentFrame();
+    const scroll = await inner.evaluate(() => ({ x: window.scrollX, y: window.scrollY }));
+    const png = white(clip.width * profile.dpr, clip.height * profile.dpr);
+    // Tile long selections without resizing the reader or truncating at its viewport.
+    try {
+      for (let y = 0; y < clip.height;) {
+        const tile = await inner.evaluate(async ({ clip, scroll, y }) => {
+          window.scrollTo(scroll.x, clip.y + scroll.y + y);
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const top = clip.y + scroll.y + y - window.scrollY;
+          return { x: clip.x + scroll.x - window.scrollX, y: top, height: Math.min(clip.height - y, window.innerHeight - top) };
+        }, { clip, scroll, y });
+        if (tile.height <= 0) throw new Error("Native range tile lies outside the reading viewport");
+        const image = PNG.sync.read(await page.screenshot({
+          clip: { x: tile.x + viewport.x, y: tile.y + viewport.y, width: clip.width, height: tile.height },
+          animations: "disabled", caret: "hide",
+        }));
+        const height = Math.min(image.height, png.height - y * profile.dpr);
+        PNG.bitblt(image, png, 0, 0, Math.min(image.width, png.width), height, 0, y * profile.dpr);
+        y += tile.height;
+      }
+    } finally {
+      await inner.evaluate(scroll => window.scrollTo(scroll.x, scroll.y), scroll);
+    }
     // Native browser pixels are the oracle; the range mask defines only what may be disclosed.
     for (let y = 0; y < png.height; y++) for (let x = 0; x < png.width; x++) {
       const cssX = (x + 0.5) / profile.dpr, cssY = (y + 0.5) / profile.dpr;

@@ -28,6 +28,13 @@ export const fixtures = [
     body: '<p id="selection"><span id="start">「这是一段中日混排的截图测试，注音与字体都应当保持原样。</span>请保留换行与标点。」</p><p class="translation">「これは<ruby><rb>漢字</rb><rt>かんじ</rt></ruby>と<ruby>注音<rt>ちゅうおん</rt></ruby>の<ruby>表示<rt>ひょうじ</rt></ruby>テストです。<span id="end">最後の文字まで表示します。</span></p>',
   },
   {
+    id: "reader-reference-ruby",
+    selection: "#selection",
+    range: { start: "#start", startOffset: 0, end: "#end", endOffset: 12 },
+    css: '#capture{background:#f2ecd7;color:#403b2f}p{font-size:26px;line-height:1.75;margin:0 0 26px;text-indent:.5em}.translation{opacity:.4}rt{font-size:.5em}sup{font-size:.6em;line-height:0}',
+    body: '<p id="selection"><span id="start">「既然如此，我装作刚来日本的样子，去发布一些疯狂赞美日本料理、日本文化和日本漫画之类的视频怎么样？</span><sup>2</sup>吃着寿司然后用蹩脚的日语说『简直不敢相～信～有这么好吃的东西！』我觉得绝对会火的——♥」</p><p class="translation">「こうなったら、日本に来たばっかのフリして、日本食とか日本文化とか日本の漫画とか絶賛する動画を投稿していくのはどうかな？ お寿司食べてこんな<ruby>美味<rt>おい</rt></ruby>しいものがあるなんて信じられマセーンってカタコトで言うの！ <span id="end">絶対人気出ると思うー♥」</span></p>',
+  },
+  {
     id: "vertical",
     css: "#capture{height:320px;writing-mode:vertical-rl;text-orientation:mixed}p{margin:0 0 0 18px}",
     body: "<p><ruby>纵排<rt>たてがき</rt></ruby>正文，标点与换行应当一致。</p><p>这是第二段。ABC 123 与日文「こんにちは」。</p><p>第三段包含<strong>强调</strong>和<em>斜体</em>。</p>",

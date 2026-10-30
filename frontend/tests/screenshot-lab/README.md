@@ -32,7 +32,7 @@ an isolated comparator.
 
 ## Coverage
 
-Twenty-one synthetic publications cover mixed-language text, variable font weights,
+Twenty-two standalone publications cover mixed-language text, variable font weights,
 italic synthesis, ruby, bidi, emoji, vertical writing, inherited variables,
 pseudo-elements, counters, grid/flex/table layout, shadows/transforms/clipping,
 media queries and container units, raster/background/SVG images, EPUB semantic
@@ -69,6 +69,10 @@ production user data is required.
   CSS features whose ancestors must be retained. Keep the TXT application shell
   outside this boundary and composite its uniform background without importing
   its viewport clipping into the excerpt.
+- For retained ruby, compare text fragments in the serialized SVG foreignObject
+  with the native frame. Correct only uniform block-axis displacement of an intact
+  inline layer and verify every fragment again. Do not reposition individual ruby
+  annotations, change fonts, move block backgrounds, or conceal different wrapping.
 - Crop in page coordinates and mask partial ranges after layout. Original text
   shaping remains intact; unselected pixels are not included in the PNG.
 - Preserve measured zero-width scrollbar gutters in the SVG image environment.
@@ -313,4 +317,15 @@ position without disclosing the sibling. Run its production pixel gate with:
 ```sh
 LAB_BROWSERS=chromium LAB_CASES=partial-font-context \
 LAB_RENDERERS=current-passage,current-png LAB_ASSERT_CASES=partial-font-context npm test
+```
+
+The ruby regressions include partial cross-paragraph ranges, multiline faded
+Japanese translation, superscript footnotes, and vertical text. Native range
+references are tiled, including content below the original reader viewport.
+Run the font and ruby pixel gates together with:
+
+```sh
+LAB_BROWSERS=chromium LAB_RENDERERS=current-passage,current-png \
+LAB_CASES=partial-font-context,partial-ruby,reader-reference-ruby,ruby-bidi,vertical \
+LAB_ASSERT_CASES=partial-font-context,partial-ruby,reader-reference-ruby,ruby-bidi,vertical npm test
 ```

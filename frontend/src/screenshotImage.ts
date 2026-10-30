@@ -1,6 +1,7 @@
 import { snapdom } from "@zumer/snapdom";
 import { screenshotPixelRatio } from "./screenshotCanvas";
 import { screenshotGeometry } from "./screenshotGeometry";
+import { screenshotRuby } from "./screenshotRuby";
 import { waitForScreenshot } from "./screenshotTask";
 
 /** Image load is sufficient for drawing; decode() can stall even after SVG load. */
@@ -147,6 +148,7 @@ export async function rasterizeScreenshot(node: HTMLElement, options: {
   const { signal } = options;
   signal.throwIfAborted();
   const geometry = screenshotGeometry(signal);
+  const ruby = screenshotRuby(signal);
   const result = await waitForScreenshot(snapdom(node, {
     dpr: 1,
     scale: 1,
@@ -205,6 +207,14 @@ export async function rasterizeScreenshot(node: HTMLElement, options: {
           }
         }
         context.classCSS = (context.classCSS || "") + '[data-reader-overlay-scrollbar]::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}';
+        if (context.clone && nodes) ruby.track(context.clone, nodes);
+      },
+      async afterRender(context) {
+        if (!context.svgString) return;
+        const svg = await ruby.restore(context.svgString);
+        if (svg === context.svgString) return;
+        context.svgString = svg;
+        context.dataURL = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
       },
     }],
   }), signal).finally(() => geometry.release());
