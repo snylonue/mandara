@@ -210,6 +210,44 @@ it("removes the temporary frame if rasterization fails", async () => {
   expect(document.body.contains(frame)).toBe(false);
 });
 
+it("embeds unselected context families and subsets without expanding the disclosure range", async () => {
+  const doc = chapter();
+  doc.head.innerHTML = '<style>@font-face{font-family:main;src:url(data:font/woff2;base64,AA==);unicode-range:U+4E2D}@font-face{font-family:main;src:url(data:font/woff2;base64,AQ==);unicode-range:U+57FA}@font-face{font-family:context;src:url(data:font/woff2;base64,Ag==);unicode-range:U+57FA}</style>';
+  doc.body.innerHTML = '<p><span style="font-family:context">基</span><span style="font-family:main">基<span id="selected" style="font-family:main">中</span></span></p>';
+  const selected = doc.querySelector("#selected")!;
+  const range = doc.createRange();
+  range.setStart(selected.firstChild!, 0);
+  range.setEnd(selected.firstChild!, 1);
+  doc.getSelection()!.addRange(range);
+  const excerpt = selectedEpubContent(doc, doc.getSelection());
+  expect(excerpt.text).toBe("中");
+  vi.mocked(rasterizeScreenshot).mockResolvedValueOnce(document.createElement("canvas"));
+  const rendering = renderEpubScreenshot(excerpt.document!, 390, 12000, 740, undefined, excerpt.capture);
+  const loaded = loadCapture(390, 400);
+  const frame = document.querySelector<HTMLIFrameElement>('iframe[aria-hidden="true"]')!;
+  const rect = new DOMRect(80, 20, 17, 25);
+  Object.defineProperties(frame.contentWindow!.Range.prototype, {
+    getBoundingClientRect: { configurable: true, value: () => rect },
+    getClientRects: { configurable: true, value: () => [rect] },
+  });
+  const captured = frame.contentDocument!;
+  vi.spyOn(frame.contentWindow!, "scrollTo").mockImplementation(() => {});
+  for (const [index, rule] of (Array.from(captured.styleSheets[0].cssRules) as CSSFontFaceRule[]).entries()) {
+    const unicode = index === 0 ? "U+4E2D" : "U+57FA";
+    const original = rule.style.getPropertyValue.bind(rule.style);
+    vi.spyOn(rule.style, "getPropertyValue").mockImplementation(name => name === "unicode-range" ? unicode : original(name));
+  }
+  const load = vi.fn().mockResolvedValue([]);
+  Object.defineProperty(captured, "fonts", { value: { ready: Promise.resolve(), load } });
+  await loaded;
+  await rendering;
+  const options = vi.mocked(rasterizeScreenshot).mock.lastCall![1]!;
+  expect(options.fontEmbedCSS).toContain("font-family: context");
+  expect(options.fontEmbedCSS?.match(/@font-face/g)).toHaveLength(3);
+  expect(load).toHaveBeenCalledWith(expect.stringContaining("context"), expect.stringContaining("基基中"));
+  expect(options.mask).toEqual([{ x: 0, y: 0, width: 17, height: 25 }]);
+});
+
 it("embeds only used families and Unicode subsets, with deduplicated parallel requests", async () => {
   const faces = [
     ['book', '/assets/zh.woff2', 'U+6B63,U+6587'],

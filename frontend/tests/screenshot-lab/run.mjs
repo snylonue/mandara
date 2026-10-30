@@ -363,7 +363,10 @@ try {
     const type = { chromium, firefox, webkit }[name];
     let browser;
     try {
-      browser = await type.launch({ headless: true, timeout: 30000 });
+      browser = await type.launch({
+        headless: true, timeout: 30000,
+        executablePath: name === "chromium" ? process.env.CHROMIUM_EXECUTABLE : undefined,
+      });
       browsers.push({ name, version: browser.version() });
     } catch (error) {
       browsers.push({ name, error: String(error) });
@@ -605,6 +608,13 @@ try {
     }
   }
   console.log(JSON.stringify(await save(), null, 2));
+  for (const id of (process.env.LAB_ASSERT_CASES || "").split(",").filter(Boolean)) {
+    const rows = records.filter(r => r.case === id && ["current-passage", "current-png"].includes(r.renderer));
+    if (!rows.length || rows.some(r => r.status !== "ok" || !r.geometryMatch || r.changed !== 0)) {
+      console.error("Production pixel regression: " + id);
+      process.exitCode = 1;
+    }
+  }
   if (
     !records.some((r) => r.status === "ok") &&
     !boundaries.some((b) => b.results.some((r) => r.passed))

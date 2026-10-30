@@ -32,7 +32,7 @@ an isolated comparator.
 
 ## Coverage
 
-Nineteen synthetic publications cover mixed-language text, variable font weights,
+Twenty synthetic publications cover mixed-language text, variable font weights,
 italic synthesis, ruby, bidi, emoji, vertical writing, inherited variables,
 pseudo-elements, counters, grid/flex/table layout, shadows/transforms/clipping,
 media queries and container units, raster/background/SVG images, EPUB semantic
@@ -269,6 +269,8 @@ Optional environment variables:
 
 | Variable            | Purpose                                                  |
 | ------------------- | -------------------------------------------------------- |
+| CHROMIUM_EXECUTABLE | Optional installed Chromium executable                   |
+| LAB_ASSERT_CASES    | Require zero non-AA pixel differences and matching dimensions for specified production cases |
 | LAB_BROWSERS        | Comma-separated engines; default chromium,firefox,webkit |
 | LAB_CASES           | Comma-separated fixture IDs; default all                 |
 | LAB_PROFILE         | wide or narrow; default both                             |
@@ -299,6 +301,16 @@ LAB_OUTPUT=results/boundaries npm test
 Reports, native reference PNGs, output PNGs, diff PNGs, source measurements,
 selection-context comparisons, and browser diagnostics are written under the
 output directory. Dependencies and generated artifacts are ignored by Git.
-The command fails when no browser can produce a capture, or a boundary assertion
-fails. Pixel mismatches are diagnostic results, not an assertion that every
+The command fails when no browser can produce a capture, a boundary assertion
+fails, or a production case selected by `LAB_ASSERT_CASES` fails its pixel comparison.
+Other pixel mismatches remain diagnostic results, not an assertion that every
 candidate library should pass.
+
+The retained-font-context regression uses an embedded publisher font on an
+unselected, wrapping inline sibling. The selected text must retain its native
+position without disclosing the sibling. Run its production pixel gate with:
+
+```sh
+LAB_BROWSERS=chromium LAB_CASES=partial-font-context \
+LAB_RENDERERS=current-passage,current-png LAB_ASSERT_CASES=partial-font-context npm test
+```

@@ -14,6 +14,13 @@ export const fixtures = [
     body: '<p><ruby>汉字<rt>かんじ</rt></ruby>与<ruby>阅读<rt>yuè dú</rt></ruby>，强调<strong>粗体</strong>、<em>斜体</em>和<sup>上标</sup><sub>下标</sub>。</p><p dir="rtl">مرحبا بالعالم <bdi>中文 ABC 123</bdi> שלום עולם</p><p>表情 👩‍💻 👨‍👩‍👧‍👦 🇨🇳 é ﬃ 字符不能被拆开。</p>',
   },
   {
+    id: "partial-font-context",
+    selection: "#selection",
+    range: { start: "#start", startOffset: 0, end: "#start", endOffset: 63 },
+    css: '@font-face{font-family:ContextFont;src:url("/node_modules/@fontsource-variable/noto-serif-sc/files/noto-serif-sc-latin-wght-normal.woff2");font-weight:200 900}.prefix{font-family:ContextFont,serif}',
+    body: '<p id="selection"><span class="prefix">Wide WWW iii 12345 Wide WWW iii 12345 Wide WWW iii 12345 Wide WWW iii 12345 Wide WWW iii 12345 Wide WWW iii 12345 </span><span id="start">选中的文字必须保持原来的字体、位置和换行。选中的文字必须保持原来的字体、位置和换行。选中的文字必须保持原来的字体、位置和换行。</span></p>',
+  },
+  {
     id: "vertical",
     css: "#capture{height:320px;writing-mode:vertical-rl;text-orientation:mixed}p{margin:0 0 0 18px}",
     body: "<p><ruby>纵排<rt>たてがき</rt></ruby>正文，标点与换行应当一致。</p><p>这是第二段。ABC 123 与日文「こんにちは」。</p><p>第三段包含<strong>强调</strong>和<em>斜体</em>。</p>",

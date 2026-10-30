@@ -22,6 +22,8 @@ async function fontFaces(doc: Document, signal: AbortSignal, elements: Element[]
     fontFamilies(style.fontFamily).forEach(family => used.add(family));
     if (style.content && !["none", "normal"].includes(style.content)) text += style.content + "0123456789";
   }
+  // A long chapter repeats glyphs; subset matching needs each code point only once.
+  text = Array.from(new Set(text)).join("");
   function collect(rules: CSSRuleList): string[] {
     return Array.from(rules).flatMap(rule => {
       if (rule.type === CSSRule.FONT_FACE_RULE) {
@@ -93,26 +95,32 @@ export function renderEpubScreenshot(source: string, width: number, maxHeight: n
       }
       const target = whole || selected as Element;
       const elements = [target, ...target.querySelectorAll("*")].filter(node => !range || range.intersectsNode(node));
-      const fontEmbedCSS = await screenshotStep("embedFonts", () => fontFaces(doc, signal, elements, range?.toString() || doc.body.textContent || ""), signal);
+      const scope = capture ? screenshotRoot(doc, capture) : doc.body;
+      // Unselected inline siblings still shape and wrap the selected text. Embed
+      // fonts for the retained paint context, not only the disclosure range.
+      const fontRoot = scope === doc.documentElement ? doc.body : scope;
+      const fontElements = [fontRoot, ...fontRoot.querySelectorAll("*")];
+      for (let ancestor = fontRoot.parentElement; ancestor && scope.contains(ancestor); ancestor = ancestor.parentElement) fontElements.push(ancestor);
+      const fontText = fontRoot.textContent || "";
+      const fontEmbedCSS = await screenshotStep("embedFonts", () => fontFaces(doc, signal, fontElements, fontText), signal);
       const fonts = doc.createElement("style");
       fonts.textContent = fontEmbedCSS;
       doc.head.append(fonts);
       await screenshotStep("loadFonts", async () => {
         await doc.fonts?.ready;
         const requests = new Map<string, Promise<FontFace[]> | undefined>();
-        const sample = (range?.toString() || doc.body.textContent || "") + "0123456789";
-        for (const node of elements) for (const pseudo of [null, "::before", "::after", "::marker", "::first-letter"]) {
+        const sample = fontText + "0123456789";
+        for (const node of fontElements) for (const pseudo of [null, "::before", "::after", "::marker", "::first-letter"]) {
           const style = getComputedStyle(node, pseudo);
           if (!style.fontFamily) continue;
           const font = style.font || [style.fontStyle, style.fontWeight, style.fontSize, style.fontFamily].filter(Boolean).join(" ");
-          const text = sample + (pseudo ? style.content || "" : "");
-          const key = font + "\0" + text;
-          if (!requests.has(key)) requests.set(key, doc.fonts?.load(font, text));
+          const content = pseudo ? style.content || "" : "";
+          const key = font + "\0" + content;
+          if (!requests.has(key)) requests.set(key, doc.fonts?.load(font, sample + content));
         }
         await Promise.all(requests.values());
       }, signal);
       const resourceElements = [...elements];
-      const scope = capture ? screenshotRoot(doc, capture) : doc.body;
       for (let ancestor = target.parentElement; ancestor && scope.contains(ancestor); ancestor = ancestor.parentElement) resourceElements.push(ancestor);
       const images = await screenshotStep("loadImages", async () => {
         await Promise.all([
