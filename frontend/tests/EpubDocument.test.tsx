@@ -128,7 +128,7 @@ it("retains only selection endpoints until capture and clears them on deselectio
 function glyphRule(doc: Document) {
   const sheet = doc.head.querySelector("style")!.sheet!;
   return Array.from(sheet.cssRules).find((rule) =>
-    (rule as CSSStyleRule).selectorText === ":where(img.gaiji)") as CSSStyleRule | undefined;
+    (rule as CSSStyleRule).selectorText === ":where(img).gaiji") as CSSStyleRule | undefined;
 }
 
 it.each(["horizontal-tb", "vertical-rl"])("provides text-sized inline gaiji defaults in %s documents", (mode) => {
@@ -150,6 +150,26 @@ it.each(["horizontal-tb", "vertical-rl"])("provides text-sized inline gaiji defa
   expect((doc.head.querySelector("style")!.sheet!.cssRules[0] as CSSStyleRule).style.fontSize).toBe("28px");
   expect(glyphRule(doc)!.style.height).toBe("1em");
   expect(doc.head.querySelectorAll("style")).toHaveLength(2);
+});
+
+it.each(["horizontal-tb", "vertical-rl"])("keeps gaiji text-sized despite generic image rules in %s documents", (mode) => {
+  const publisher = "img{max-width:100%;height:auto}";
+  const content = `<!doctype html><html><head><style>${publisher}</style></head>
+    <body style="writing-mode:${mode}"><p>正文<span><img class="gaiji" width="128" height="128" src="/api/images/glyph"></span>→正文</p>
+    <img class="illustration" width="1200" height="1800" src="/api/images/illustration"></body></html>`;
+  const { doc, rerender } = load(content);
+  const glyph = doc.querySelector(".gaiji")!;
+  for (const fontSize of [20, 28]) {
+    rerender(<EpubDocument {...props} content={content} settings={{ ...settings, fontSize }} />);
+    const style = doc.defaultView!.getComputedStyle(glyph);
+    expect(style.height).toBe(fontSize + "px");
+    expect(style.display).toBe("inline");
+    expect(style.verticalAlign).toBe("baseline");
+    expect(doc.defaultView!.getComputedStyle(doc.querySelector(".illustration")!).height).toBe("auto");
+  }
+  expect(glyph.getAttribute("width")).toBe("128");
+  expect(glyph.getAttribute("height")).toBe("128");
+  expect(doc.head.querySelectorAll("style")[1].textContent).toBe(publisher);
 });
 
 it("reuses structural defaults and font rules across typography and theme changes", () => {
@@ -178,13 +198,17 @@ it("reuses structural defaults and font rules across typography and theme change
   } finally { clone.mockRestore(); scan.mockRestore(); }
 });
 
-it("places zero-specificity glyph defaults before publication styles without rewriting markup", () => {
-  const publisher = ":where(img.gaiji){height:2em;vertical-align:middle}";
+it.each([".gaiji", "img.gaiji", ":where(img).gaiji"])("preserves publisher glyph styling with %s without rewriting markup", (selector) => {
+  const publisher = selector + "{height:2em;vertical-align:middle}img{height:auto}";
   const { doc } = load(`<!doctype html><html><head><style>${publisher}</style></head>
-    <body><p>正文<img class="gaiji" style="height:3em" src="/api/images/glyph"></p></body></html>`);
+    <body><p>正文<img class="gaiji" src="/api/images/glyph"><img class="gaiji" style="height:3em" src="/api/images/glyph"></p></body></html>`);
   expect(glyphRule(doc)).toBeDefined();
+  const [styled, inline] = doc.querySelectorAll(".gaiji");
+  expect(doc.defaultView!.getComputedStyle(styled).height).toBe("40px");
+  expect(doc.defaultView!.getComputedStyle(styled).verticalAlign).toBe("middle");
+  expect(doc.defaultView!.getComputedStyle(inline).height).toBe("60px");
   expect(doc.head.querySelectorAll("style")[1].textContent).toBe(publisher);
-  expect(doc.querySelector(".gaiji")!.getAttribute("style")).toBe("height:3em");
+  expect(inline.getAttribute("style")).toBe("height:3em");
 });
 
 it("updates frame theme defaults without sampling animated colors or changing publisher effects", () => {

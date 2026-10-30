@@ -124,8 +124,9 @@ export function EpubDocument({ content, title, settings, onFraction, onReady, on
       }
       // Bound both physical axes, including horizontally overflowing vertical text.
       css += " :where(img){max-width:calc(100vw - 3em);max-height:calc(100vh - 3em);width:auto;height:auto}";
-      // Gaiji remain inline glyphs; publisher rules still take precedence.
-      css += " :where(img.gaiji){display:inline;width:auto;height:1em;vertical-align:baseline}";
+      // Beat generic img resets, but let later publisher .gaiji rules and inline
+      // styles override glyph sizing. Keep the type selector at zero specificity.
+      css += " :where(img).gaiji{display:inline;width:auto;height:1em;vertical-align:baseline}";
     }
     defaults.textContent = css;
     doc.head.prepend(defaults);
