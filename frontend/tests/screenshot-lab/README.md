@@ -2,8 +2,8 @@
 
 This is an isolated diagnostic suite, not a replacement screenshot implementation.
 Comparator-only dependencies belong to this directory and do not enter the production
-frontend bundle. SnapDOM is also a production dependency; html-to-image is now only
-an isolated comparator.
+frontend bundle. Production capture serializes native document CSS; SnapDOM and
+the other screenshot libraries remain isolated comparators.
 
 ## Method
 
@@ -32,7 +32,7 @@ an isolated comparator.
 
 ## Coverage
 
-Twenty-two standalone publications cover mixed-language text, variable font weights,
+Twenty-four standalone publications cover mixed-language text, variable font weights,
 italic synthesis, ruby, bidi, emoji, vertical writing, inherited variables,
 pseudo-elements, counters, grid/flex/table layout, shadows/transforms/clipping,
 media queries and container units, raster/background/SVG images, EPUB semantic
@@ -59,32 +59,35 @@ production user data is required.
 - Snapshot the complete inert document, CSSOM rules, stylesheet state, original
   viewport, publication boundary, scroll positions, and range endpoint paths.
   Removing unselected siblings before layout changes selectors and counters.
-- Restore that context in an isolated frame, embed and load the required fonts,
-  then let SnapDOM freeze computed presentation. Do not replay publication CSS
-  against its synthetic pseudo-elements. Rewrite SVG image references only after
-  attribute selectors have been evaluated. Preflight CSS, HTML, and SVG image
-  resources with the frame's origin policy and an abort signal, including missing
-  backgrounds that SnapDOM otherwise drops silently.
+- Restore that context in an isolated frame and embed the complete paint-context
+  fonts. Freeze selector matches through native CSSOM markers while preserving
+  declarations, cascade specificity, inheritance and native pseudo-elements.
+  Do not flatten unitless line heights or inherited currentColor into used pixels.
+  Preflight CSS, HTML and SVG resources before rewriting clone attributes or URLs.
+  Keep native UA paint defaults below author layers, including hyperlink styling.
 - Preserve the complete publication paint tree instead of maintaining a list of
   CSS features whose ancestors must be retained. Keep the TXT application shell
   outside this boundary and composite its uniform background without importing
   its viewport clipping into the excerpt.
-- For retained ruby, compare text fragments in the serialized SVG foreignObject
-  with the native frame. Correct only uniform block-axis displacement of an intact
-  inline layer and verify every fragment again. Do not reposition individual ruby
-  annotations, change fonts, move block backgrounds, or conceal different wrapping.
+- Compare every retained element box and individual text-node fragment with the
+  native frame, without a markup-presence gate. Preserve the original viewport.
+  Correct verified uniform inline-flow displacement without changing existing
+  element ancestry or counter scopes. Align generated inline paint with that flow.
+  Recheck all boxes and text runs and reject reflow or unmatched geometry instead
+  of returning a silently incorrect image. Reader typography is never changed.
 - Crop in page coordinates and mask partial ranges after layout. Original text
   shaping remains intact; unselected pixels are not included in the PNG.
 - Preserve measured zero-width scrollbar gutters in the SVG image environment.
   Retain CSS dimensions separately from rounded, budget-limited device pixels.
-- Treat renderer fallback/resource warnings as failures rather than silently
-  incomplete exports. The advisory reconcile-risk warning is not a resource
-  fallback and is not, by itself, an export failure.
+- Treat missing resources, reflow and failed layout contracts as export failures.
 
 The lab records pixel mismatches; a successful diagnostic command does **not**
 mean every capture is exact. Inspect summary.json and per-case diffs. In particular,
-SnapDOM 3.4's generated-content/first-letter combination and small long-text/TXT
-raster differences remain explicit fidelity limitations, not normalized baselines.
+generated-content/first-letter, fractional superscript/inline-flow combinations,
+and small TXT/nested-CSS raster differences remain explicit fidelity limitations,
+not normalized baselines. A satisfied box/text geometry contract is not proof of
+identical glyph painting; the mixed generated-content regression exercises this.
+A printed 0.000% is rounded and must not be mistaken for zero changed pixels.
 No universal browser/CSS fidelity guarantee is implied.
 
 ## Run
@@ -322,10 +325,23 @@ LAB_RENDERERS=current-passage,current-png LAB_ASSERT_CASES=partial-font-context 
 The ruby regressions include partial cross-paragraph ranges, multiline faded
 Japanese translation, superscript footnotes, and vertical text. Native range
 references are tiled, including content below the original reader viewport.
-Run the font and ruby pixel gates together with:
+For a focused font/annotation diagnosis, run:
 
 ```sh
 LAB_BROWSERS=chromium LAB_RENDERERS=current-passage,current-png \
 LAB_CASES=partial-font-context,partial-ruby,reader-reference-ruby,ruby-bidi,vertical \
 LAB_ASSERT_CASES=partial-font-context,partial-ruby,reader-reference-ruby,ruby-bidi,vertical npm test
 ```
+
+The full production gate must not select only passing font or annotation cases:
+
+
+```sh
+LAB_BROWSERS=chromium LAB_RENDERERS=current-passage,current-png \
+LAB_ASSERT_CASES="$(node --input-type=module -e 'import { fixtures } from "./fixtures.mjs"; console.log(fixtures.filter(f => f.id !== "missing-image").map(f => f.id).join(","))')" npm test
+```
+
+This includes all positive fixtures, both profiles and both production stages.
+The missing-image fixture must reject rather than return incomplete pixels.
+The strict gate intentionally fails on the unresolved raster differences described
+above; a passing unit suite or diagnostic process is not a substitute for this gate.

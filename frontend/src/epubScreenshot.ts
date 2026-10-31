@@ -22,21 +22,33 @@ async function fontFaces(doc: Document, signal: AbortSignal, elements: Element[]
     fontFamilies(style.fontFamily).forEach(family => used.add(family));
     if (style.content && !["none", "normal"].includes(style.content)) text += style.content + "0123456789";
   }
+  // Generated counters and markers are not exposed as resolved DOM text.
+  // Keep their actually loaded subsets as well as those found in textContent.
+  elements[0]?.getBoundingClientRect();
+  await waitForScreenshot(Promise.resolve(doc.fonts?.ready), signal);
+  const loaded = new Set(Array.from(doc.fonts || []).filter(face => face.status === "loaded").flatMap(face =>
+    fontFamilies(face.family).map(family => family + "|" + face.unicodeRange.toUpperCase().replace(/\s/g, ""))));
   // A long chapter repeats glyphs; subset matching needs each code point only once.
   text = Array.from(new Set(text)).join("");
   function collect(rules: CSSRuleList): string[] {
     return Array.from(rules).flatMap(rule => {
+      if (rule.type === CSSRule.MEDIA_RULE && !doc.defaultView!.matchMedia((rule as CSSMediaRule).conditionText).matches) return [];
+      if (rule.type === CSSRule.SUPPORTS_RULE && !doc.defaultView!.CSS.supports((rule as CSSSupportsRule).conditionText)) return [];
       if (rule.type === CSSRule.FONT_FACE_RULE) {
         const style = (rule as CSSFontFaceRule).style;
         return fontFamilies(style.getPropertyValue("font-family")).some(family => used.has(family))
-          && includesText(style.getPropertyValue("unicode-range"), text) ? [rule.cssText] : [];
+          && (includesText(style.getPropertyValue("unicode-range"), text) || fontFamilies(style.getPropertyValue("font-family")).some(family => loaded.has(family + "|" + (style.getPropertyValue("unicode-range") || "U+0-10FFFF").toUpperCase().replace(/\s/g, "")))) ? [rule.cssText] : [];
       }
-      return "cssRules" in rule ? collect((rule as CSSGroupingRule).cssRules) : [];
+      if (!("cssRules" in rule)) return [];
+      const children = collect((rule as CSSGroupingRule).cssRules);
+      if (!children.length) return [];
+      if (rule.type === CSSRule.MEDIA_RULE || rule.type === CSSRule.SUPPORTS_RULE) return children;
+      return [rule.cssText.slice(0, rule.cssText.indexOf("{")) + "{" + children.join("\n") + "}"];
     });
   }
   // Explicit CSS avoids cross-realm discovery losing descendant fonts in an iframe.
   // Embed self-hosted reader fonts as well as the publication's existing data URLs.
-  let css = Array.from(doc.styleSheets).flatMap(sheet => collect(sheet.cssRules)).join("\n");
+  let css = Array.from(doc.styleSheets).filter(sheet => !sheet.disabled && (!sheet.media?.mediaText || doc.defaultView!.matchMedia(sheet.media.mediaText).matches)).flatMap(sheet => collect(sheet.cssRules)).join("\n");
   const resources = new Map<string, Promise<string>>();
   const urls = Array.from(css.matchAll(/url\(\s*['"]?([^'"\)]+)['"]?\s*\)/g));
   await Promise.all(urls.map(async ([, value]) => {

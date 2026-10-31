@@ -338,3 +338,29 @@ it("preloads generated-content fonts, not just the normal text face, before meas
   await pending; await rendering;
   expect(load).toHaveBeenCalledWith("700 24px ornament", expect.stringContaining("〔注〕"));
 });
+
+it.each(["media", "supports"])("does not embed inactive %s font rules from a fallback family", async kind => {
+  const conditional = kind === "media" ? "@media (min-width:10000px)" : "@supports (display:unsupported-value)";
+  const html = '<html><head><style>' + conditional + '{@font-face{font-family:inactive;src:url(/missing-font.woff2)}}@font-face{font-family:book;src:url(data:font/woff2;base64,AA==)}p{font-family:inactive,book}</style></head><body><p>正文</p></body></html>';
+  vi.mocked(rasterizeScreenshot).mockResolvedValue(document.createElement("canvas"));
+  const pending = renderEpubScreenshot(html, 772, { title: "书名", text: "正文" }, false);
+  const { doc } = await loadCapture();
+  Object.defineProperty(doc.defaultView!, "matchMedia", { value: () => ({ matches: false }) });
+  Object.defineProperty(doc.defaultView!, "CSS", { value: { supports: () => false } });
+  await pending;
+  const css = vi.mocked(rasterizeScreenshot).mock.lastCall![1].fontEmbedCSS!;
+  expect(css).toContain("font-family: book"); expect(css).not.toContain("inactive");
+});
+
+it("embeds a native loaded subset used by generated content even without its glyph in textContent", async () => {
+  const html = '<html><head><style>@font-face{font-family:book;src:url(data:font/woff2;base64,AA==);unicode-range:U+4E2D}@font-face{font-family:book;src:url(data:font/woff2;base64,AQ==);unicode-range:U+03B1}p{font-family:book}</style></head><body><p>中</p></body></html>';
+  vi.mocked(rasterizeScreenshot).mockResolvedValue(document.createElement("canvas"));
+  const pending = renderEpubScreenshot(html, 772, { title: "书名", text: "中" }, false);
+  const { doc } = await loadCapture();
+  const rule = doc.styleSheets[0].cssRules[1] as CSSFontFaceRule;
+  Object.defineProperty(doc, "fonts", { value: { ready: Promise.resolve(), load: async () => [], *[Symbol.iterator]() {
+    yield { status: "loaded", family: "book", unicodeRange: rule.style.getPropertyValue("unicode-range") };
+  } } });
+  await pending;
+  expect(vi.mocked(rasterizeScreenshot).mock.lastCall![1].fontEmbedCSS?.match(/@font-face/g)).toHaveLength(2);
+});

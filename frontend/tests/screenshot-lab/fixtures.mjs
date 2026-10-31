@@ -117,6 +117,16 @@ export const fixtures = [
     body: '<h2>夜间主题</h2><p>深色背景上的文字与<a href="#">链接颜色</a>。</p><blockquote>引用的颜色、边框和间距。</blockquote>',
   },
   {
+    id: "generated-inline-context",
+    css: '#capture{font-size:17px;line-height:1.75;counter-reset:step 4}p::before{counter-increment:step;content:counter(step)"、";color:#356}p::after{content:"〔" counter(note) "〕";color:#287}.inline-counter{counter-reset:note 7}.faded{opacity:.55}',
+    body: '<p>前文保留编号和行高。</p><p><span class="inline-counter">继承计数状态，</span><ruby>美味<rt>おい</rt></ruby>的<span class="faded" lang="ja">日本語も同じ行にあります。</span>脚注<sup>2</sup>。</p><p>后文编号不能被快照节点改变。</p>',
+  },
+  {
+    id: "native-css-context",
+    css: '@layer publication{#capture{--active-ink:#743;color:var(--active-ink);line-height:1.65}p{font-size:1.05em;span{color:#276}}@media(min-resolution:2dppx){#capture{--active-ink:#247}}@supports(display:grid){p{letter-spacing:.02em}}a{color:var(--active-ink);text-decoration:underline dotted}img[src="/api/images/lab.png"]{border:3px solid #a76}}',
+    body: '<style media="(min-resolution:2dppx)">strong{color:#862}</style><p>原生层叠与<span lang="ja">継承された日本語</span>。</p><p><strong>条件样式</strong>和<a href="#chapter">链接颜色</a>。</p><img width="96" height="64" src="/api/images/lab.png">',
+  },
+  {
     id: "missing-image",
     broken: true,
     body: '<p>缺失资源：记录报错还是静默缺图。</p><img width="96" height="64" alt="缺失插图" src="/api/images/missing.png">',

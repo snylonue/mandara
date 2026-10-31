@@ -1,7 +1,5 @@
-import { snapdom } from "@zumer/snapdom";
+import { screenshotDocument } from "./screenshotDocument";
 import { screenshotPixelRatio } from "./screenshotCanvas";
-import { screenshotGeometry } from "./screenshotGeometry";
-import { screenshotRuby } from "./screenshotRuby";
 import { waitForScreenshot } from "./screenshotTask";
 
 /** Image load is sufficient for drawing; decode() can stall even after SVG load. */
@@ -67,7 +65,7 @@ function imageURLs(css: string, replace: (url: string) => string): string {
   });
 }
 
-/** Preflight resources explicitly: SnapDOM silently drops some missing CSS images. */
+/** Preflight every selected resource before serialization rather than accepting missing paint. */
 export async function prepareScreenshotImages(elements: Element[], signal: AbortSignal): Promise<Map<string, string>> {
   const references = new Set<string>(), cssImages = new Set<string>();
   const add = (reference: string | null) => {
@@ -134,7 +132,7 @@ function paintReady(signal: AbortSignal): Promise<void> {
 
 export interface ScreenshotRect { x: number; y: number; width: number; height: number }
 
-/** Freeze presentation with SnapDOM; own decoding, cancellation and allocation limits. */
+/** Serialize native presentation; own decoding, cancellation and allocation limits. */
 export async function rasterizeScreenshot(node: HTMLElement, options: {
   width: number;
   height: number;
@@ -147,80 +145,16 @@ export async function rasterizeScreenshot(node: HTMLElement, options: {
 }): Promise<HTMLCanvasElement> {
   const { signal } = options;
   signal.throwIfAborted();
-  const geometry = screenshotGeometry(signal);
-  const ruby = screenshotRuby(signal);
-  const result = await waitForScreenshot(snapdom(node, {
-    dpr: 1,
-    scale: 1,
-    embedFonts: false,
-    clip: options.clip,
-    // Computed presentation is frozen; replaying publisher CSS restyles synthetic pseudo nodes.
-    filter: element => {
-      if (["HEAD", "STYLE", "SCRIPT"].includes(element.nodeName)) return false;
-      if (options.clip) geometry.track(element);
-      return true;
-    },
-    filterMode: "remove",
-    plugins: [{
-      name: "reader-screenshot",
-      beforeClone() { signal.throwIfAborted(); },
-      afterClone(context) {
-        signal.throwIfAborted();
-        if (context.clone) geometry.restore(context.clone);
-        // Rewrite resources only after computed styles and attribute selectors have been frozen.
-        const replace = (url: string) => options.images?.get(url) || url;
-        context.classCSS = imageURLs(context.classCSS || "", replace);
-        for (const image of [context.clone, ...context.clone?.querySelectorAll("*") || []]) {
-          if (!image) continue;
-          const source = (context.nodeMap as Map<Element, HTMLImageElement> | undefined)?.get(image);
-          const chosen = source?.localName === "img" && options.images?.get(source.currentSrc);
-          if (chosen) { image.setAttribute("src", chosen); image.removeAttribute("srcset"); }
-          if (image.hasAttribute("style")) image.setAttribute("style", imageURLs(image.getAttribute("style")!, replace));
-          for (const attribute of ["src", "href", "xlink:href"]) {
-            const reference = image.getAttribute(attribute);
-            const embedded = reference && options.images?.get(reference);
-            if (embedded) {
-              image.removeAttribute(attribute);
-              if (attribute === "xlink:href") image.setAttributeNS("http://www.w3.org/1999/xlink", attribute, embedded);
-              else image.setAttribute(attribute, embedded);
-              if (attribute === "src") image.removeAttribute("srcset");
-            }
-          }
-        }
-      },
-      beforeRender(context) {
-        signal.throwIfAborted();
-        context.fontsCSS = options.fontEmbedCSS || "";
-        context.clone?.setAttribute("xmlns:epub", "http://www.idpf.org/2007/ops");
-        // SVG images use a different scrollbar environment. Do not invent reserved gutters
-        // when the source uses overlay/hidden scrollbars (including headless Chromium).
-        const nodes = context.nodeMap as Map<HTMLElement, HTMLElement> | undefined;
-        if (nodes) for (const [clone, source] of nodes) {
-          if (source.namespaceURI !== "http://www.w3.org/1999/xhtml") continue;
-          const style = source.ownerDocument.defaultView!.getComputedStyle(source);
-          if (![style.overflowX, style.overflowY, style.overflow].some(value => value === "auto" || value === "scroll")) continue;
-          const borderX = (parseFloat(style.borderLeftWidth) || 0) + (parseFloat(style.borderRightWidth) || 0);
-          const borderY = (parseFloat(style.borderTopWidth) || 0) + (parseFloat(style.borderBottomWidth) || 0);
-          if (source.offsetWidth - source.clientWidth - borderX < 1 && source.offsetHeight - source.clientHeight - borderY < 1) {
-            clone.style.setProperty("scrollbar-width", "none", "important");
-            clone.setAttribute("data-reader-overlay-scrollbar", "");
-          }
-        }
-        context.classCSS = (context.classCSS || "") + '[data-reader-overlay-scrollbar]::-webkit-scrollbar{display:none!important;width:0!important;height:0!important}';
-        if (context.clone && nodes) ruby.track(context.clone, nodes);
-      },
-      async afterRender(context) {
-        if (!context.svgString) return;
-        const svg = await ruby.restore(context.svgString);
-        if (svg === context.svgString) return;
-        context.svgString = svg;
-        context.dataURL = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);
-      },
-    }],
-  }), signal).finally(() => geometry.release());
+  const resource = (reference: string) => {
+    const direct = options.images?.get(reference);
+    if (direct || !reference || reference.startsWith("#") || reference.startsWith("data:")) return direct || reference;
+    return options.images?.get(new URL(reference, node.ownerDocument.baseURI).href) || reference;
+  };
+  const result = await waitForScreenshot(screenshotDocument(node, {
+    signal, clip: options.clip || { x: 0, y: 0, width: options.width, height: options.height },
+    fontEmbedCSS: options.fontEmbedCSS, resource, css: value => imageURLs(value, resource),
+  }), signal);
   signal.throwIfAborted();
-  const failures = result.warnings.filter(warning => warning.code !== "reconcile-risk");
-  if (failures.length) throw new Error("capture-" + failures.map(warning => warning.code).join(","));
   const image = new Image();
   image.crossOrigin = "anonymous";
   try {
