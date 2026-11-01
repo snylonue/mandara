@@ -24,8 +24,9 @@ the other screenshot libraries remain isolated comparators.
   zero. Matching this finite corpus is not proof of universal fidelity.
 - Compare the production passage renderer and final PNG against the selected native
   pixel region, adding only the PNG's documented 16 CSS px outer padding. Attribution
-  is disabled for this body comparison. Partial ranges use native pixels masked by
-  the original range rectangles, without creating a second text layout.
+  is disabled for this body comparison. Partial ranges use native foreground pixels
+  masked by the original range rectangles over continuous native text-free book
+  backgrounds, without creating a second text layout.
 - Test the strongest candidates after selection extraction as a separate stage:
   an accurate renderer cannot recover sibling context or counter state already
   removed by the selection snapshot.
@@ -75,8 +76,11 @@ production user data is required.
   element ancestry or counter scopes. Align generated inline paint with that flow.
   Recheck all boxes and text runs and reject reflow or unmatched geometry instead
   of returning a silently incorrect image. Reader typography is never changed.
-- Crop in page coordinates and mask partial ranges after layout. Original text
-  shaping remains intact; unselected pixels are not included in the PNG.
+- Crop in page coordinates and mask partial foreground ranges after layout. Keep
+  continuous publisher backgrounds, borders and effects across the rectangular
+  crop. A second text-free paint pass preserves currentColor and geometry without
+  disclosing unselected text. Replace selected pixels instead of compositing
+  translucent book backgrounds twice. Original text shaping remains intact.
 - Preserve measured zero-width scrollbar gutters in the SVG image environment.
   Retain CSS dimensions separately from rounded, budget-limited device pixels.
 - Treat missing resources, reflow and failed layout contracts as export failures.
@@ -110,6 +114,13 @@ nix run "$NIXPKGS#playwright-test" -- --version
 export PLAYWRIGHT_BROWSERS_PATH="$(nix eval --raw "$NIXPKGS#playwright-driver.browsers")"
 npm test
 ```
+
+Run `npm run test:backgrounds` for assertions covering white, dark, gradient, image,
+currentColor and translucent publisher backgrounds on a contrasting reader card,
+including unselected text, decorations, shadows and generated content. Set
+`CHROMIUM_EXECUTABLE` to a Nix-managed Chromium binary when using that browser
+instead of the Playwright bundle. Artifacts go to `results/backgrounds` by default
+(or `LAB_OUTPUT`).
 
 The runner owns a temporary loopback-only Vite server and closes it when finished.
 It does not start or replace the application's deployed server.

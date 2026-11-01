@@ -170,6 +170,18 @@ export function renderEpubScreenshot(source: string, width: number, maxHeight: n
       const captureHeight = bottom - top;
       if (!(captureWidth > 0 && captureHeight > 0) || captureWidth > maxHeight || captureHeight > maxHeight || captureWidth * captureHeight > width * maxHeight) throw new Error("selection-size");
       const mask = range && !whole ? Array.from(range.getClientRects(), rect => ({ x: rect.left - left, y: rect.top - top, width: rect.width, height: rect.height })) : undefined;
+      if (mask) {
+        // Unselected boxes may still paint backgrounds inside the rectangular crop.
+        // Embed those CSS resources without loading unrelated foreground images.
+        const prepared = new Set(resourceElements);
+        const retained = fontElements.filter(node => {
+          if (prepared.has(node)) return false;
+          const rect = node.getBoundingClientRect();
+          return rect.right > left && rect.left < right && rect.bottom > top && rect.top < bottom;
+        });
+        const backgrounds = await screenshotStep("loadImages", () => prepareScreenshotImages(retained, signal, true), signal);
+        for (const [url, data] of backgrounds) images.set(url, data);
+      }
       // Keep the publication paint tree, including every ancestor effect. The TXT
       // application shell is outside this boundary; crop only after presentation freezes.
       const paintRoot = range ? scope : root;

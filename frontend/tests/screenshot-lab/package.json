@@ -5,6 +5,7 @@
   "scripts": {
     "test": "node run.mjs",
     "test:paint": "node --test paint-metrics.test.mjs",
+    "test:backgrounds": "node backgrounds.mjs",
     "typecheck": "node ../../node_modules/typescript/bin/tsc --noEmit -p tsconfig.json"
   },
   "dependencies": {

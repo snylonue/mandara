@@ -83,6 +83,18 @@ it("does not interpret quoted generated text as a CSS image URL", async () => {
   expect(fetchImage).not.toHaveBeenCalled();
 });
 
+it("preflights retained background paint without loading unselected foreground images", async () => {
+  const node = document.createElement("img"); node.src = "/api/images/unselected";
+  node.style.content = 'url("/api/images/generated")';
+  const fetchImage = vi.fn().mockResolvedValue({ ok: false }); vi.stubGlobal("fetch", fetchImage);
+  expect((await prepareScreenshotImages([node], new AbortController().signal, true)).size).toBe(0);
+  expect(fetchImage).not.toHaveBeenCalled();
+  const background = node.cloneNode() as HTMLImageElement;
+  background.style.backgroundImage = 'url("/api/images/background")';
+  await expect(prepareScreenshotImages([background], new AbortController().signal, true)).rejects.toThrow("image-load");
+  expect(fetchImage.mock.calls[0][0]).toBe(location.origin + "/api/images/background");
+});
+
 it("cancels a stalled background fetch without modifying source attributes", async () => {
   const node = document.createElement("p"); node.style.backgroundImage = 'url("/api/images/pending")';
   vi.stubGlobal("fetch", vi.fn(() => new Promise(() => {})));

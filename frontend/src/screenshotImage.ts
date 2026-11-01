@@ -66,17 +66,17 @@ function imageURLs(css: string, replace: (url: string) => string): string {
 }
 
 /** Preflight every selected resource before serialization rather than accepting missing paint. */
-export async function prepareScreenshotImages(elements: Element[], signal: AbortSignal): Promise<Map<string, string>> {
+export async function prepareScreenshotImages(elements: Element[], signal: AbortSignal, backgroundOnly = false): Promise<Map<string, string>> {
   const references = new Set<string>(), cssImages = new Set<string>();
   const add = (reference: string | null) => {
     if (reference && !reference.startsWith("data:") && !reference.startsWith("#") && !reference.startsWith("about:srcdoc#")) references.add(reference);
   };
   for (const node of elements) {
-    if (node.localName === "img") add((node as HTMLImageElement).currentSrc || node.getAttribute("src"));
-    if (node.localName === "image") add(node.getAttribute("href") ?? node.getAttribute("xlink:href"));
+    if (!backgroundOnly && node.localName === "img") add((node as HTMLImageElement).currentSrc || node.getAttribute("src"));
+    if (!backgroundOnly && node.localName === "image") add(node.getAttribute("href") ?? node.getAttribute("xlink:href"));
     for (const pseudo of [null, "::before", "::after", "::marker"]) {
       const style = getComputedStyle(node, pseudo);
-      for (const property of ["background-image", "mask-image", "border-image-source", "list-style-image", "shape-outside", "content"]) {
+      for (const property of backgroundOnly ? ["background-image", "mask-image", "border-image-source"] : ["background-image", "mask-image", "border-image-source", "list-style-image", "shape-outside", "content"]) {
         imageURLs(style.getPropertyValue(property), reference => { add(reference); if (references.has(reference)) cssImages.add(reference); return reference; });
       }
     }
@@ -152,14 +152,17 @@ export async function rasterizeScreenshot(node: HTMLElement, options: {
   };
   const result = await waitForScreenshot(screenshotDocument(node, {
     signal, clip: options.clip || { x: 0, y: 0, width: options.width, height: options.height },
-    fontEmbedCSS: options.fontEmbedCSS, resource, css: value => imageURLs(value, resource),
+    fontEmbedCSS: options.fontEmbedCSS, background: !!options.mask, resource, css: value => imageURLs(value, resource),
   }), signal);
   signal.throwIfAborted();
   const image = new Image();
   image.crossOrigin = "anonymous";
+  const background = result.backgroundUrl ? new Image() : null;
+  if (background) background.crossOrigin = "anonymous";
   try {
     image.src = result.url;
-    await waitForScreenshotImage(image, signal);
+    if (background) background.src = result.backgroundUrl!;
+    await Promise.all([waitForScreenshotImage(image, signal), ...(background ? [waitForScreenshotImage(background, signal)] : [])]);
     await paintReady(signal);
     signal.throwIfAborted();
     const canvas = document.createElement("canvas");
@@ -170,19 +173,29 @@ export async function rasterizeScreenshot(node: HTMLElement, options: {
     canvas.style.height = options.height + "px";
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("canvas-unavailable");
-    // Clip pixels, never split/reflow source text or alter selector/counter context.
+    if (background) ctx.drawImage(background, 0, 0, canvas.width, canvas.height);
+    // Mask only foreground pixels, not the continuous publication background.
+    // Replace (rather than overlay) the selected region so translucent backgrounds
+    // and ancestor opacity are not composited twice. Source text never reflows.
     if (options.mask) {
+      ctx.save();
       ctx.beginPath();
       for (const rect of options.mask) ctx.rect(rect.x * ratio, rect.y * ratio, rect.width * ratio, rect.height * ratio);
       ctx.clip();
+      ctx.globalCompositeOperation = "copy";
     }
-    for (const color of options.backdrop || []) {
+    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    if (options.mask) ctx.restore();
+    // Ancestor backdrops sit underneath both passes, including translucent paint.
+    ctx.globalCompositeOperation = "destination-over";
+    for (const color of [...(options.backdrop || [])].reverse()) {
       ctx.fillStyle = color;
       ctx.fillRect(0, 0, canvas.width, canvas.height);
     }
-    ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+    ctx.globalCompositeOperation = "source-over";
     return canvas;
   } finally {
     image.removeAttribute("src");
+    background?.removeAttribute("src");
   }
 }

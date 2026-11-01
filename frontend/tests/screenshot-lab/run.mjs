@@ -150,17 +150,30 @@ async function nativeScreenshot(page, fixture, profile) {
           clip: { x: tile.x + viewport.x, y: tile.y + viewport.y, width: clip.width, height: tile.height },
           animations: "disabled", caret: "hide",
         }));
+        // Capture native text-free paint separately. Mask disclosure, not book backgrounds.
+        await inner.evaluate(() => {
+          const style = document.createElement("style");
+          style.id = "lab-native-background";
+          style.textContent = "@layer lab-background{*,*::before,*::after,*::marker,*::first-letter,*::first-line{-webkit-text-fill-color:transparent!important;-webkit-text-stroke-color:transparent!important;text-shadow:none!important;text-decoration-color:transparent!important;text-emphasis-color:transparent!important}img,svg,svg *,canvas,video,audio{visibility:hidden!important}}";
+          document.head.prepend(style);
+        });
+        let background;
+        try {
+          background = PNG.sync.read(await page.screenshot({
+            clip: { x: tile.x + viewport.x, y: tile.y + viewport.y, width: clip.width, height: tile.height },
+            animations: "disabled", caret: "hide",
+          }));
+        } finally { await inner.evaluate(() => document.getElementById("lab-native-background").remove()); }
         const height = Math.min(image.height, png.height - y * profile.dpr);
-        PNG.bitblt(image, png, 0, 0, Math.min(image.width, png.width), height, 0, y * profile.dpr);
+        for (let yy = 0; yy < height; yy++) for (let x = 0; x < Math.min(image.width, png.width); x++) {
+          const cssX = (x + 0.5) / profile.dpr, cssY = y + (yy + 0.5) / profile.dpr;
+          const source = mask.some(rect => cssX >= rect.x && cssX < rect.x + rect.width && cssY >= rect.y && cssY < rect.y + rect.height) ? image : background;
+          source.data.copy(png.data, ((y * profile.dpr + yy) * png.width + x) * 4, (yy * source.width + x) * 4, (yy * source.width + x + 1) * 4);
+        }
         y += tile.height;
       }
     } finally {
       await inner.evaluate(scroll => window.scrollTo(scroll.x, scroll.y), scroll);
-    }
-    // Native browser pixels are the oracle; the range mask defines only what may be disclosed.
-    for (let y = 0; y < png.height; y++) for (let x = 0; x < png.width; x++) {
-      const cssX = (x + 0.5) / profile.dpr, cssY = (y + 0.5) / profile.dpr;
-      if (!mask.some(rect => cssX >= rect.x && cssX < rect.x + rect.width && cssY >= rect.y && cssY < rect.y + rect.height)) png.data.fill(255, (y * png.width + x) * 4, (y * png.width + x + 1) * 4);
     }
     return PNG.sync.write(png);
   }

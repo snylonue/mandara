@@ -32,6 +32,26 @@ it("keeps complete DOM, styles and text-node correspondence instead of synthetic
   expect(project).toHaveBeenCalledOnce(); expect(scope.outerHTML).toBe(before);
 });
 
+it("serializes a separate background pass without changing text geometry or currentColor", async () => {
+  const scope = document.createElement("article");
+  scope.innerHTML = '<p style="color:navy;background:currentColor;border:1px solid currentColor;-webkit-text-fill-color:red!important">未选中<strong>强调</strong><ruby>汉字<rt>かんじ</rt></ruby></p><img src="/api/images/pic"><svg xmlns="http://www.w3.org/2000/svg"><text>插图文字</text></svg>';
+  document.body.append(scope); const before = scope.outerHTML;
+  const result = await screenshotDocument(scope, { ...options(), background: true });
+  const foreground = parse(result.url), background = parse(result.backgroundUrl!);
+  expect(background.querySelector("parsererror")).toBeNull();
+  const p = background.querySelector("p") as HTMLElement;
+  expect(p.textContent).toBe(foreground.querySelector("p")!.textContent);
+  expect(p.style.color).toBe("navy"); expect(p.style.background).toBe("currentcolor");
+  expect(p.style.getPropertyValue("-webkit-text-fill-color")).toBe("transparent");
+  expect(p.style.getPropertyPriority("-webkit-text-fill-color")).toBe("important");
+  expect(p.style.getPropertyValue("text-shadow")).toBe("none");
+  expect(p.style.getPropertyValue("text-decoration-color")).toBe("transparent");
+  expect((foreground.querySelector("p") as HTMLElement).style.getPropertyValue("-webkit-text-fill-color")).toBe("red");
+  for (const node of background.querySelector("foreignObject")!.querySelectorAll("img,svg,svg *")) expect((node as HTMLElement).style.visibility).toBe("hidden");
+  expect(background.querySelector("head style")!.textContent).toContain("*::first-letter");
+  expect(project).toHaveBeenCalledOnce(); expect(scope.outerHTML).toBe(before);
+});
+
 it("embeds selected image candidates, namespaces and language without changing source attributes", async () => {
   const scope = document.createElement("article");
   scope.innerHTML = '<p lang="ja" epub:type="footnote">日本語</p><img src="/api/images/unused" srcset="/api/images/pic 2x"><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"><image href="/api/images/pic" xlink:href="/api/images/pic"/></svg>';

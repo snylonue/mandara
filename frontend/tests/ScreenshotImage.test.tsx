@@ -9,10 +9,12 @@ const draw = vi.fn();
 const clip = vi.fn();
 const rect = vi.fn();
 const fill = vi.fn();
+const save = vi.fn(), restore = vi.fn();
+const compositions: string[] = [];
 beforeEach(() => {
   vi.useFakeTimers();
   images.length = 0;
-  draw.mockReset();
+  draw.mockReset(); compositions.length = 0;
   vi.mocked(screenshotDocument).mockResolvedValue({ url: "data:image/svg+xml,%3Csvg%2F%3E" });
   vi.stubGlobal("Image", class {
     constructor() {
@@ -21,7 +23,7 @@ beforeEach(() => {
       return image;
     }
   });
-  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: draw, beginPath: vi.fn(), rect, clip, fillRect: fill } as unknown as CanvasRenderingContext2D);
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage: draw, beginPath: vi.fn(), rect, clip, fillRect: fill, save, restore, set globalCompositeOperation(value: string) { compositions.push(value); } } as unknown as CanvasRenderingContext2D);
 });
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.clearAllMocks(); vi.useRealTimers(); });
 
@@ -111,15 +113,38 @@ it("preserves CSS geometry while bounding actual canvas allocation", async () =>
   expect(canvas.style.width).toBe("772px"); expect(canvas.style.height).toBe("11000px");
 });
 
-it("clips only pixels and composites uniform backgrounds after document serialization", async () => {
+it("keeps backgrounds outside the foreground mask and replaces translucent selected pixels", async () => {
+  vi.mocked(screenshotDocument).mockResolvedValueOnce({ url: "data:image/svg+xml,foreground", backgroundUrl: "data:image/svg+xml,background" });
   const node = document.createElement("div");
   const rendering = rasterizeScreenshot(node, { width: 90, height: 30, signal: new AbortController().signal, clip: { x: 50, y: 80, width: 90, height: 30 }, mask: [{ x: 10, y: 2, width: 40, height: 20 }], backdrop: ["rgb(20, 30, 40)"] });
-  await vi.waitFor(() => expect(images).toHaveLength(1)); fireEvent.load(images[0]); await vi.runAllTimersAsync(); await rendering;
+  await vi.waitFor(() => expect(images).toHaveLength(2)); images.forEach(image => fireEvent.load(image)); await vi.runAllTimersAsync(); await rendering;
+  expect(draw.mock.calls.map(call => call[0])).toEqual([images[1], images[0]]);
+  expect(draw.mock.invocationCallOrder[0]).toBeLessThan(clip.mock.invocationCallOrder[0]);
+  expect(compositions).toEqual(["copy", "destination-over", "source-over"]);
+  expect(restore.mock.invocationCallOrder[0]).toBeGreaterThan(draw.mock.invocationCallOrder[1]);
+  expect(fill.mock.invocationCallOrder[0]).toBeGreaterThan(restore.mock.invocationCallOrder[0]);
+  expect(fill).toHaveBeenCalledOnce();
+  expect(images.every(image => !image.hasAttribute("src"))).toBe(true);
   expect(rect).toHaveBeenCalledWith(20, 4, 80, 40); expect(clip).toHaveBeenCalledOnce();
   expect(fill).toHaveBeenCalledWith(0, 0, 180, 60);
   const options = vi.mocked(screenshotDocument).mock.lastCall![1]!;
   expect(options.clip).toEqual({ x: 50, y: 80, width: 90, height: 30 });
+  expect(options.background).toBe(true);
   expect(options.signal).toBeInstanceOf(AbortSignal);
+});
+
+it.each(["abort", "error"])("releases both paint passes after background %s", async mode => {
+  vi.mocked(screenshotDocument).mockResolvedValueOnce({ url: "data:image/svg+xml,foreground", backgroundUrl: "data:image/svg+xml,background" });
+  const controller = new AbortController();
+  const rendering = rasterizeScreenshot(document.createElement("div"), { width: 90, height: 30, signal: controller.signal, mask: [] });
+  const rejected = expect(rendering).rejects.toThrow(mode === "abort" ? "cancelled" : "image-load");
+  await vi.waitFor(() => expect(images).toHaveLength(2));
+  fireEvent.load(images[0]);
+  if (mode === "abort") controller.abort(new Error("cancelled"));
+  else fireEvent.error(images[1]);
+  await rejected;
+  expect(images.every(image => !image.hasAttribute("src"))).toBe(true);
+  expect(draw).not.toHaveBeenCalled(); expect(vi.getTimerCount()).toBe(0);
 });
 
 it("passes canonical resource URLs without mutating the live source", async () => {

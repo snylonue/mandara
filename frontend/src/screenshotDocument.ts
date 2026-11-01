@@ -3,9 +3,9 @@ import { screenshotStyles } from "./screenshotStyles";
 
 /** Preserve native CSS, generated content, viewport semantics and full paint context. */
 export async function screenshotDocument(scope: HTMLElement, options: {
-  signal: AbortSignal; clip: ScreenshotBox; fontEmbedCSS?: string;
+  signal: AbortSignal; clip: ScreenshotBox; fontEmbedCSS?: string; background?: boolean;
   resource: (url: string) => string; css: (value: string) => string;
-}): Promise<{ url: string }> {
+}): Promise<{ url: string; backgroundUrl?: string }> {
   const { signal, clip } = options;
   signal.throwIfAborted();
   const doc = scope.ownerDocument, win = doc.defaultView!;
@@ -81,5 +81,22 @@ export async function screenshotDocument(scope: HTMLElement, options: {
   object.append(html, fonts); svg.append(object);
   await restoreLayout(svg);
   signal.throwIfAborted();
-  return { url: "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(svg)) };
+  const serialize = () => "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(svg));
+  const url = serialize();
+  if (!options.background) return { url };
+
+  // Freeze layout once, then produce a text-free paint pass from the same tree.
+  // Keep currentColor intact: making color transparent also erases book borders
+  // and backgrounds that use it. Text fill, strokes and decorations are separate.
+  const ink: Record<string, string> = { "-webkit-text-fill-color": "transparent", "-webkit-text-stroke-color": "transparent", "text-shadow": "none", "text-decoration-color": "transparent", "text-emphasis-color": "transparent" };
+  for (const element of [html, ...html.querySelectorAll<HTMLElement>("*")]) {
+    for (const [property, value] of Object.entries(ink)) element.style.setProperty(property, value, "important");
+    const replaced = element.closest("img,svg,canvas,video,audio");
+    if (replaced && html.contains(replaced)) element.style.setProperty("visibility", "hidden", "important");
+  }
+  const background = doc.createElement("style");
+  // Important declarations in the first layer override publisher pseudo styles.
+  background.textContent = "@layer reader-background-" + Math.random().toString(36).slice(2) + "{*,*::before,*::after,*::marker,*::first-letter,*::first-line{" + Object.entries(ink).map(([property, value]) => property + ":" + value + "!important").join(";") + "}}";
+  html.querySelector("head")!.prepend(background);
+  return { url, backgroundUrl: serialize() };
 }
