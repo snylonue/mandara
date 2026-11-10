@@ -2113,10 +2113,15 @@ components:
             are fragments. Newly parsed EPUB chapters are full documents
             beginning with <!doctype html>, with passive publication CSS,
             SVG/MathML and rewritten local resources. Render full documents
-            only in a sandboxed frame WITHOUT allow-scripts and with a CSP
-            blocking network access except /api/images/, inline styles and
-            embedded data images/fonts. Never insert publication CSS in the
-            application DOM. html[data-epub-layout] retains the resolved OPF
+            only in a sandboxed frame with allow-same-origin, WITHOUT
+            allow-scripts by default. Only WebKit may additionally enable
+            allow-scripts so trusted parent event listeners work; in that
+            case publication script blocking relies on server sanitization
+            and a leading CSP with script-src 'none', not the sandbox.
+            All engines require that CSP, blocking network access except
+            /api/images/ and same-origin reader fonts, while allowing inline
+            styles and embedded data images/fonts. Never insert publication
+            CSS in the application DOM. html[data-epub-layout] retains the resolved OPF
             rendition layout (reflowable or pre-paginated).
             Internal document links use epub:chapter/{idx} with an optional
             percent-encoded fragment. Dispatch these to the matching chapter

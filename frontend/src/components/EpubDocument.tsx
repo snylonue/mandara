@@ -275,12 +275,16 @@ export function EpubDocument({ content, title, settings, onFraction, onReady, on
   useEffect(() => () => cleanup.current?.(), []);
 
   // WebKit otherwise suppresses even the trusted parent's event listeners.
-  // The leading script-src CSP still forbids all publication scripts.
+  // Blink also advertises AppleWebKit; iOS browsers use CriOS/FxiOS/EdgiOS
+  // instead of Chrome/Chromium and still need the WebKit workaround.
+  const isWebKit = /AppleWebKit\//i.test(navigator.userAgent)
+    && !/(?:Chrome|Chromium)\//i.test(navigator.userAgent);
+  // Only WebKit relaxes the sandbox; the leading CSP still forbids publication scripts.
   return <iframe
     ref={frame}
     className="epub-document"
     title={title}
-    sandbox="allow-same-origin allow-scripts"
+    sandbox={isWebKit ? "allow-same-origin allow-scripts" : "allow-same-origin"}
     referrerPolicy="no-referrer"
     srcDoc={source}
     onLoad={ready}

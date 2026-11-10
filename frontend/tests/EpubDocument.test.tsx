@@ -14,7 +14,10 @@ beforeEach(() => {
     disconnect() {}
   });
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 function load(content: string, onImageOpen = vi.fn()) {
   const view = render(<EpubDocument {...props} content={content} onImageOpen={onImageOpen} />);
@@ -32,6 +35,31 @@ function load(content: string, onImageOpen = vi.fn()) {
   fireEvent.load(frame);
   return { ...view, frame, doc };
 }
+
+it.each([
+  ["macOS Safari", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15", true],
+  ["iPhone Safari", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1", true],
+  ["iPad Safari desktop mode", "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15", true],
+  ["iOS Chrome", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 CriOS/140.0.0.0 Mobile/15E148 Safari/604.1", true],
+  ["iOS Firefox", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 FxiOS/140.0 Mobile/15E148 Safari/605.1.15", true],
+  ["iOS Edge", "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 EdgiOS/140.0 Mobile/15E148 Safari/605.1.15", true],
+  ["desktop Chrome", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36", false],
+  ["desktop Chromium", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chromium/140.0.0.0 Safari/537.36", false],
+  ["headless Chrome", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 HeadlessChrome/140.0.0.0 Safari/537.36", false],
+  ["Android Chrome", "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/140.0.0.0 Mobile Safari/537.36", false],
+  ["Android WebView", "Mozilla/5.0 (Linux; Android 15; wv) AppleWebKit/537.36 Version/4.0 Chrome/140.0.0.0 Mobile Safari/537.36", false],
+  ["desktop Edge", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0", false],
+  ["desktop Firefox", "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0", false],
+  ["unknown browser", "", false],
+] as const)("limits the script sandbox exception to WebKit: %s", (_browser, userAgent, allowScripts) => {
+  vi.spyOn(navigator, "userAgent", "get").mockReturnValue(userAgent);
+  const { frame, doc } = load("<!doctype html><html><body><p>正文</p></body></html>");
+  expect(frame.getAttribute("sandbox")).toBe(allowScripts ? "allow-same-origin allow-scripts" : "allow-same-origin");
+  const csp = doc.querySelector('meta[http-equiv="Content-Security-Policy"]')!.getAttribute("content")!;
+  expect(csp).toContain("script-src 'none'");
+  expect(frame.srcdoc).toMatch(/^<!doctype html><meta http-equiv="Content-Security-Policy"/i);
+});
+
 it.each(["horizontal-tb", "vertical-rl"])("uses a thin document scrollbar for %s reading", (mode) => {
   const content = `<!doctype html><html><body style="writing-mode:${mode}"><p>测试正文</p></body></html>`;
   const { doc, rerender } = load(content);

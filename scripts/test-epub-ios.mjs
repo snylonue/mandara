@@ -1,5 +1,5 @@
 // Build frontend/dist first. Run with PLAYWRIGHT_MODULE and BROWSER_BIN set.
-// READER_BROWSER selects chromium (default) or webkit. Every request is mocked.
+// READER_BROWSER selects chromium (default), firefox or webkit. Every request is mocked.
 import assert from "node:assert/strict";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -18,11 +18,13 @@ const chapters = [
   { idx: 1, title: "原书样式", content: '<!doctype html><html data-epub-layout="reflowable"><head><title>原书样式</title><style>html{writing-mode:vertical-rl}p{color:rgb(12,34,56)}</style></head><body><p>原书竖排正文</p></body></html>' },
 ];
 const profiles = [
-  { name: "iPhone", userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1", platform: "iPhone", touch: 5, mode: "horizontal-tb" },
-  { name: "iPad", userAgent: "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1", platform: "iPad", touch: 5, mode: "horizontal-tb" },
-  { name: "iPad desktop mode", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15", platform: "MacIntel", touch: 5, mode: "horizontal-tb" },
-  { name: "macOS", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15", platform: "MacIntel", touch: 0, mode: "vertical-rl" },
-  { name: "Android", userAgent: "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/140.0.0.0 Mobile Safari/537.36", platform: "Linux armv8l", touch: 5, mode: "vertical-rl" },
+  { browser: "webkit", name: "iPhone", userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1", platform: "iPhone", touch: 5, mode: "horizontal-tb" },
+  { browser: "webkit", name: "iPad", userAgent: "Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1", platform: "iPad", touch: 5, mode: "horizontal-tb" },
+  { browser: "webkit", name: "iPad desktop mode", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15", platform: "MacIntel", touch: 5, mode: "horizontal-tb" },
+  { browser: "webkit", name: "macOS", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15) AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15", platform: "MacIntel", touch: 0, mode: "vertical-rl" },
+  { browser: "chromium", name: "Android", userAgent: "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/140.0.0.0 Mobile Safari/537.36", platform: "Linux armv8l", touch: 5, mode: "vertical-rl" },
+  { browser: "chromium", name: "desktop Chrome", userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/140.0.0.0 Safari/537.36", platform: "Linux x86_64", touch: 0, mode: "vertical-rl" },
+  { browser: "firefox", name: "desktop Firefox", userAgent: "Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0", platform: "Linux x86_64", touch: 0, mode: "vertical-rl" },
 ];
 async function waitInFrame(frame, predicate, arg) {
   const deadline = Date.now() + 10000;
@@ -33,7 +35,9 @@ async function waitInFrame(frame, predicate, arg) {
   throw new Error("Sandboxed frame condition timed out");
 }
 try {
-  for (const profile of profiles) {
+  // Match UA profiles to their engine: spoofing Blink in WebKit would disable
+  // the event-listener workaround without changing the actual browser behavior.
+  for (const profile of profiles.filter(profile => profile.browser === engine)) {
     const context = await browser.newContext({ viewport: { width: 1194, height: 728 }, userAgent: profile.userAgent, hasTouch: profile.touch > 0 });
     await context.addInitScript(({ platform, touch }) => {
       Object.defineProperty(navigator, "platform", { get: () => platform });
@@ -48,7 +52,11 @@ try {
       const json = data => route.fulfill({ json: data });
       if (url.pathname === "/api/health") return json({ status: "ok" });
       if (url.pathname === "/api/auth/me") return json({ id: "test", username: "test", role: "user" });
-      if (url.pathname === "/api/files/fixture/sessions") return json({ sessions: [] });
+      if (url.pathname === "/api/sessions") return json([{ id: "session", user_id: "test", label: "测试会话", created_at: "2026-01-01T00:00:00Z" }]);
+      if (url.pathname === "/api/sessions/session/files/fixture/progress" && route.request().method() === "PUT") {
+        return json({ id: "progress", session_id: "session", user_id: "test", file_id: "fixture", label: "测试会话", position: route.request().postDataJSON(), updated_at: "2026-01-01T00:00:00Z" });
+      }
+      if (url.pathname === "/api/files/fixture/sessions") return json({ file_id: "fixture", sessions: [] });
       if (url.pathname === "/api/files/fixture") return json({ book: { id: "test", title: "测试书" }, file: { id: "fixture", format: "epub", chapter_count: chapters.length }, chapters: chapters.map(({ idx, title }) => ({ idx, title, linear: true })), toc: [{ title: "正文末尾", idx: 0, frag: "last", children: [] }] });
       const chapter = url.pathname.match(new RegExp("^/api/files/fixture/chapters/([0-9]+)$"));
       if (chapter) return json(chapters[Number(chapter[1])]);
@@ -66,6 +74,10 @@ try {
     }
     await page.goto(origin + "/read/fixture");
     let doc = await frame();
+    assert.equal(await page.locator("iframe.epub-document").getAttribute("sandbox"),
+      engine === "webkit" ? "allow-same-origin allow-scripts" : "allow-same-origin", profile.name);
+    assert.ok((await doc.locator('meta[http-equiv="Content-Security-Policy"]').getAttribute("content")).includes("script-src 'none'"));
+    assert.equal(await doc.evaluate(() => window.executed ?? false), false);
     assert.equal(await doc.locator("body").evaluate(el => getComputedStyle(el).writingMode), profile.mode, profile.name);
     assert.equal(await doc.locator("ruby").count(), 150);
     assert.equal(await page.evaluate(() => window.executed ?? false), false);
@@ -97,7 +109,7 @@ try {
     });
     assert.deepEqual(errors, []);
     assert.deepEqual(unexpected, []);
-    console.log("PASS", engine, profile.name, "direction, complete text, fragment/TOC, chapter return, publisher CSS and CSP");
+    console.log("PASS", engine, profile.name, "sandbox, direction, complete text, fragment/TOC, chapter return, publisher CSS and CSP");
     await context.close();
   }
 } finally { await browser.close(); }
