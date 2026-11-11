@@ -275,10 +275,10 @@ export function EpubDocument({ content, title, settings, onFraction, onReady, on
   useEffect(() => () => cleanup.current?.(), []);
 
   // WebKit otherwise suppresses even the trusted parent's event listeners.
-  // Blink also advertises AppleWebKit; iOS browsers use CriOS/FxiOS/EdgiOS
-  // instead of Chrome/Chromium and still need the WebKit workaround.
-  const isWebKit = /AppleWebKit\//i.test(navigator.userAgent)
-    && !/(?:Chrome|Chromium)\//i.test(navigator.userAgent);
+  // Use the CSS-based WebKit heuristic from Floating UI/Base UI, not UA parsing.
+  // Missing feature-detection APIs keep scripts sandboxed.
+  const isWebKit = typeof CSS !== "undefined"
+    && CSS.supports?.("-webkit-backdrop-filter", "none") === true;
   // Only WebKit relaxes the sandbox; the leading CSP still forbids publication scripts.
   return <iframe
     ref={frame}

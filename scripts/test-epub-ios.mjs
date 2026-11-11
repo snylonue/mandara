@@ -35,8 +35,7 @@ async function waitInFrame(frame, predicate, arg) {
   throw new Error("Sandboxed frame condition timed out");
 }
 try {
-  // Match UA profiles to their engine: spoofing Blink in WebKit would disable
-  // the event-listener workaround without changing the actual browser behavior.
+  // Run platform-specific layout and sandbox checks on their native engine.
   for (const profile of profiles.filter(profile => profile.browser === engine)) {
     const context = await browser.newContext({ viewport: { width: 1194, height: 728 }, userAgent: profile.userAgent, hasTouch: profile.touch > 0 });
     await context.addInitScript(({ platform, touch }) => {
