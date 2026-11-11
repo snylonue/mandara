@@ -11,7 +11,7 @@ pub mod sessions;
 pub mod shares;
 
 use axum::extract::{DefaultBodyLimit, State};
-use axum::routing::{delete, get, patch, post, put};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
 use tower_http::cors::CorsLayer;
@@ -78,7 +78,7 @@ pub fn router(state: St) -> std::io::Result<Router> {
         .route("/api/plugins/instances", post(plugins::register_instance))
         .route(
             "/api/plugins/instances/{id}",
-            delete(delete(plugins::delete_instance)),
+            delete(plugins::delete_instance),
         )
         .route(
             "/api/plugins/instances/{id}/enabled",
@@ -112,8 +112,8 @@ pub fn router(state: St) -> std::io::Result<Router> {
         .route(
             "/api/series/{id}",
             get(series::get_series_detail)
-                .patch(patch(series::patch_series))
-                .delete(delete(series::delete_series)),
+                .patch(series::patch_series)
+                .delete(series::delete_series),
         )
         .route("/api/series/{id}/members", put(series::put_series_members))
         .route(
@@ -123,8 +123,8 @@ pub fn router(state: St) -> std::io::Result<Router> {
         .route(
             "/api/books/{id}",
             get(books::get_book)
-                .patch(patch(books::patch_book))
-                .delete(delete(books::delete_book)),
+                .patch(books::patch_book)
+                .delete(books::delete_book),
         )
         .route("/api/books/{id}/files", post(books::attach_file))
         .route("/api/books/{id}/refresh", post(books::refresh_book))
@@ -132,8 +132,8 @@ pub fn router(state: St) -> std::io::Result<Router> {
         .route(
             "/api/files/{id}",
             get(files::get_file)
-                .patch(patch(files::patch_file))
-                .delete(delete(files::delete_file)),
+                .patch(files::patch_file)
+                .delete(files::delete_file),
         )
         .route("/api/files/{id}/chapters/{idx}", get(files::get_chapter))
         .route(
@@ -167,7 +167,7 @@ pub fn router(state: St) -> std::io::Result<Router> {
         .route("/api/files/{id}/shares", post(shares::create_share))
         .route(
             "/api/shares/{token}",
-            get(shares::get_share).delete(delete(shares::delete_share)),
+            get(shares::get_share).delete(shares::delete_share),
         )
         .route("/api/shares/{token}/book", get(shares::share_book))
         .route(
