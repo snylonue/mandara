@@ -1153,55 +1153,39 @@ impl<'resources> Library<'resources> {
         visibility: Visibility,
         label: &str,
     ) -> Result<FileMeta, ApiError> {
-        let chapter_count =
-            u32::try_from(parsed.chapters.len()).context("too many parsed chapters")?;
         let file_id = uuid::Uuid::new_v4().simple().to_string();
         let format = detect_format(filename);
-        let toc_json = serde_json::to_string(&parsed.toc).unwrap_or_else(|_| "[]".into());
         let original = self
             .files
             .store_original(&file_id, format.as_ref(), bytes)
             .await?;
-
-        let mut tx = self.diesel_db.get().await?;
-        diesel::insert_into(schema::book_files::table)
-            .values((
-                schema::book_files::created_at.eq(chrono::Utc::now()),
-                schema::book_files::id.eq(&file_id),
-                schema::book_files::book_id.eq(book_id),
-                schema::book_files::source.eq("local"),
-                schema::book_files::content_mode.eq(ContentMode::File),
-                schema::book_files::external_id.eq(&file_id),
-                schema::book_files::format.eq(format),
-                schema::book_files::label.eq(label),
-                schema::book_files::visibility.eq(visibility),
-                schema::book_files::owner_id.eq(owner_id),
-                FileChapterCount { chapter_count },
-                schema::book_files::toc.eq(toc_json),
-                schema::book_files::orig_ext.eq(&original.ext),
-                schema::book_files::orig_sha256.eq(&original.sha256),
-                schema::book_files::orig_size.eq(i64::try_from(original.size)
-                    .context("original size exceeds SQLite integer range")?),
-            ))
-            .execute(&mut tx)
-            .await?;
-
-        for (idx, chapter) in (0..chapter_count).zip(&parsed.chapters) {
-            diesel::insert_into(schema::chapters::table)
-                .values((
-                    schema::chapters::file_id.eq(&file_id),
-                    ChapterIndex { idx },
-                    schema::chapters::title.eq(&chapter.title),
-                    schema::chapters::content.eq(&chapter.content),
-                    schema::chapters::linear.eq(chapter.linear),
-                ))
-                .execute(&mut tx)
-                .await?;
-        }
-
-        self.get_file(&file_id)
-            .await?
-            .ok_or_else(|| ApiError::not_found("file"))
+        let stored = super::content_rows::StoredFile::new(
+            format,
+            original,
+            parsed.chapters.clone(),
+            &parsed.toc,
+        )?;
+        let book_id = book_id.to_owned();
+        let owner_id = owner_id.to_owned();
+        let label = label.to_owned();
+        let mut conn = self.diesel_db.get().await?;
+        Ok(conn
+            .spawn_blocking(move |conn| {
+                conn.immediate_transaction(|conn| {
+                    super::content_rows::insert_local_file(
+                        conn,
+                        super::content_rows::LocalFile {
+                            id: &file_id,
+                            book_id: &book_id,
+                            owner_id: &owner_id,
+                            label: &label,
+                            visibility,
+                        },
+                        &stored,
+                    )
+                })
+            })
+            .await?)
     }
 
     // ---- books -----------------------------------------------------------
@@ -2498,6 +2482,100 @@ mod tests {
             .await
             .unwrap();
         (resources, file, dir)
+    }
+
+    async fn fail_second_chapter(library: &Library<'_>) {
+        use diesel_async::SimpleAsyncConnection as _;
+        library.diesel_db.get().await.unwrap().batch_execute(
+            "CREATE TRIGGER reject_second_chapter BEFORE INSERT ON chapters WHEN NEW.idx = 1 BEGIN SELECT RAISE(ABORT, 'injected chapter failure'); END;"
+        ).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn file_materialization_rolls_back_metadata_and_directory_together() {
+        let (resources, file, _dir) = download_fixture().await;
+        let library = resources.library();
+        diesel::update(schema::chapters::table.find((&file.id, 0_i64)))
+            .set(schema::chapters::content.eq("<p>旧正文</p>"))
+            .execute(&mut library.diesel_db.get().await.unwrap())
+            .await
+            .unwrap();
+        let titles: Vec<_> = library
+            .chapter_titles(&file.id)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|chapter| chapter.title)
+            .collect();
+        fail_second_chapter(&library).await;
+        let bytes = "第一章 新目录一\n新正文一\n第二章 新目录二\n新正文二\n".as_bytes();
+        let parsed = mandara_formats::parse(bytes, "替换.txt").unwrap();
+        assert_eq!(parsed.chapters.len(), 2);
+        let source = mandara_core::source::SourceBookFile {
+            filename: "替换.txt".into(),
+            mime: "text/plain".into(),
+            bytes: bytes.to_vec(),
+        };
+        assert!(
+            library
+                .content()
+                .materialize_file_mode(&file, &source, parsed)
+                .await
+                .is_err()
+        );
+        let unchanged = library.get_file(&file.id).await.unwrap().unwrap();
+        assert_eq!(unchanged.format, file.format);
+        assert_eq!(unchanged.label, file.label);
+        assert_eq!(unchanged.chapter_count, file.chapter_count);
+        assert!(unchanged.original.is_none());
+        assert_eq!(
+            library
+                .chapter_titles(&file.id)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|chapter| chapter.title)
+                .collect::<Vec<_>>(),
+            titles
+        );
+        assert_eq!(
+            library.get_chapter(&file, 0).await.unwrap().content,
+            "<p>旧正文</p>"
+        );
+    }
+
+    #[tokio::test]
+    async fn local_file_insertion_rolls_back_every_chapter_and_file_row() {
+        let (resources, file, _dir) = download_fixture().await;
+        let library = resources.library();
+        use diesel_async::SimpleAsyncConnection as _;
+        library.diesel_db.get().await.unwrap().batch_execute("INSERT INTO users(id, username, password_hash, role) VALUES ('upload-owner', '上传者', '', 'user')").await.unwrap();
+        fail_second_chapter(&library).await;
+        let bytes = "第一章 正文一\n内容一\n第二章 正文二\n内容二\n".as_bytes();
+        let parsed = mandara_formats::parse(bytes, "上传.txt").unwrap();
+        assert_eq!(parsed.chapters.len(), 2);
+        assert!(
+            library
+                .store_local_file(
+                    &parsed,
+                    bytes,
+                    &file.book_id,
+                    "upload-owner",
+                    "上传.txt",
+                    Visibility::Private,
+                    "上传版"
+                )
+                .await
+                .is_err()
+        );
+        let files: i64 = schema::book_files::table
+            .count()
+            .get_result(&mut library.diesel_db.get().await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(files, 1);
+        assert_eq!(library.chapter_titles(&file.id).await.unwrap().len(), 2);
+        assert_eq!(cached_count(&library, &file).await, 0);
     }
 
     #[tokio::test]

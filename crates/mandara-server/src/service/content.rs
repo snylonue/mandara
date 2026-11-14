@@ -5,14 +5,7 @@ use super::{
     images::{ingest_parsed_book, with_stored_dims, with_stored_dims_many},
     plugins::PluginService,
 };
-use crate::{
-    db::DieselDb,
-    error::ApiError,
-    rows::ChapterRow,
-    schema,
-    writes::{ChapterIndex, FileChapterCount},
-};
-use anyhow::Context as _;
+use crate::{db::DieselDb, error::ApiError, rows::ChapterRow, schema, writes::ChapterIndex};
 use diesel::{ExpressionMethods as _, OptionalExtension as _, QueryDsl as _};
 use diesel_async::RunQueryDsl as _;
 use mandara_core::model::{Chapter, FileMeta};
@@ -38,71 +31,30 @@ impl<'a> Content<'a> {
         book_file: &SourceBookFile,
         mut parsed: mandara_formats::ParsedBook,
     ) -> Result<(FileMeta, Vec<Chapter>), ApiError> {
-        let chapter_count =
-            u32::try_from(parsed.chapters.len()).context("too many parsed chapters")?;
         ingest_parsed_book(self.db, self.files, &mut parsed).await?;
-        let file_id = &file.id;
-        let source = &file.source;
-        let book_id = &file.book_id;
         let format = detect_format(&book_file.filename);
-        let toc_json = serde_json::to_string(&parsed.toc).unwrap_or_else(|_| "[]".into());
-        let label = format!("{source} 下载");
-        // Cache the fetched bytes as the file's original: the source may
-        // disappear later; download/reparse should not depend on it.
         let original = self
             .files
-            .store_original(file_id, format.as_ref(), &book_file.bytes)
+            .store_original(&file.id, format.as_ref(), &book_file.bytes)
             .await?;
-
-        // Rewrite the virtual row into a stored file: self-contained
-        // (no content indirection), real format/toc/chapter count.
-        diesel::update(schema::book_files::table.find(file_id))
-            .set((
-                schema::book_files::format.eq(format),
-                schema::book_files::label.eq(&label),
-                schema::book_files::toc.eq(toc_json),
-                FileChapterCount { chapter_count },
-                schema::book_files::orig_ext.eq(&original.ext),
-                schema::book_files::orig_sha256.eq(&original.sha256),
-                schema::book_files::orig_size.eq(i64::try_from(original.size)
-                    .context("original size exceeds SQLite integer range")?),
-            ))
-            .execute(&mut self.db.get().await?)
+        let stored =
+            super::content_rows::StoredFile::new(format, original, parsed.chapters, &parsed.toc)?;
+        let expected = file.clone();
+        let label = format!("{} 下载", file.source);
+        let mut conn = self.db.get().await?;
+        // One synchronous transaction on the wrapped connection. No async cancellation
+        // point can split BEGIN, the directory replacement, and COMMIT/ROLLBACK.
+        let (file, chapters) = conn
+            .spawn_blocking(move |conn| {
+                let file = conn.immediate_transaction(|conn| {
+                    super::content_rows::replace_file(conn, &expected, &label, &stored)
+                })?;
+                Ok((file, stored.chapters))
+            })
             .await?;
-        diesel::delete(schema::chapters::table.filter(schema::chapters::file_id.eq(file_id)))
-            .execute(&mut self.db.get().await?)
-            .await?;
-        {
-            let mut conn = self.db.get().await?;
-            for (idx, chapter) in (0..chapter_count).zip(&parsed.chapters) {
-                diesel::insert_into(schema::chapters::table)
-                    .values((
-                        schema::chapters::file_id.eq(file_id),
-                        ChapterIndex { idx },
-                        schema::chapters::title.eq(&chapter.title),
-                        schema::chapters::content.eq(&chapter.content),
-                        schema::chapters::linear.eq(chapter.linear),
-                    ))
-                    .execute(&mut conn)
-                    .await?;
-            }
-        }
-        info!(
-            source = %source,
-            book = %book_id,
-            file = %file_id,
-            format = %format,
-            chapters = parsed.chapters.len(),
-            "plugin book materialized in file mode (upload parser)"
-        );
-
-        let mut file = file.clone();
-        file.format = format;
-        file.label = label;
-        file.chapter_count = chapter_count;
-        file.original = Some(original);
-        let chapters = (0..chapter_count)
-            .zip(parsed.chapters)
+        info!(source = %file.source, book = %file.book_id, file = %file.id, %format, chapters = file.chapter_count, "plugin book materialized in file mode (upload parser)");
+        let chapters = (0..file.chapter_count)
+            .zip(chapters)
             .map(|(idx, chapter)| Chapter {
                 idx,
                 title: chapter.title,

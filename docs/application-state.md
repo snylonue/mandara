@@ -41,6 +41,24 @@ Tokio runtime handle because their lifetime extends beyond a request borrow.
 The worker shares its narrow resources only with its active loaders; admission
 handles share completion state. There is no owning Library-to-PluginService chain.
 
+## File content transaction boundary
+
+Parsed file metadata, retained-original metadata, and the complete chapter set
+are committed on one connection. SQL helpers take a mutable SQLite connection,
+not a pool, and never choose their own transaction. Upload insertion returns its
+file row from that same connection instead of checking out a second connection.
+A failed replacement preserves the previous metadata, directory and cached bodies;
+a failed upload leaves neither a file row nor a partial chapter set.
+
+Parsing, image ingestion and original-file writes happen before the write
+transaction. The async connection wrapper runs the complete synchronous SQLite
+transaction in one blocking closure. Cancellation of the awaiting caller does
+not split its BEGIN/COMMIT/ROLLBACK, but also does not prove that a started write
+was cancelled: the closure can still commit. Disk bytes and image rows can
+remain unused after a failed content commit; SQL does not roll filesystem writes
+back. File replacement revalidates the immutable content identity inside the
+transaction and cannot recreate a deleted file.
+
 ## Download admission and shutdown
 
 There are separate bounded queues (32 entries each) for file prefetches and
