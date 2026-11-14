@@ -59,6 +59,26 @@ remain unused after a failed content commit; SQL does not roll filesystem writes
 back. File replacement revalidates the immutable content identity inside the
 transaction and cannot recreate a deleted file.
 
+The boundary above is per file, not a transaction spanning an entire metadata
+import, series update, and content attachment. Those are separate application
+operations; borrowing a common pool does not make them one transaction.
+
+## Concurrent refresh and deletion
+
+Started loads hold a per-file shared lease through persistence and delivery.
+Acquisition materialization uses the same lease; refresh and deletion take its
+exclusive side. These operations wait for existing work instead of aborting
+blocking provider calls. Gate entries are weak and idle entries are discarded;
+there is no permanent lock or generation counter per historical file.
+
+A queued writer rereads its file after obtaining the lease and validates its
+immutable source identity. Chapter writers require an existing declared row and
+update it instead of upserting a removed chapter. Directory refresh fetches its
+source before changing stored bodies, then atomically applies invalidation,
+placeholder titles, stale-row deletion and the chapter count on one connection.
+Failed source lookups and failed directory commits preserve the previous cache.
+The edit lease is released before waiting for bounded download admission.
+
 ## Download admission and shutdown
 
 There are separate bounded queues (32 entries each) for file prefetches and

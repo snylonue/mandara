@@ -1033,6 +1033,7 @@ impl<'resources> Library<'resources> {
         file: &FileMeta,
         content: &SourceDeclaredContent,
     ) -> Result<FileMeta, ApiError> {
+        let _loading = self.downloads.loading(&file.id).await;
         let mut file = file.clone();
         if file.content_mode.has_file() {
             let book_file = self.content().source_book_file(&file).await?;
@@ -2082,20 +2083,19 @@ impl<'resources> Library<'resources> {
     pub async fn rematerialize_file(&self, file: &FileMeta) -> Result<FileMeta, ApiError> {
         let id = &file.id;
 
-        // Bodies from the previous materialization must not leak through;
-        // keep the title rows as placeholders.
-        diesel::update(schema::chapters::table.filter(schema::chapters::file_id.eq(id)))
-            .set(schema::chapters::content.eq(None::<String>))
-            .execute(&mut self.diesel_db.get().await?)
-            .await?;
         let mut updated = file.clone();
-        updated.chapter_count = self.refresh_titles(file).await?;
+        {
+            let _editing = self.downloads.edit_file(id).await;
+            updated.chapter_count = self.refresh_directory(file, true).await?;
+        }
+        // Never hold the edit lease while waiting for bounded admission.
         self.queue_download(&updated).await?;
         info!(file = %id, source = %file.source, "file chapters queued for re-materialization");
         Ok(updated)
     }
 
     pub async fn delete_file(&self, id: &str) -> Result<(), ApiError> {
+        let _editing = self.downloads.edit_file(id).await;
         // Delete the row first: if that fails (e.g. 404), the retained
         // original is untouched. Only after the row is gone is the disk
         // file removed — a leftover disk file without a row is harmless
@@ -2203,87 +2203,66 @@ impl<'resources> Library<'resources> {
     }
 
     /// Upsert title rows, never overwriting materialized bodies.
+    #[cfg(test)]
     async fn upsert_placeholder_titles(
         &self,
         file_id: &str,
         titles: &[String],
     ) -> Result<u32, ApiError> {
         let count = u32::try_from(titles.len()).context("too many chapter titles")?;
+        let id = file_id.to_owned();
+        let titles = titles.to_vec();
         let mut conn = self.diesel_db.get().await?;
-        // Preserve all cached bodies, including valid empty chapters.
-        let has_body: std::collections::HashSet<u32> = schema::chapters::table
-            .filter(
-                schema::chapters::file_id
-                    .eq(file_id)
-                    .and(schema::chapters::content.is_not_null()),
-            )
-            .select((schema::chapters::idx,))
-            .load::<U32Value>(&mut conn)
-            .await?
-            .into_iter()
-            .map(|value| value.0)
-            .collect();
-        for (idx, title) in (0..count).zip(titles) {
-            if has_body.contains(&idx) {
-                continue;
-            }
-            diesel::insert_into(schema::chapters::table)
-                .values((
-                    schema::chapters::file_id.eq(file_id),
-                    ChapterIndex { idx },
-                    schema::chapters::title.eq(title.trim()),
-                    schema::chapters::content.eq(None::<String>),
-                ))
-                .on_conflict((schema::chapters::file_id, schema::chapters::idx))
-                .do_update()
-                .set(schema::chapters::title.eq(diesel::upsert::excluded(schema::chapters::title)))
-                .execute(&mut conn)
-                .await?;
-        }
+        conn.spawn_blocking(move |conn| {
+            conn.immediate_transaction(|conn| {
+                super::content_rows::upsert_titles(conn, &id, &titles, count)
+            })
+        })
+        .await?;
         Ok(count)
     }
 
     /// Refresh stored titles from the content source after an explicit user action.
     async fn refresh_titles(&self, file: &FileMeta) -> Result<u32, ApiError> {
-        let (source_id, external_id) = (file.source.as_str(), file.external_id.as_str());
-        if !file.content_mode.has_chapters() {
-            return Ok(file.chapter_count);
-        }
-        let content = self
-            .plugins
-            .get_content(source_id, external_id, false)
-            .await?
-            .ok_or_else(|| ApiError::not_found("content"))?;
-        let titles = content
-            .chapters
-            .into_iter()
-            .map(|chapter| chapter.title)
-            .collect::<Vec<_>>();
-        if titles.is_empty() {
-            return Ok(file.chapter_count);
-        }
-        // The plugin returns only this content item's chapter titles.
-        let chapter_count = self.upsert_placeholder_titles(&file.id, &titles).await?;
-        // Placeholder rows beyond the book's range are stale (previous
-        // chapter count that shrank); drop the
-        // uncached ones. Materialized bodies stay untouched.
-        diesel::delete(
-            schema::chapters::table.filter(
-                schema::chapters::file_id
-                    .eq(&file.id)
-                    .and(schema::chapters::content.is_null())
-                    .and(schema::chapters::idx.ge(i64::from(chapter_count))),
-            ),
-        )
-        .execute(&mut self.diesel_db.get().await?)
-        .await?;
-        if chapter_count != file.chapter_count {
-            diesel::update(schema::book_files::table.find(&file.id))
-                .set(FileChapterCount { chapter_count })
-                .execute(&mut self.diesel_db.get().await?)
-                .await?;
-        }
-        Ok(chapter_count)
+        let _editing = self.downloads.edit_file(&file.id).await;
+        self.refresh_directory(file, false).await
+    }
+
+    async fn refresh_directory(&self, file: &FileMeta, reset: bool) -> Result<u32, ApiError> {
+        // Fetch and validate the directory before clearing persisted content. No DB
+        // connection or transaction is held across the plugin call.
+        let titles = if file.content_mode.has_chapters() {
+            self.plugins
+                .get_content(&file.source, &file.external_id, false)
+                .await?
+                .ok_or_else(|| ApiError::not_found("content"))?
+                .chapters
+                .into_iter()
+                .map(|chapter| chapter.title)
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let count = if titles.is_empty() {
+            None
+        } else {
+            Some(u32::try_from(titles.len()).context("too many chapters")?)
+        };
+        let expected = file.clone();
+        let mut conn = self.diesel_db.get().await?;
+        conn.spawn_blocking(move |conn| {
+            conn.immediate_transaction(|conn| {
+                super::content_rows::refresh_directory(conn, &expected, &titles, count, reset)
+            })
+        })
+        .await
+        .map_err(|error| {
+            if matches!(error, diesel::result::Error::NotFound) {
+                ApiError::not_found("file")
+            } else {
+                error.into()
+            }
+        })
     }
 }
 
@@ -2482,6 +2461,88 @@ mod tests {
             .await
             .unwrap();
         (resources, file, dir)
+    }
+
+    #[tokio::test]
+    async fn deletion_waits_for_started_loads_without_blocking_other_files() {
+        let (resources, file, _dir) = download_fixture().await;
+        let library = resources.library();
+        let loading = resources.downloads.loading(&file.id).await;
+        let mut deleting = Box::pin(library.delete_file(&file.id));
+        assert!(futures_util::poll!(deleting.as_mut()).is_pending());
+        assert!(library.get_file(&file.id).await.unwrap().is_some());
+        let other = resources.downloads.edit_file("unrelated-file").await;
+        drop(other);
+        drop(loading);
+        deleting.await.unwrap();
+        assert!(library.get_file(&file.id).await.unwrap().is_none());
+        assert!(library.chapter_titles(&file.id).await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn queued_writers_cannot_recreate_a_chapter_removed_by_refresh() {
+        use super::super::downloads::DownloadError;
+        let (resources, file, _dir) = download_fixture().await;
+        let editing = resources.downloads.edit_file(&file.id).await;
+        let mut queued = Box::pin(resources.downloads.chapter(file.clone(), 1));
+        assert!(futures_util::poll!(queued.as_mut()).is_pending());
+        // Simulate a committed directory shrink while the admitted job waits for its lease.
+        diesel::delete(schema::chapters::table.find((&file.id, 1_i64)))
+            .execute(&mut resources.db.get().await.unwrap())
+            .await
+            .unwrap();
+        diesel::update(schema::book_files::table.find(&file.id))
+            .set(FileChapterCount { chapter_count: 1 })
+            .execute(&mut resources.db.get().await.unwrap())
+            .await
+            .unwrap();
+        drop(editing);
+        assert!(matches!(queued.await, Err(DownloadError::NotFound)));
+        assert_eq!(
+            resources
+                .library()
+                .chapter_titles(&file.id)
+                .await
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_directory_lookup_preserves_cached_bodies() {
+        let (resources, file, _dir) = download_fixture().await;
+        let library = resources.library();
+        diesel::update(schema::chapters::table.find((&file.id, 0_i64)))
+            .set(schema::chapters::content.eq("<p>保留旧正文</p>"))
+            .execute(&mut resources.db.get().await.unwrap())
+            .await
+            .unwrap();
+        let mut unavailable = file.clone();
+        unavailable.source = "missing-plugin".into();
+        assert!(library.rematerialize_file(&unavailable).await.is_err());
+        assert_eq!(
+            library.get_chapter(&file, 0).await.unwrap().content,
+            "<p>保留旧正文</p>"
+        );
+    }
+
+    #[tokio::test]
+    async fn failed_directory_commit_rolls_back_body_invalidation() {
+        let (resources, file, _dir) = download_fixture().await;
+        let library = resources.library();
+        diesel::update(schema::chapters::table.find((&file.id, 0_i64)))
+            .set(schema::chapters::content.eq("<p>事务保留正文</p>"))
+            .execute(&mut resources.db.get().await.unwrap())
+            .await
+            .unwrap();
+        fail_second_chapter(&library).await;
+        assert!(library.rematerialize_file(&file).await.is_err());
+        assert_eq!(
+            library.get_chapter(&file, 0).await.unwrap().content,
+            "<p>事务保留正文</p>"
+        );
+        assert_eq!(library.chapter_titles(&file.id).await.unwrap().len(), 2);
     }
 
     async fn fail_second_chapter(library: &Library<'_>) {

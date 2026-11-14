@@ -5,8 +5,8 @@ use crate::{db::DieselDb, error::ApiError};
 use mandara_core::model::Chapter;
 use mandara_core::model::FileMeta;
 use std::collections::{HashMap, hash_map::Entry};
-use std::sync::{Arc, Mutex};
-use tokio::sync::{mpsc, oneshot, watch};
+use std::sync::{Arc, Mutex, Weak};
+use tokio::sync::{OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock, mpsc, oneshot, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
@@ -48,17 +48,30 @@ type Completion = oneshot::Sender<DownloadResult>;
 
 pub(super) struct Downloads {
     waiters: Mutex<HashMap<CacheKey, Vec<Completion>>>,
+    file_gates: Mutex<HashMap<String, Weak<RwLock<()>>>>,
 }
 
 impl Default for Downloads {
     fn default() -> Self {
         Self {
             waiters: Mutex::new(HashMap::new()),
+            file_gates: Mutex::new(HashMap::new()),
         }
     }
 }
 
 impl Downloads {
+    fn file_gate(&self, id: &str) -> Arc<RwLock<()>> {
+        let mut gates = self.file_gates.lock().expect("file gates poisoned");
+        gates.retain(|_, gate| gate.strong_count() != 0);
+        if let Some(gate) = gates.get(id).and_then(Weak::upgrade) {
+            return gate;
+        }
+        let gate = Arc::new(RwLock::new(()));
+        gates.insert(id.to_owned(), Arc::downgrade(&gate));
+        gate
+    }
+
     /// Only the first caller starts a writer; all callers receive its result.
     pub fn join(&self, key: CacheKey) -> (oneshot::Receiver<DownloadResult>, bool) {
         let (sender, receiver) = oneshot::channel();
@@ -103,6 +116,14 @@ pub struct DownloadHandle {
 }
 
 impl DownloadHandle {
+    pub(super) async fn loading(&self, id: &str) -> OwnedRwLockReadGuard<()> {
+        self.shared.file_gate(id).read_owned().await
+    }
+
+    pub(super) async fn edit_file(&self, id: &str) -> OwnedRwLockWriteGuard<()> {
+        self.shared.file_gate(id).write_owned().await
+    }
+
     pub(super) async fn queue(&self, file: FileMeta) -> Result<(), DownloadError> {
         self.prefetch
             .send(file)
@@ -198,6 +219,20 @@ struct LoadResources {
 
 impl LoadResources {
     async fn load(&self, file: &FileMeta, idx: u32) -> Result<DownloadedContent, ApiError> {
+        let id = file.id.clone();
+        let expected = file.clone();
+        let mut conn = self.db.get().await?;
+        let current = conn
+            .spawn_blocking(move |conn| super::content_rows::file(conn, &id))
+            .await?
+            .filter(|current| {
+                current.source == expected.source
+                    && current.external_id == expected.external_id
+                    && current.content_mode == expected.content_mode
+            })
+            .ok_or_else(|| ApiError::not_found("file"))?;
+        drop(conn);
+        let file = &current;
         let content = Content::new(&self.db, self.plugins.service(&self.db), &self.files);
         if file.content_mode.has_file() {
             content.load_book_file(file).await
@@ -266,6 +301,9 @@ pub(crate) fn start(
                     Some(job) => {
                         let resources = resources.clone();
                         loads.spawn(async move {
+                            // Keep the lease through persistence and waiter delivery. Refresh
+                            // and deletion wait for started loads instead of aborting them.
+                            let _loading = job.completion.shared.file_gate(&job.file.id).read_owned().await;
                             let result = resources.load(&job.file, job.idx).await;
                             job.completion.finish(result);
                         });

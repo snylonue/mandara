@@ -5,7 +5,7 @@ use super::{
     images::{ingest_parsed_book, with_stored_dims, with_stored_dims_many},
     plugins::PluginService,
 };
-use crate::{db::DieselDb, error::ApiError, rows::ChapterRow, schema, writes::ChapterIndex};
+use crate::{db::DieselDb, error::ApiError, rows::ChapterRow, schema};
 use diesel::{ExpressionMethods as _, OptionalExtension as _, QueryDsl as _};
 use diesel_async::RunQueryDsl as _;
 use mandara_core::model::{Chapter, FileMeta};
@@ -157,6 +157,15 @@ impl<'a> Content<'a> {
         if let Some(chapter) = self.cached_chapter(&file.id, idx).await? {
             return Ok(super::downloads::DownloadedContent::Chapter(chapter));
         }
+        let declared = schema::chapters::table
+            .find((&file.id, i64::from(idx)))
+            .select(schema::chapters::idx)
+            .first::<i64>(&mut self.db.get().await?)
+            .await
+            .optional()?;
+        if declared.is_none() {
+            return Err(ApiError::not_found("chapter"));
+        }
         let (source_id, external_id) = (file.source.as_str(), file.external_id.as_str());
 
         // Chapter mode (acquisition or explicit refresh pulls from the content source).
@@ -175,22 +184,16 @@ impl<'a> Content<'a> {
             &mandara_formats::htmlize::plugin_to_html(&chapter.format, &chapter.content),
         )
         .await;
-        diesel::insert_into(schema::chapters::table)
-            .values((
-                schema::chapters::file_id.eq(&file.id),
-                ChapterIndex { idx },
+        let changed = diesel::update(schema::chapters::table.find((&file.id, i64::from(idx))))
+            .set((
                 schema::chapters::title.eq(&chapter.title),
                 schema::chapters::content.eq(&content),
             ))
-            .on_conflict((schema::chapters::file_id, schema::chapters::idx))
-            .do_update()
-            .set((
-                schema::chapters::title.eq(diesel::upsert::excluded(schema::chapters::title)),
-                schema::chapters::linear.eq(diesel::upsert::excluded(schema::chapters::linear)),
-                schema::chapters::content.eq(diesel::upsert::excluded(schema::chapters::content)),
-            ))
             .execute(&mut self.db.get().await?)
             .await?;
+        if changed != 1 {
+            return Err(ApiError::not_found("chapter"));
+        }
         Ok(super::downloads::DownloadedContent::Chapter(Chapter {
             idx,
             title: chapter.title,

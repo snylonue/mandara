@@ -139,6 +139,77 @@ pub(super) fn insert_local_file(
     file(conn, local.id)?.ok_or(diesel::result::Error::NotFound)
 }
 
+pub(super) fn upsert_titles(
+    conn: &mut SqliteConnection,
+    id: &str,
+    titles: &[String],
+    count: u32,
+) -> QueryResult<()> {
+    let cached: std::collections::HashSet<i64> = schema::chapters::table
+        .filter(schema::chapters::file_id.eq(id))
+        .filter(schema::chapters::content.is_not_null())
+        .select(schema::chapters::idx)
+        .load::<i64>(conn)?
+        .into_iter()
+        .collect();
+    for (idx, title) in (0..count).zip(titles) {
+        if cached.contains(&i64::from(idx)) {
+            continue;
+        }
+        diesel::insert_into(schema::chapters::table)
+            .values((
+                schema::chapters::file_id.eq(id),
+                ChapterIndex { idx },
+                schema::chapters::title.eq(title.trim()),
+                schema::chapters::content.eq(None::<String>),
+            ))
+            .on_conflict((schema::chapters::file_id, schema::chapters::idx))
+            .do_update()
+            .set(schema::chapters::title.eq(diesel::upsert::excluded(schema::chapters::title)))
+            .execute(conn)?;
+    }
+    Ok(())
+}
+
+pub(super) fn refresh_directory(
+    conn: &mut SqliteConnection,
+    expected: &FileMeta,
+    titles: &[String],
+    count: Option<u32>,
+    reset: bool,
+) -> QueryResult<u32> {
+    let current = file(conn, &expected.id)?
+        .filter(|current| {
+            current.source == expected.source
+                && current.external_id == expected.external_id
+                && current.content_mode == expected.content_mode
+        })
+        .ok_or(diesel::result::Error::NotFound)?;
+    if reset {
+        diesel::update(schema::chapters::table.filter(schema::chapters::file_id.eq(&expected.id)))
+            .set(schema::chapters::content.eq(None::<String>))
+            .execute(conn)?;
+    }
+    if let Some(count) = count {
+        upsert_titles(conn, &expected.id, titles, count)?;
+        diesel::delete(
+            schema::chapters::table
+                .filter(schema::chapters::file_id.eq(&expected.id))
+                .filter(schema::chapters::content.is_null())
+                .filter(schema::chapters::idx.ge(i64::from(count))),
+        )
+        .execute(conn)?;
+        diesel::update(schema::book_files::table.find(&expected.id))
+            .set(FileChapterCount {
+                chapter_count: count,
+            })
+            .execute(conn)?;
+        Ok(count)
+    } else {
+        Ok(current.chapter_count)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
