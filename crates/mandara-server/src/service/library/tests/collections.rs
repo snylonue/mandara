@@ -1,7 +1,11 @@
 use super::*;
+use crate::service::images::{image_ids_in_html, stored_image_dimensions, with_stored_dims_many};
 use diesel_async::{AsyncConnection as _, SimpleAsyncConnection as _};
 use mandara_plugin::{BookEntry, CatalogEntry, SeriesEntry};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 async fn count_selects(db: &DieselDb) -> Arc<AtomicUsize> {
     db.resize(1);

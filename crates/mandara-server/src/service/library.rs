@@ -17,8 +17,6 @@
 //! visible to every logged-in user. Plugin content is always public.
 
 use std::collections::{HashMap, HashSet};
-#[cfg(test)]
-use std::sync::Arc;
 
 use anyhow::Context as _;
 use futures_util::{Stream, StreamExt as _, TryStreamExt as _, stream};
@@ -32,9 +30,6 @@ use mandara_core::source::{
     SourceBook, SourceDeclaredChapter, SourceDeclaredContent, SourceSeries,
 };
 use mandara_core::{BookExt, SeriesExt};
-
-#[cfg(test)]
-use mandara_formats::ParsedBook;
 
 // Leave room for fixed predicates even on SQLite builds with a 999-variable limit.
 const QUERY_BATCH_SIZE: usize = 500;
@@ -107,10 +102,6 @@ fn source_ext(ext: Option<&serde_json::Value>) -> Result<BookExt, ApiError> {
 // individual functions stay readable; only the async RunQueryDsl is
 // imported (the sync one would be ambiguous on execute/first/load).
 use super::files::{FileStorage, detect_format, sha256_hex};
-#[cfg(test)]
-use super::images::with_stored_dims_many;
-#[cfg(test)]
-use super::images::{annotate_image_dimensions, image_ids_in_html, stored_image_dimensions};
 use super::images::{ingest_parsed_book, with_stored_dims};
 use crate::db::DieselDb;
 use crate::schema;
@@ -2355,7 +2346,10 @@ pub async fn reparse_originals(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service::images::annotate_image_dimensions;
     use crate::service::plugins::PluginRegistry;
+    use mandara_formats::ParsedBook;
+    use std::sync::Arc;
 
     struct TestLibrary {
         db: DieselDb,
