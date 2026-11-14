@@ -271,12 +271,12 @@ pub async fn get_share(
     let share = load_share(&st, &token).await?;
 
     let file = st
-        .library
+        .library()
         .get_file(&share.file_id)
         .await?
         .ok_or_else(|| ApiError::not_found("file"))?;
     let book = st
-        .library
+        .library()
         .get_book(&file.book_id)
         .await?
         .ok_or_else(|| ApiError::not_found("book"))?;
@@ -365,12 +365,12 @@ async fn selected_file(
         return Err(ApiError::not_found("shared file"));
     }
     let file = st
-        .library
+        .library()
         .get_file(id)
         .await?
         .ok_or_else(|| ApiError::not_found("file"))?;
     let default = st
-        .library
+        .library()
         .get_file(&share.file_id)
         .await?
         .ok_or_else(|| ApiError::not_found("file"))?;
@@ -388,12 +388,12 @@ pub async fn share_book(
     let row = load_share(&st, &token).await?;
     let file = selected_file(&st, &row, query.file_id.as_deref()).await?;
     let book = st
-        .library
+        .library()
         .get_book(&file.book_id)
         .await?
         .ok_or_else(|| ApiError::not_found("book"))?;
-    let chapters = st.library.chapter_titles(&file.id).await?;
-    let toc = st.library.file_toc(&file.id).await?;
+    let chapters = st.library().chapter_titles(&file.id).await?;
+    let toc = st.library().file_toc(&file.id).await?;
     Ok(Json(ShareBookResponse {
         book: book.into(),
         file: file.into(),
@@ -417,7 +417,7 @@ pub async fn share_chapter(
 ) -> Result<impl IntoResponse, ApiError> {
     let row = load_share(&st, &path.token).await?;
     let file = selected_file(&st, &row, query.file_id.as_deref()).await?;
-    Ok(Json(st.library.get_chapter(&file, path.idx).await?))
+    Ok(Json(st.library().get_chapter(&file, path.idx).await?))
 }
 
 // POST /api/shares/{token}/chapters/{idx}/retry --------------------------------------
@@ -429,7 +429,7 @@ pub async fn retry_share_chapter(
 ) -> Result<impl IntoResponse, ApiError> {
     let row = load_share(&st, &path.token).await?;
     let file = selected_file(&st, &row, query.file_id.as_deref()).await?;
-    Ok(Json(st.library.retry_chapter(&file, path.idx).await?))
+    Ok(Json(st.library().retry_chapter(&file, path.idx).await?))
 }
 
 // DELETE /api/shares/{token} ------------------------------------------------------

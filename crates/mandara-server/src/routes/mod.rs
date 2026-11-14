@@ -38,7 +38,7 @@ pub fn can_manage_file(user: &User, file: &FileMeta) -> bool {
 /// Load a file the user is allowed to see.
 pub async fn load_visible_file(st: &St, user: &User, id: &str) -> Result<FileMeta, ApiError> {
     let file = st
-        .library
+        .library()
         .get_file(id)
         .await?
         .ok_or_else(|| ApiError::not_found("file"))?;

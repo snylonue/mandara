@@ -35,7 +35,8 @@ fn book(id: &str) -> CatalogEntry {
 
 #[tokio::test]
 async fn metadata_only_acquisition_returns_one_book_without_a_file() {
-    let (library, _, _dir) = download_fixture().await;
+    let (resources, _, _dir) = download_fixture().await;
+    let library = resources.library();
     library.diesel_db.get().await.unwrap().batch_execute(
         "INSERT INTO users (id, username, password_hash, role) VALUES ('admin', '管理员', '', 'admin');",
     ).await.unwrap();
@@ -78,7 +79,8 @@ async fn metadata_only_acquisition_returns_one_book_without_a_file() {
 
 #[tokio::test]
 async fn series_by_ids_preserves_order_duplicates_and_missing_ids_across_batches() {
-    let (library, _, _dir) = download_fixture().await;
+    let (resources, _, _dir) = download_fixture().await;
+    let library = resources.library();
     library
         .diesel_db
         .get()
@@ -99,7 +101,7 @@ async fn series_by_ids_preserves_order_duplicates_and_missing_ids_across_batches
         .chain(std::iter::repeat_n("series-0000", 1000))
         .chain(["missing-last"])
         .collect();
-    let queries = count_selects(&library.diesel_db).await;
+    let queries = count_selects(library.diesel_db).await;
     let series = library
         .series_by_ids(requested.iter().copied())
         .try_collect::<Vec<_>>()
@@ -120,7 +122,8 @@ async fn series_by_ids_preserves_order_duplicates_and_missing_ids_across_batches
 
 #[tokio::test]
 async fn files_of_books_preserves_order_visibility_and_duplicates_across_batches() {
-    let (library, _, _dir) = download_fixture().await;
+    let (resources, _, _dir) = download_fixture().await;
+    let library = resources.library();
     library
         .diesel_db
         .get()
@@ -145,7 +148,7 @@ async fn files_of_books_preserves_order_visibility_and_duplicates_across_batches
         created_at: chrono::Utc::now(),
     };
     let ids: Vec<_> = (0..=500).map(|i| format!("book-{i:04}")).collect();
-    let queries = count_selects(&library.diesel_db).await;
+    let queries = count_selects(library.diesel_db).await;
     let groups = library
         .files_of_books(
             ["missing-first"]
@@ -206,7 +209,8 @@ async fn files_of_books_preserves_order_visibility_and_duplicates_across_batches
 
 #[tokio::test]
 async fn book_entries_share_one_read_model_and_reuse_the_resolved_series() {
-    let (library, file, _dir) = download_fixture().await;
+    let (resources, file, _dir) = download_fixture().await;
+    let library = resources.library();
     library
         .diesel_db
         .get()
@@ -225,7 +229,7 @@ async fn book_entries_share_one_read_model_and_reuse_the_resolved_series() {
         role: Role::Admin,
         created_at: chrono::Utc::now(),
     };
-    let queries = count_selects(&library.diesel_db).await;
+    let queries = count_selects(library.diesel_db).await;
     let entry = library.get_book_entry(&file.book_id, &user).await.unwrap();
     assert_eq!(queries.swap(0, Ordering::SeqCst), 3);
     assert_eq!(entry.files.len(), 1);
@@ -268,7 +272,8 @@ async fn book_entries_share_one_read_model_and_reuse_the_resolved_series() {
 
 #[tokio::test]
 async fn list_books_aligns_streams_across_batches_and_propagates_errors() {
-    let (library, _, _dir) = download_fixture().await;
+    let (resources, _, _dir) = download_fixture().await;
+    let library = resources.library();
     library
         .diesel_db
         .get()
@@ -294,7 +299,7 @@ async fn list_books_aligns_streams_across_batches_and_propagates_errors() {
         role: Role::Admin,
         created_at: chrono::Utc::now(),
     };
-    let queries = count_selects(&library.diesel_db).await;
+    let queries = count_selects(library.diesel_db).await;
     let entries = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         library.list_books(Some("批次"), None, &user),
@@ -359,7 +364,8 @@ async fn list_books_aligns_streams_across_batches_and_propagates_errors() {
 
 #[tokio::test]
 async fn list_books_preserves_visibility_and_attaches_all_visible_sources() {
-    let (library, _, _dir) = download_fixture().await;
+    let (resources, _, _dir) = download_fixture().await;
+    let library = resources.library();
     library.diesel_db.get().await.unwrap().batch_execute(
         "INSERT INTO users (id, username, password_hash) VALUES ('viewer', '读者', '');
          INSERT INTO books (id, title, created_by, created_at)
@@ -427,8 +433,9 @@ async fn list_books_preserves_visibility_and_attaches_all_visible_sources() {
 
 #[tokio::test]
 async fn series_stream_queries_on_demand_and_reports_later_batch_errors() {
-    let (library, _, _dir) = download_fixture().await;
-    let queries = count_selects(&library.diesel_db).await;
+    let (resources, _, _dir) = download_fixture().await;
+    let library = resources.library();
+    let queries = count_selects(library.diesel_db).await;
     let consumed = Arc::new(AtomicUsize::new(0));
     let observed = consumed.clone();
     let ids = std::iter::repeat_n("missing", QUERY_BATCH_SIZE * 2 + 1).inspect(move |_| {
@@ -474,14 +481,15 @@ async fn series_stream_queries_on_demand_and_reports_later_batch_errors() {
 
 #[tokio::test]
 async fn file_stream_does_not_prefetch_later_batches() {
-    let (library, _, _dir) = download_fixture().await;
+    let (resources, _, _dir) = download_fixture().await;
+    let library = resources.library();
     let user = User {
         id: "viewer".into(),
         username: "读者".into(),
         role: Role::User,
         created_at: chrono::Utc::now(),
     };
-    let queries = count_selects(&library.diesel_db).await;
+    let queries = count_selects(library.diesel_db).await;
     let consumed = Arc::new(AtomicUsize::new(0));
     let observed = consumed.clone();
     let ids = std::iter::repeat_n("missing", QUERY_BATCH_SIZE + 1).inspect(move |_| {
@@ -501,7 +509,8 @@ async fn file_stream_does_not_prefetch_later_batches() {
 
 #[tokio::test]
 async fn search_annotations_batch_matches_and_preserve_mixed_result_order() {
-    let (library, _, _dir) = download_fixture().await;
+    let (resources, _, _dir) = download_fixture().await;
+    let library = resources.library();
     library
         .diesel_db
         .get()
@@ -538,7 +547,7 @@ async fn search_annotations_batch_matches_and_preserve_mixed_result_order() {
         .map(SearchItem::try_from)
         .collect::<Result<_, _>>()
         .unwrap();
-    let queries = count_selects(&library.diesel_db).await;
+    let queries = count_selects(library.diesel_db).await;
     let consumed = Arc::new(AtomicUsize::new(0));
     let observed = consumed.clone();
     {
@@ -642,7 +651,8 @@ fn image_ids_borrow_html_and_preserve_reference_order_and_duplicates() {
 
 #[tokio::test]
 async fn image_dimensions_stream_queries_lazily_without_cross_batch_deduplication() {
-    let (library, _, _dir) = download_fixture().await;
+    let (resources, _, _dir) = download_fixture().await;
+    let library = resources.library();
     library
         .diesel_db
         .get()
@@ -655,7 +665,7 @@ async fn image_dimensions_stream_queries_lazily_without_cross_batch_deduplicatio
         )
         .await
         .unwrap();
-    let queries = count_selects(&library.diesel_db).await;
+    let queries = count_selects(library.diesel_db).await;
     let consumed = Arc::new(AtomicUsize::new(0));
     let observed = consumed.clone();
     let source_ids: Vec<_> = (0..=500).chain([0]).map(|i| format!("{i:064x}")).collect();
@@ -663,7 +673,7 @@ async fn image_dimensions_stream_queries_lazily_without_cross_batch_deduplicatio
         observed.fetch_add(1, Ordering::SeqCst);
     });
     let dimensions = {
-        let mut dimensions = std::pin::pin!(stored_image_dimensions(&library.diesel_db, ids));
+        let mut dimensions = std::pin::pin!(stored_image_dimensions(library.diesel_db, ids));
         assert_eq!(queries.as_ref().load(Ordering::SeqCst), 0);
         assert_eq!(consumed.as_ref().load(Ordering::SeqCst), 0);
         let first = dimensions.try_next().await.unwrap().unwrap();
@@ -685,7 +695,7 @@ async fn image_dimensions_stream_queries_lazily_without_cross_batch_deduplicatio
     assert_eq!(queries.swap(0, Ordering::SeqCst), 2);
     assert_eq!(consumed.as_ref().load(Ordering::SeqCst), 502);
     let html = format!(r#"<img src="/api/images/{:064x}">"#, 0).repeat(QUERY_BATCH_SIZE * 2 + 1);
-    let annotated = with_stored_dims(&library.diesel_db, &html).await;
+    let annotated = with_stored_dims(library.diesel_db, &html).await;
     assert_eq!(
         queries.swap(0, Ordering::SeqCst),
         1,
@@ -696,17 +706,18 @@ async fn image_dimensions_stream_queries_lazily_without_cross_batch_deduplicatio
         QUERY_BATCH_SIZE * 2 + 1
     );
     assert_eq!(
-        with_stored_dims(&library.diesel_db, "<p>正文</p>").await,
+        with_stored_dims(library.diesel_db, "<p>正文</p>").await,
         "<p>正文</p>"
     );
-    let mut empty = std::pin::pin!(stored_image_dimensions(&library.diesel_db, []));
+    let mut empty = std::pin::pin!(stored_image_dimensions(library.diesel_db, []));
     assert!(empty.try_next().await.unwrap().is_none());
     assert_eq!(queries.as_ref().load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]
 async fn cached_book_batches_shared_images_without_reordering_chapters() {
-    let (library, mut file, _dir) = download_fixture().await;
+    let (resources, mut file, _dir) = download_fixture().await;
+    let library = resources.library();
     library
         .diesel_db
         .get()
@@ -740,8 +751,8 @@ async fn cached_book_batches_shared_images_without_reordering_chapters() {
             .unwrap();
     }
     file.chapter_count = 4;
-    let queries = count_selects(&library.diesel_db).await;
-    let result = library.load_book_file(&file).await.unwrap();
+    let queries = count_selects(library.diesel_db).await;
+    let result = library.content().load_book_file(&file).await.unwrap();
     assert_eq!(
         queries.swap(0, Ordering::SeqCst),
         3,
@@ -759,7 +770,7 @@ async fn cached_book_batches_shared_images_without_reordering_chapters() {
     assert!(chapters[0].content.contains("width=\"501\" height=\"502\""));
     assert_eq!(chapters[1].content, "");
     assert_eq!(chapters[2].content, "<p>末章</p>");
-    with_stored_dims_many(&library.diesel_db, &mut []).await;
+    with_stored_dims_many(library.diesel_db, &mut []).await;
     assert_eq!(queries.as_ref().load(Ordering::SeqCst), 0);
     library
         .diesel_db
@@ -781,15 +792,16 @@ async fn cached_book_batches_shared_images_without_reordering_chapters() {
             content: String::new(),
         },
     ];
-    with_stored_dims_many(&library.diesel_db, &mut chapters).await;
+    with_stored_dims_many(library.diesel_db, &mut chapters).await;
     assert_eq!(chapters[0].content, html);
     assert_eq!(chapters[1].content, "");
 }
 
 #[tokio::test]
 async fn plugin_collections_keep_creation_order_and_skip_disabled_catalogs() {
-    let (library, _, _dir) = download_fixture().await;
-    let plugins = library.plugins();
+    let (resources, _, _dir) = download_fixture().await;
+    let library = resources.library();
+    let plugins = &library.plugins;
     for id in ["last", "first"] {
         plugins.register(id, "fixture.wasm").await.unwrap();
         plugins

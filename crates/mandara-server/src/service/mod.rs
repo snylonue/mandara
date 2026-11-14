@@ -1,6 +1,7 @@
 //! Business services.
 
-mod downloads;
+mod content;
+pub mod downloads;
 pub mod files;
 pub mod images;
 pub mod library;

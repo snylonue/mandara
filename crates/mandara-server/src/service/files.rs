@@ -2,7 +2,7 @@
 
 use crate::error::ApiError;
 use anyhow::Context as _;
-use mandara_core::model::{FileMeta, ImageId, OriginalInfo};
+use mandara_core::model::{FileFormat, FileMeta, ImageId, OriginalInfo};
 use std::path::PathBuf;
 use tracing::warn;
 
@@ -105,4 +105,13 @@ pub(super) fn sha256_hex(bytes: &[u8]) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+pub(super) fn detect_format(filename: &str) -> FileFormat {
+    let lower = filename.to_ascii_lowercase();
+    if lower.ends_with(".epub") {
+        FileFormat::Epub
+    } else {
+        FileFormat::Txt
+    }
 }

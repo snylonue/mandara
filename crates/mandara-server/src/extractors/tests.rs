@@ -16,7 +16,7 @@ use tower::ServiceExt as _;
 use super::{AdminUser, AuthenticatedUser};
 use crate::auth::AuthService;
 use crate::config::Config;
-use crate::service::{Library, plugins::PluginRegistry};
+use crate::service::{files::FileStorage, plugins::PluginRegistry};
 use crate::state::{AppState, St};
 use crate::test_support::tempdir;
 
@@ -32,6 +32,7 @@ const SECRET: &str = "extractor-tests-only";
 struct Fixture {
     state: St,
     dir: tempfile::TempDir,
+    _download_runtime: crate::service::downloads::DownloadRuntime,
 }
 
 impl Fixture {
@@ -89,7 +90,9 @@ impl Fixture {
                 .await
                 .unwrap();
         }
-        let library = Library::new(diesel_db.clone(), plugins, dir.path().join("files"));
+        let files = FileStorage::new(dir.path().join("files"));
+        let (downloads, download_runtime) =
+            crate::service::downloads::start(diesel_db.clone(), plugins.clone(), files.clone());
         let cfg = Config {
             addr: "127.0.0.1:0".into(),
             db,
@@ -107,9 +110,15 @@ impl Fixture {
             cfg,
             diesel_db,
             auth: AuthService::new(true, SECRET, false),
-            library,
+            plugins,
+            files,
+            downloads,
         });
-        Self { state, dir }
+        Self {
+            state,
+            dir,
+            _download_runtime: download_runtime,
+        }
     }
 
     fn app(&self) -> Router {
@@ -168,7 +177,6 @@ async fn plugin_search_returns_the_catalog_envelope_for_an_empty_result() {
     let fixture = Fixture::with_plugin(true).await;
     fixture
         .state
-        .library
         .plugins()
         .set_config("fixture", json!({"site-name": "示例"}))
         .await
@@ -419,7 +427,6 @@ async fn content_preview_confirms_independent_ids_without_importing() {
     drop(conn);
     fixture
         .state
-        .library
         .plugins()
         .set_enabled("fixture", false)
         .await
@@ -668,13 +675,13 @@ async fn chapter_read_endpoints_do_not_download_missing_bodies() {
     }
     let file = fixture
         .state
-        .library
+        .library()
         .get_file("stored")
         .await
         .unwrap()
         .unwrap();
     assert!(matches!(
-        fixture.state.library.get_chapter(&file, 1).await,
+        fixture.state.library().get_chapter(&file, 1).await,
         Err(crate::error::ApiError::NotFound(_))
     ));
 }

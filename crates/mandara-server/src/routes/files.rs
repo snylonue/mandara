@@ -29,13 +29,13 @@ pub async fn get_file(
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let file = load_visible_file(&st, &user, &id).await?;
-    let chapters = st.library.chapter_titles(&file.id).await?;
+    let chapters = st.library().chapter_titles(&file.id).await?;
     let book = st
-        .library
+        .library()
         .get_book(&file.book_id)
         .await?
         .ok_or_else(|| ApiError::not_found("book"))?;
-    let toc = st.library.file_toc(&file.id).await?;
+    let toc = st.library().file_toc(&file.id).await?;
     Ok(Json(FileDetail {
         file,
         book,
@@ -58,7 +58,7 @@ pub async fn get_chapter(
     Path(path): Path<ChapterPath>,
 ) -> Result<impl IntoResponse, ApiError> {
     let file = load_visible_file(&st, &user, &path.id).await?;
-    Ok(Json(st.library.get_chapter(&file, path.idx).await?))
+    Ok(Json(st.library().get_chapter(&file, path.idx).await?))
 }
 
 // POST /api/files/{id}/chapters/{idx}/retry -------------------------------------
@@ -69,7 +69,7 @@ pub async fn retry_chapter(
     Path(path): Path<ChapterPath>,
 ) -> Result<impl IntoResponse, ApiError> {
     let file = load_visible_file(&st, &user, &path.id).await?;
-    Ok(Json(st.library.retry_chapter(&file, path.idx).await?))
+    Ok(Json(st.library().retry_chapter(&file, path.idx).await?))
 }
 
 // GET /api/files/{id}/download ------------------------------------------------
@@ -85,7 +85,7 @@ pub async fn download_file(
 ) -> Result<impl IntoResponse, ApiError> {
     let file = load_visible_file(&st, &user, &id).await?;
     let (bytes, ext) = st
-        .library
+        .library()
         .get_original(&file)
         .await?
         .ok_or_else(|| ApiError::not_found("original"))?;
@@ -98,7 +98,7 @@ pub async fn download_file(
     // parameter, so it is percent-encoded in `filename*` (RFC 5987) and
     // the ASCII fallback keeps only the extension-safe part.
     let book = st
-        .library
+        .library()
         .get_book(&file.book_id)
         .await?
         .ok_or_else(|| ApiError::not_found("book"))?;
@@ -158,7 +158,7 @@ pub async fn patch_file(
         return Err(ApiError::Forbidden);
     }
     let updated = st
-        .library
+        .library()
         .update_file(&id, req.visibility, req.label.as_deref())
         .await?;
     Ok(Json(updated))
@@ -180,7 +180,7 @@ pub async fn rematerialize_file(
     if !can_manage_file(&user, &file) {
         return Err(ApiError::Forbidden);
     }
-    let updated = st.library.rematerialize_file(&file).await?;
+    let updated = st.library().rematerialize_file(&file).await?;
     Ok(Json(updated))
 }
 
@@ -195,6 +195,6 @@ pub async fn delete_file(
     if !can_manage_file(&user, &file) {
         return Err(ApiError::Forbidden);
     }
-    st.library.delete_file(&id).await?;
+    st.library().delete_file(&id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

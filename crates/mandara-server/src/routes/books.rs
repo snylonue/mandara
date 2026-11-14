@@ -304,7 +304,7 @@ pub async fn list_books(
     Query(params): Query<ListParams>,
 ) -> Result<impl IntoResponse, ApiError> {
     let entries = st
-        .library
+        .library()
         .list_books(params.q.as_deref(), params.source.as_deref(), &user)
         .await?;
     Ok(Json(entries))
@@ -328,7 +328,7 @@ pub async fn upload_book(
     let overrides = overrides(&fields)?;
     let request = AcquisitionRequest::resolve(&fields, &file, &overrides, visibility, label)?;
     let outcome = st
-        .library
+        .library()
         .acquire_book(
             &user,
             request.content,
@@ -367,7 +367,7 @@ pub async fn attach_file(
     // global upload rule: private unless the caller explicitly picks
     // public (the old "most visible existing file" default could silently
     // publish a private library when attaching to a public book).
-    st.library.files_of_book(&book_id, &user).await?;
+    st.library().files_of_book(&book_id, &user).await?;
 
     // Only file content here — the target metadata is the URL's book. The
     // parsed request is still resolved (so a malformed combination fails
@@ -380,7 +380,7 @@ pub async fn attach_file(
         _ => return Err(ApiError::bad_request("missing `file` field")),
     };
     let outcome = st
-        .library
+        .library()
         .acquire_book(
             &user,
             AcquireContent::File {
@@ -405,7 +405,7 @@ pub async fn get_book(
     State(st): State<St>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
-    Ok(Json(st.library.get_book_entry(&id, &user).await?))
+    Ok(Json(st.library().get_book_entry(&id, &user).await?))
 }
 
 /// Check the caller may manage the book's metadata (its creator or admin).
@@ -425,7 +425,7 @@ pub async fn get_book_cover(
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (bytes, mime) = st
-        .library
+        .library()
         .get_cover(&id)
         .await?
         .ok_or_else(|| ApiError::not_found("cover"))?;
@@ -458,7 +458,7 @@ pub async fn patch_book(
     Json(req): Json<PatchBook>,
 ) -> Result<impl IntoResponse, ApiError> {
     let book = st
-        .library
+        .library()
         .get_book(&id)
         .await?
         .ok_or_else(|| ApiError::not_found("book"))?;
@@ -468,16 +468,16 @@ pub async fn patch_book(
     // Series membership (assign / move / unassign) is orthogonal to the
     // metadata fields; both may be sent in one request.
     if req.series_id.is_some() || req.volume_no.is_some() {
-        st.library
+        st.library()
             .set_book_series(&user, &id, req.series_id, req.volume_no)
             .await?;
     }
     // Extended metadata merge-patch (three-state per key).
     if let Some(patch) = &req.ext {
-        st.library.merge_book_ext(&id, patch).await?;
+        st.library().merge_book_ext(&id, patch).await?;
     }
     let updated = st
-        .library
+        .library()
         .update_book(
             &id,
             req.title.as_deref(),
@@ -499,7 +499,7 @@ pub async fn refresh_book(
     State(st): State<St>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let book = st.library.refresh_book(&user, &id).await?;
+    let book = st.library().refresh_book(&user, &id).await?;
     Ok(Json(book))
 }
 
@@ -514,13 +514,13 @@ pub async fn delete_book(
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let book = st
-        .library
+        .library()
         .get_book(&id)
         .await?
         .ok_or_else(|| ApiError::not_found("book"))?;
     if !can_manage_metadata(&user, &book) {
         return Err(ApiError::Forbidden);
     }
-    st.library.delete_book(&id).await?;
+    st.library().delete_book(&id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

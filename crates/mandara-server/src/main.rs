@@ -89,33 +89,65 @@ async fn main() -> anyhow::Result<()> {
     // the plugins' `store-image` import.
     let files_dir = data_dir.join("files");
     tokio::fs::create_dir_all(&files_dir).await?;
-    let image_store = service::images::DbImageStore::new(diesel_db.clone(), files_dir.clone());
+    let files = service::files::FileStorage::new(files_dir);
+    let image_store = service::images::DbImageStore::new(diesel_db.clone(), files.clone());
     let runtime = Arc::new(PluginRuntime::new(fetch_policy, image_store)?);
     let wasms = runtime.load_dir(&cfg.plugins_dir)?;
     tracing::info!(files = wasms.len(), "loaded wasm plugin files");
 
     let plugins = Arc::new(PluginRegistry::load(&diesel_db, runtime, wasms).await?);
-    let library = service::Library::new(diesel_db.clone(), plugins, files_dir);
-    // Startup sync materializes the catalog of every enabled
-    // `declare`-capable instance; search/lookup-only instances stay lazy.
-    match library.sync_plugins().await {
-        Ok(synced) => tracing::info!(synced, "plugin catalog synced"),
-        Err(e) => tracing::warn!(error = %e, "startup plugin sync failed"),
-    }
-
+    let (downloads, download_runtime) =
+        service::downloads::start(diesel_db.clone(), plugins.clone(), files.clone());
     let auth = auth::AuthService::new(cfg.allow_register, &jwt_secret, cfg.cookie_secure);
     let state = Arc::new(AppState {
         cfg: cfg.clone(),
         diesel_db,
         auth,
-        library,
+        plugins,
+        files,
+        downloads,
     });
 
-    let app = routes::router(state.clone()).context("load frontend files")?;
-    let listener = TcpListener::bind(&cfg.addr)
-        .await
-        .with_context(|| format!("bind {}", cfg.addr))?;
-    tracing::info!("listening on http://{}", cfg.addr);
-    axum::serve(listener, app).await?;
+    // Startup sync materializes the catalog of every enabled
+    // `declare`-capable instance; search/lookup-only instances stay lazy.
+    match state.library().sync_plugins().await {
+        Ok(synced) => tracing::info!(synced, "plugin catalog synced"),
+        Err(e) => tracing::warn!(error = %e, "startup plugin sync failed"),
+    }
+
+    let server_result = async {
+        let app = routes::router(state.clone()).context("load frontend files")?;
+        let listener = TcpListener::bind(&cfg.addr)
+            .await
+            .with_context(|| format!("bind {}", cfg.addr))?;
+        tracing::info!("listening on http://{}", cfg.addr);
+        axum::serve(listener, app)
+            .with_graceful_shutdown(shutdown_signal())
+            .await?;
+        Ok::<(), anyhow::Error>(())
+    }
+    .await;
+    // Even startup/bind failures must release and join the worker.
+    let worker_result = download_runtime.shutdown().await;
+    server_result?;
+    worker_result.context("join download worker")?;
     Ok(())
+}
+
+async fn shutdown_signal() {
+    let interrupt = async {
+        tokio::signal::ctrl_c()
+            .await
+            .expect("install Ctrl+C handler");
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            .expect("install termination handler")
+            .recv()
+            .await;
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! { _ = interrupt => {}, _ = terminate => {} }
 }

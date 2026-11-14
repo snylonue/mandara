@@ -5,7 +5,6 @@ async fn chapter_retry_repairs_only_the_missing_body_and_persists_it() {
     let fixture = Fixture::with_plugin(true).await;
     fixture
         .state
-        .library
         .plugins()
         .set_config("fixture", json!({"site-name":"示例"}))
         .await
@@ -33,7 +32,6 @@ async fn chapter_retry_repairs_only_the_missing_body_and_persists_it() {
     // Once persisted, both authenticated and public reads work with the source disabled.
     fixture
         .state
-        .library
         .plugins()
         .set_enabled("fixture", false)
         .await

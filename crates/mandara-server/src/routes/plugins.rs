@@ -21,7 +21,7 @@ pub async fn list_plugins(
 ) -> Result<impl IntoResponse, ApiError> {
     // any logged-in user may list instances (for the source browser and
     // upload picker)
-    let instances = st.library.plugins().infos().await?;
+    let instances = st.plugins().infos().await?;
     Ok(Json(instances))
 }
 
@@ -31,7 +31,7 @@ pub async fn sync_plugins(
     AdminUser(_admin): AdminUser,
     State(st): State<St>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let synced = st.library.sync_plugins().await?;
+    let synced = st.library().sync_plugins().await?;
     Ok(Json(serde_json::json!({ "synced": synced })))
 }
 
@@ -44,7 +44,7 @@ pub async fn sync_instance(
     State(st): State<St>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let synced = st.library.sync_instance(&id).await?;
+    let synced = st.library().sync_instance(&id).await?;
     Ok(Json(serde_json::json!({ "synced": synced })))
 }
 
@@ -57,7 +57,7 @@ pub async fn wasm_files(
     AdminUser(_admin): AdminUser,
     State(st): State<St>,
 ) -> Result<impl IntoResponse, ApiError> {
-    Ok(Json(st.library.plugins().wasm_files()))
+    Ok(Json(st.plugins().wasm_files()))
 }
 
 // POST /api/plugins/instances (admin) -------------------------------------------
@@ -88,13 +88,12 @@ pub async fn register_instance(
         ));
     }
     let info = st
-        .library
         .plugins()
         .register(req.id.as_deref().unwrap_or(""), &req.wasm_file)
         .await?;
     // A fresh declare-capable instance is synced right away.
     if info.enabled && info.capabilities.iter().any(|c| c == "declare") {
-        let _ = st.library.sync_instance(&info.id).await?;
+        let _ = st.library().sync_instance(&info.id).await?;
     }
     Ok((axum::http::StatusCode::CREATED, Json(info)))
 }
@@ -106,7 +105,7 @@ pub async fn delete_instance(
     State(st): State<St>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
-    st.library.plugins().unregister(&id).await?;
+    st.plugins().unregister(&id).await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
@@ -123,10 +122,10 @@ pub async fn set_instance_enabled(
     Path(id): Path<String>,
     Json(req): Json<EnableInstance>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let info = st.library.plugins().set_enabled(&id, req.enabled).await?;
+    let info = st.plugins().set_enabled(&id, req.enabled).await?;
     // Enabling a declare-capable instance re-syncs its catalog.
     if req.enabled && info.capabilities.iter().any(|c| c == "declare") {
-        let _ = st.library.sync_instance(&info.id).await?;
+        let _ = st.library().sync_instance(&info.id).await?;
     }
     Ok(Json(info))
 }
@@ -138,7 +137,7 @@ pub async fn plugin_config_schema(
     State(st): State<St>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let (fields, config) = st.library.plugins().config_schema(&id).await?;
+    let (fields, config) = st.plugins().config_schema(&id).await?;
     Ok(Json(
         serde_json::json!({ "fields": fields, "config": config }),
     ))
@@ -158,10 +157,10 @@ pub async fn put_plugin_config(
     Path(id): Path<String>,
     Json(req): Json<PutConfig>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let info = st.library.plugins().set_config(&id, req.config).await?;
+    let info = st.plugins().set_config(&id, req.config).await?;
     // Config changes trigger a re-sync for declare-capable instances.
     if info.enabled && info.capabilities.iter().any(|c| c == "declare") {
-        let _ = st.library.sync_instance(&info.id).await?;
+        let _ = st.library().sync_instance(&info.id).await?;
     }
     Ok(Json(info))
 }
@@ -200,7 +199,7 @@ pub async fn search_plugins(
         )));
     }
     let result = st
-        .library
+        .library()
         .search_plugin(
             &id,
             params.q.as_deref().unwrap_or(""),
@@ -231,7 +230,7 @@ pub async fn materialize_book(
     // Legacy endpoint (superseded by the unified acquisition endpoint);
     // each plugin book is one independently addressable volume.
     let entry = st
-        .library
+        .library()
         .materialize_plugin_book(&user, &id, &req.book_id)
         .await?;
     Ok((axum::http::StatusCode::CREATED, Json(entry)))
@@ -253,7 +252,6 @@ pub async fn lookup_series(
         return Err(ApiError::bad_request("series ID must not be empty"));
     }
     let result = st
-        .library
         .plugins()
         .get_series(&id, &params.q)
         .await?
@@ -282,7 +280,7 @@ pub async fn import_series(
     Json(req): Json<ImportSeries>,
 ) -> Result<impl IntoResponse, ApiError> {
     let series = st
-        .library
+        .library()
         .import_plugin_series(&user, &id, &req.series_id, &req.book_ids)
         .await?;
     Ok((
@@ -313,7 +311,6 @@ pub async fn list_content(
         return Err(ApiError::bad_request("book reference must not be empty"));
     }
     let options = st
-        .library
         .plugins()
         .list_content(&id, params.q.trim())
         .await?
@@ -358,7 +355,6 @@ pub async fn preview_content(
         return Err(ApiError::bad_request("content ID must not be empty"));
     }
     let content = st
-        .library
         .plugins()
         .get_content(&id, &params.q, true)
         .await?
@@ -375,7 +371,7 @@ pub async fn lookup_plugin(
     if params.q.is_empty() {
         return Err(ApiError::bad_request("lookup ID must not be empty"));
     }
-    let plugins = st.library.plugins();
+    let plugins = st.plugins();
     let books = if let Some(book) = plugins.get_book(&id, &params.q).await? {
         vec![book]
     } else if let Some(series) = plugins.get_series(&id, &params.q).await? {
