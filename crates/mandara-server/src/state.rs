@@ -2,7 +2,7 @@
 
 use crate::service::{
     Library,
-    downloads::DownloadHandle,
+    downloads::Downloads,
     files::FileStorage,
     plugins::{PluginRegistry, PluginService},
 };
@@ -15,7 +15,7 @@ pub struct AppState {
     pub auth: AuthService,
     pub plugins: Arc<PluginRegistry>,
     pub files: FileStorage,
-    pub downloads: DownloadHandle,
+    pub downloads: Arc<Downloads>,
 }
 
 impl AppState {
@@ -23,12 +23,7 @@ impl AppState {
         self.plugins.service(&self.diesel_db)
     }
     pub fn library(&self) -> Library<'_> {
-        Library::new(
-            &self.diesel_db,
-            self.plugins(),
-            &self.files,
-            &self.downloads,
-        )
+        Library::new(&self.diesel_db, &self.plugins, &self.files, &self.downloads)
     }
 }
 

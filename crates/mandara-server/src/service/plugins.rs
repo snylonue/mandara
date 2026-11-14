@@ -251,10 +251,6 @@ pub struct PluginService<'a> {
 }
 
 impl PluginService<'_> {
-    pub(super) fn reborrow(&self) -> PluginService<'_> {
-        self.registry.service(self.db)
-    }
-
     fn bind_instance(&self, row: &InstanceRow) -> Result<PluginInstance, ApiError> {
         let wasm = self.wasm(&row.wasm_file).ok_or_else(|| {
             ApiError::bad_request(format!("wasm file '{}' is not loaded", row.wasm_file))

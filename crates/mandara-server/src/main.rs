@@ -96,8 +96,6 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(files = wasms.len(), "loaded wasm plugin files");
 
     let plugins = Arc::new(PluginRegistry::load(&diesel_db, runtime, wasms).await?);
-    let (downloads, download_runtime) =
-        service::downloads::start(diesel_db.clone(), plugins.clone(), files.clone());
     let auth = auth::AuthService::new(cfg.allow_register, &jwt_secret, cfg.cookie_secure);
     let state = Arc::new(AppState {
         cfg: cfg.clone(),
@@ -105,7 +103,7 @@ async fn main() -> anyhow::Result<()> {
         auth,
         plugins,
         files,
-        downloads,
+        downloads: Arc::default(),
     });
 
     // Startup sync materializes the catalog of every enabled
@@ -115,39 +113,11 @@ async fn main() -> anyhow::Result<()> {
         Err(e) => tracing::warn!(error = %e, "startup plugin sync failed"),
     }
 
-    let server_result = async {
-        let app = routes::router(state.clone()).context("load frontend files")?;
-        let listener = TcpListener::bind(&cfg.addr)
-            .await
-            .with_context(|| format!("bind {}", cfg.addr))?;
-        tracing::info!("listening on http://{}", cfg.addr);
-        axum::serve(listener, app)
-            .with_graceful_shutdown(shutdown_signal())
-            .await?;
-        Ok::<(), anyhow::Error>(())
-    }
-    .await;
-    // Even startup/bind failures must release and join the worker.
-    let worker_result = download_runtime.shutdown().await;
-    server_result?;
-    worker_result.context("join download worker")?;
+    let app = routes::router(state).context("load frontend files")?;
+    let listener = TcpListener::bind(&cfg.addr)
+        .await
+        .with_context(|| format!("bind {}", cfg.addr))?;
+    tracing::info!("listening on http://{}", cfg.addr);
+    axum::serve(listener, app).await?;
     Ok(())
-}
-
-async fn shutdown_signal() {
-    let interrupt = async {
-        tokio::signal::ctrl_c()
-            .await
-            .expect("install Ctrl+C handler");
-    };
-    #[cfg(unix)]
-    let terminate = async {
-        tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
-            .expect("install termination handler")
-            .recv()
-            .await;
-    };
-    #[cfg(not(unix))]
-    let terminate = std::future::pending::<()>();
-    tokio::select! { _ = interrupt => {}, _ = terminate => {} }
 }

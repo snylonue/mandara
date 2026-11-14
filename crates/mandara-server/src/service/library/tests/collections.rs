@@ -756,7 +756,7 @@ async fn cached_book_batches_shared_images_without_reordering_chapters() {
     }
     file.chapter_count = 4;
     let queries = count_selects(library.diesel_db).await;
-    let result = library.content().load_book_file(&file).await.unwrap();
+    let result = library.load_book_file(&file).await.unwrap();
     assert_eq!(
         queries.swap(0, Ordering::SeqCst),
         3,
@@ -805,7 +805,7 @@ async fn cached_book_batches_shared_images_without_reordering_chapters() {
 async fn plugin_collections_keep_creation_order_and_skip_disabled_catalogs() {
     let (resources, _, _dir) = download_fixture().await;
     let library = resources.library();
-    let plugins = &library.plugins;
+    let plugins = library.plugins();
     for id in ["last", "first"] {
         plugins.register(id, "fixture.wasm").await.unwrap();
         plugins

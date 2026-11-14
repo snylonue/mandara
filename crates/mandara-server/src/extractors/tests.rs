@@ -32,7 +32,6 @@ const SECRET: &str = "extractor-tests-only";
 struct Fixture {
     state: St,
     dir: tempfile::TempDir,
-    _download_runtime: crate::service::downloads::DownloadRuntime,
 }
 
 impl Fixture {
@@ -91,8 +90,6 @@ impl Fixture {
                 .unwrap();
         }
         let files = FileStorage::new(dir.path().join("files"));
-        let (downloads, download_runtime) =
-            crate::service::downloads::start(diesel_db.clone(), plugins.clone(), files.clone());
         let cfg = Config {
             addr: "127.0.0.1:0".into(),
             db,
@@ -112,13 +109,9 @@ impl Fixture {
             auth: AuthService::new(true, SECRET, false),
             plugins,
             files,
-            downloads,
+            downloads: Arc::default(),
         });
-        Self {
-            state,
-            dir,
-            _download_runtime: download_runtime,
-        }
+        Self { state, dir }
     }
 
     fn app(&self) -> Router {

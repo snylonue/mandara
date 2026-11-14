@@ -1,7 +1,5 @@
 //! Business services.
 
-mod content;
-mod content_rows;
 pub mod downloads;
 pub mod files;
 pub mod images;
