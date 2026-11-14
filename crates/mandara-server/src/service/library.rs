@@ -126,7 +126,7 @@ use crate::rows::{
     file_columns,
 };
 use crate::service::plugins::{
-    DeclaredCatalog, PluginService, SearchItem, SearchItemKind, SearchResponse,
+    DeclaredCatalog, PluginRegistry, PluginService, SearchItem, SearchItemKind, SearchResponse,
 };
 use crate::writes::{BookVolume, ChapterIndex, FileChapterCount};
 
@@ -224,7 +224,7 @@ enum PlannedFill {
 #[derive(Clone)]
 pub struct Library {
     diesel_db: crate::db::DieselDb,
-    plugins: Arc<PluginService>,
+    plugins: Arc<PluginRegistry>,
     /// Directory for retained original file bytes
     /// (`data/files/{file_id}.{ext}`; see docs/storage-unification-design.md).
     files: FileStorage,
@@ -234,7 +234,7 @@ pub struct Library {
 impl Library {
     pub fn new(
         diesel_db: crate::db::DieselDb,
-        plugins: Arc<PluginService>,
+        plugins: Arc<PluginRegistry>,
         files_dir: PathBuf,
     ) -> Self {
         Library {
@@ -250,8 +250,8 @@ impl Library {
     }
 
     /// The plugin instance service (instance management, config, calls).
-    pub fn plugins(&self) -> &PluginService {
-        &self.plugins
+    pub fn plugins(&self) -> PluginService<'_> {
+        self.plugins.service(&self.diesel_db)
     }
 
     /// Download missing bodies during acquisition or explicit refresh only.
@@ -286,7 +286,7 @@ impl Library {
     /// library. Returns the number of books (re-)synced.
     pub async fn sync_plugins(&self) -> Result<usize, ApiError> {
         let mut total = 0;
-        for catalog in self.plugins.declared_catalogs().await? {
+        for catalog in self.plugins().declared_catalogs().await? {
             total += self.sync_catalog(&catalog).await?;
         }
         Ok(total)
@@ -294,7 +294,7 @@ impl Library {
 
     /// Re-catalogue one instance (used after config changes / enable).
     pub async fn sync_instance(&self, id: &str) -> Result<usize, ApiError> {
-        match self.plugins.declared_catalog(id).await? {
+        match self.plugins().declared_catalog(id).await? {
             Some(catalog) => self.sync_catalog(&catalog).await,
             None => Ok(0),
         }
@@ -340,7 +340,7 @@ impl Library {
         limit: u32,
     ) -> Result<SearchResponse, ApiError> {
         let mut result = self
-            .plugins
+            .plugins()
             .search_books(instance, query, offset, limit)
             .await?;
         self.annotate_search_items(instance, &mut result.items)
@@ -526,7 +526,7 @@ impl Library {
             return Err(ApiError::bad_request("series ID must not be empty"));
         }
         let result = self
-            .plugins
+            .plugins()
             .get_series(source, series_id)
             .await?
             .ok_or_else(|| ApiError::not_found("plugin series"))?;
@@ -547,7 +547,7 @@ impl Library {
                         ));
                     }
                     let book = self
-                        .plugins
+                        .plugins()
                         .get_book(source, id)
                         .await?
                         .ok_or_else(|| ApiError::not_found("plugin member book"))?;
@@ -951,7 +951,7 @@ impl Library {
                     let mut parsed = mandara_formats::parse(bytes, filename)?;
                     ingest_parsed_book(&self.diesel_db, &self.files, &mut parsed).await?;
                     let hash = sha256_hex(bytes);
-                    let book_id = match self.plugins.identify_upload(filename, &hash).await? {
+                    let book_id = match self.plugins().identify_upload(filename, &hash).await? {
                         Some((source, entry)) => {
                             let book_id = self
                                 .resolve_plugin_metadata(&source, Some(&user.id), &entry)
@@ -1067,7 +1067,7 @@ impl Library {
             } => {
                 debug_assert!(matches!(planned.fill, PlannedFill::Plugin));
                 let content = self
-                    .plugins
+                    .plugins()
                     .get_content(content_source, content_book_id, true)
                     .await?
                     .ok_or_else(|| ApiError::not_found("content"))?;
@@ -1092,7 +1092,7 @@ impl Library {
 
     /// Fetch one entry from a plugin source by id (`lookup` capability).
     async fn plugin_book_entry(&self, source: &str, book_id: &str) -> Result<SourceBook, ApiError> {
-        let entry = self.plugins.get_book(source, book_id).await?;
+        let entry = self.plugins().get_book(source, book_id).await?;
         entry
             .map(SourceBook::try_from)
             .transpose()?
@@ -1615,7 +1615,7 @@ impl Library {
 
         // 1) Metadata: pulled only from the recorded metadata source.
         if let Some((meta_src, meta_ext_id)) = &meta_keys {
-            let entry = self.plugins.get_book(meta_src, meta_ext_id).await?;
+            let entry = self.plugins().get_book(meta_src, meta_ext_id).await?;
             let entry = entry.ok_or_else(|| {
                 ApiError::NotFound(format!(
                     "source `{meta_src}` no longer offers book `{meta_ext_id}`"
@@ -2395,7 +2395,7 @@ impl Library {
                 bytes,
             });
         }
-        self.plugins
+        self.plugins()
             .get_book_file(&file.source, &file.external_id)
             .await?
             .ok_or_else(|| ApiError::not_found("book file"))
@@ -2474,7 +2474,7 @@ impl Library {
         // normalized to canonical HTML at the ingest boundary (including
         // the illustration conventions; see mandara_formats::htmlize).
         let Some(chapter) = self
-            .plugins
+            .plugins()
             .get_chapter(source_id, external_id, idx)
             .await?
         else {
@@ -2556,7 +2556,7 @@ impl Library {
             return Ok(file.chapter_count);
         }
         let content = self
-            .plugins
+            .plugins()
             .get_content(source_id, external_id, false)
             .await?
             .ok_or_else(|| ApiError::not_found("content"))?;
@@ -2714,12 +2714,17 @@ mod tests {
             )
             .unwrap();
         let plugins = Arc::new(
-            PluginService::new(db.clone(), runtime, vec![wasm])
+            PluginRegistry::load(&db, runtime, vec![wasm])
                 .await
                 .unwrap(),
         );
-        plugins.register("fixture", "fixture.wasm").await.unwrap();
         plugins
+            .service(&db)
+            .register("fixture", "fixture.wasm")
+            .await
+            .unwrap();
+        plugins
+            .service(&db)
             .set_config("fixture", serde_json::json!({"site-name": "示例"}))
             .await
             .unwrap();
@@ -2749,7 +2754,7 @@ mod tests {
             .await
             .unwrap();
         let content = library
-            .plugins
+            .plugins()
             .get_content("fixture", "hello-content-1", true)
             .await
             .unwrap()
@@ -2948,7 +2953,7 @@ mod tests {
     async fn declared_bodies_preserve_presence_through_ingestion() {
         let (library, file, _dir) = download_fixture().await;
         let catalog = library
-            .plugins
+            .plugins()
             .declared_catalog("fixture")
             .await
             .unwrap()
@@ -3212,12 +3217,12 @@ mod tests {
             .await
             .unwrap();
         library
-            .plugins
+            .plugins()
             .register("second", "fixture.wasm")
             .await
             .unwrap();
         library
-            .plugins
+            .plugins()
             .set_config("second", serde_json::json!({"site-name":"示例", "mode":1}))
             .await
             .unwrap();
@@ -3232,7 +3237,7 @@ mod tests {
             .await
             .unwrap();
         let content = library
-            .plugins
+            .plugins()
             .get_content("second", "hello-content-1", true)
             .await
             .unwrap()
@@ -3277,8 +3282,8 @@ mod tests {
         let library = Library::new(
             db.clone(),
             Arc::new(
-                PluginService::new(
-                    db.clone(),
+                PluginRegistry::load(
+                    &db,
                     Arc::new(
                         mandara_plugin::PluginRuntime::new(
                             mandara_plugin::FetchPolicy::default(),

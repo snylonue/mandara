@@ -16,7 +16,7 @@ use tower::ServiceExt as _;
 use super::{AdminUser, AuthenticatedUser};
 use crate::auth::AuthService;
 use crate::config::Config;
-use crate::service::{Library, plugins::PluginService};
+use crate::service::{Library, plugins::PluginRegistry};
 use crate::state::{AppState, St};
 use crate::test_support::tempdir;
 
@@ -78,12 +78,16 @@ impl Fixture {
             vec![]
         };
         let plugins = Arc::new(
-            PluginService::new(diesel_db.clone(), runtime, wasm)
+            PluginRegistry::load(&diesel_db, runtime, wasm)
                 .await
                 .unwrap(),
         );
         if load_plugin {
-            plugins.register("fixture", "fixture.wasm").await.unwrap();
+            plugins
+                .service(&diesel_db)
+                .register("fixture", "fixture.wasm")
+                .await
+                .unwrap();
         }
         let library = Library::new(diesel_db.clone(), plugins, dir.path().join("files"));
         let cfg = Config {

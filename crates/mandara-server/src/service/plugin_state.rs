@@ -278,7 +278,7 @@ mod tests {
         }
     }
 
-    async fn service(db: DieselDb) -> super::super::plugins::PluginService {
+    async fn service(db: &DieselDb) -> super::super::plugins::PluginRegistry {
         let runtime = Arc::new(
             mandara_plugin::PluginRuntime::new(
                 mandara_plugin::FetchPolicy::default(),
@@ -292,7 +292,7 @@ mod tests {
                 include_bytes!("../../../mandara-plugin/tests/fixtures/hello.wasm"),
             )
             .unwrap();
-        super::super::plugins::PluginService::new(db, runtime, vec![wasm])
+        super::super::plugins::PluginRegistry::load(db, runtime, vec![wasm])
             .await
             .unwrap()
     }
@@ -302,7 +302,8 @@ mod tests {
         let (_dir, db) = fixture().await;
         let first = DbPluginState::new(db.clone(), "first".into());
         let second = DbPluginState::new(db.clone(), "second".into());
-        let plugins = service(db.clone()).await;
+        let registry = service(&db).await;
+        let plugins = registry.service(&db);
         tokio::task::spawn_blocking(move || {
             // Constructing the compiled-file registry must not call exports.
             assert_eq!(first.get("demo:metadata-called").unwrap(), None);
@@ -349,14 +350,14 @@ mod tests {
         .await
         .unwrap();
         assert!(plugins.register("new", "hello.wasm").await.is_err());
-        drop(plugins);
         drop(db);
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn service_binds_instance_state_and_unregister_cascades() {
         let (_dir, db) = fixture().await;
-        let plugins = service(db.clone()).await;
+        let registry = service(&db).await;
+        let plugins = registry.service(&db);
         assert_eq!(
             plugins
                 .get_chapter("first", "state:key", 1)
@@ -396,9 +397,9 @@ mod tests {
                 .content,
             expected
         );
-        drop(plugins);
         // Loading a replacement compiled component keeps the instance namespace.
-        let plugins = service(db.clone()).await;
+        let registry = service(&db).await;
+        let plugins = registry.service(&db);
         assert_eq!(
             plugins
                 .get_chapter("first", "state:key", 0)
@@ -435,7 +436,6 @@ mod tests {
                 .content,
             "Ok(None)"
         );
-        drop(plugins);
         drop(db);
     }
 }

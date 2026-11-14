@@ -207,45 +207,55 @@ pub struct DeclaredCatalog {
     pub books: Vec<DeclaredCatalogBook>,
 }
 
-/// Compiled wasm files + the instance registry.
-pub struct PluginService {
-    db: crate::db::DieselDb,
+/// Process-local compiled code and registration snapshots; durable data stays in SQLite.
+pub struct PluginRegistry {
     runtime: Arc<PluginRuntime>,
     wasm_by_file: HashMap<String, Arc<CompiledPlugin>>,
     instances: tokio::sync::RwLock<HashMap<String, PluginInstance>>,
 }
 
-impl PluginService {
-    /// Restore registered instances without executing any guest exports.
-    pub async fn new(
-        db: crate::db::DieselDb,
+impl PluginRegistry {
+    /// Restore registered instances without executing guest exports.
+    pub async fn load(
+        db: &crate::db::DieselDb,
         runtime: Arc<PluginRuntime>,
         wasms: Vec<Arc<CompiledPlugin>>,
     ) -> Result<Self, ApiError> {
-        let wasm_by_file = wasms
-            .into_iter()
-            .map(|wasm| (wasm.file().to_string(), wasm))
-            .collect();
-        let service = Self {
-            db,
+        let registry = Self {
             runtime,
-            wasm_by_file,
+            wasm_by_file: wasms
+                .into_iter()
+                .map(|wasm| (wasm.file().to_string(), wasm))
+                .collect(),
             instances: Default::default(),
         };
+        let service = registry.service(db);
         for row in service.rows().await? {
-            if service.wasm_by_file.contains_key(&row.wasm_file) {
+            if registry.wasm_by_file.contains_key(&row.wasm_file) {
                 let instance = service.bind_instance(&row)?;
-                service.instances.write().await.insert(row.id, instance);
+                registry.instances.write().await.insert(row.id, instance);
             }
         }
-        Ok(service)
+        Ok(registry)
     }
 
+    pub fn service<'a>(&'a self, db: &'a crate::db::DieselDb) -> PluginService<'a> {
+        PluginService { db, registry: self }
+    }
+}
+
+/// A borrowed plugin operation context, not another owner of application resources.
+pub struct PluginService<'a> {
+    db: &'a crate::db::DieselDb,
+    registry: &'a PluginRegistry,
+}
+
+impl PluginService<'_> {
     fn bind_instance(&self, row: &InstanceRow) -> Result<PluginInstance, ApiError> {
         let wasm = self.wasm(&row.wasm_file).ok_or_else(|| {
             ApiError::bad_request(format!("wasm file '{}' is not loaded", row.wasm_file))
         })?;
-        Ok(self.runtime.instance(
+        Ok(self.registry.runtime.instance(
             row.id.clone(),
             wasm,
             row.config.clone(),
@@ -254,7 +264,8 @@ impl PluginService {
     }
 
     async fn instance(&self, row: &InstanceRow) -> Result<PluginInstance, ApiError> {
-        self.instances
+        self.registry
+            .instances
             .read()
             .await
             .get(&row.id)
@@ -266,7 +277,7 @@ impl PluginService {
 
     /// Basenames of the compiled wasm files (for the register form).
     pub fn wasm_files(&self) -> Vec<String> {
-        let mut files: Vec<String> = self.wasm_by_file.keys().cloned().collect();
+        let mut files: Vec<String> = self.registry.wasm_by_file.keys().cloned().collect();
         files.sort();
         files
     }
@@ -327,20 +338,24 @@ impl PluginService {
     }
 
     fn wasm(&self, wasm_file: &str) -> Option<Arc<CompiledPlugin>> {
-        self.wasm_by_file.get(wasm_file).cloned()
+        self.registry.wasm_by_file.get(wasm_file).cloned()
     }
 
     async fn plugin_info(&self, row: &InstanceRow) -> Result<PluginInfo, ApiError> {
         let instance = self.instance(row).await?;
-        run_instance(self.runtime.clone(), instance, |runtime, instance| {
-            Ok(PluginInfo {
-                name: runtime.name(&instance)?,
-                capabilities: runtime.capabilities(&instance)?,
-                schema: runtime.config_schema(&instance)?,
-                source_info: runtime.source_info(&instance)?,
-                instance,
-            })
-        })
+        run_instance(
+            self.registry.runtime.clone(),
+            instance,
+            |runtime, instance| {
+                Ok(PluginInfo {
+                    name: runtime.name(&instance)?,
+                    capabilities: runtime.capabilities(&instance)?,
+                    schema: runtime.config_schema(&instance)?,
+                    source_info: runtime.source_info(&instance)?,
+                    instance,
+                })
+            },
+        )
         .await
     }
 
@@ -401,7 +416,7 @@ impl PluginService {
         self.wasm(wasm_file).ok_or_else(|| {
             ApiError::bad_request(format!("no wasm file `{wasm_file}` is loaded"))
         })?;
-        let mut instances = self.instances.write().await;
+        let mut instances = self.registry.instances.write().await;
         let mut conn = self.db.get().await?;
         use diesel::ExpressionMethods as _;
         use diesel::QueryDsl as _;
@@ -449,7 +464,7 @@ impl PluginService {
         use diesel::QueryDsl as _;
         use diesel_async::RunQueryDsl as _;
 
-        let mut instances = self.instances.write().await;
+        let mut instances = self.registry.instances.write().await;
         let mut conn = self.db.get().await?;
         let files: Vec<String> = crate::schema::book_files::table
             .filter(crate::schema::book_files::source.eq(id))
@@ -505,7 +520,7 @@ impl PluginService {
         use diesel::ExpressionMethods as _;
         use diesel::QueryDsl as _;
         use diesel_async::RunQueryDsl as _;
-        let mut instances = self.instances.write().await;
+        let mut instances = self.registry.instances.write().await;
         let current = instances
             .get(id)
             .cloned()
@@ -599,7 +614,7 @@ impl PluginService {
                 "plugin instance `{id}` is disabled"
             )));
         }
-        run_instance(self.runtime.clone(), self.instance(&row).await?, f).await
+        run_instance(self.registry.runtime.clone(), self.instance(&row).await?, f).await
     }
 
     /// Declared catalogs of every enabled `declare`-capable instance
@@ -630,9 +645,11 @@ impl PluginService {
             return Ok(None);
         }
         self.requires_cap(&wasm, "declare")?;
-        let declared = run_instance(self.runtime.clone(), wasm.instance, |runtime, instance| {
-            runtime.declare(&instance)
-        })
+        let declared = run_instance(
+            self.registry.runtime.clone(),
+            wasm.instance,
+            |runtime, instance| runtime.declare(&instance),
+        )
         .await?
         .unwrap_or_default();
         Ok(Some(DeclaredCatalog {
@@ -768,7 +785,7 @@ impl PluginService {
             let filename = filename.to_string();
             let file_hash = file_hash.to_string();
             if let Some(book) = run_instance(
-                self.runtime.clone(),
+                self.registry.runtime.clone(),
                 wasm.instance,
                 move |runtime, instance| runtime.identify_upload(&instance, &filename, &file_hash),
             )

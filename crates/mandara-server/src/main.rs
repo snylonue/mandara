@@ -23,7 +23,7 @@ use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
 use mandara_plugin::{FetchPolicy, PluginRuntime};
-use service::plugins::PluginService;
+use service::plugins::PluginRegistry;
 use state::AppState;
 
 #[tokio::main]
@@ -94,7 +94,7 @@ async fn main() -> anyhow::Result<()> {
     let wasms = runtime.load_dir(&cfg.plugins_dir)?;
     tracing::info!(files = wasms.len(), "loaded wasm plugin files");
 
-    let plugins = Arc::new(PluginService::new(diesel_db.clone(), runtime, wasms).await?);
+    let plugins = Arc::new(PluginRegistry::load(&diesel_db, runtime, wasms).await?);
     let library = service::Library::new(diesel_db.clone(), plugins, files_dir);
     // Startup sync materializes the catalog of every enabled
     // `declare`-capable instance; search/lookup-only instances stay lazy.
