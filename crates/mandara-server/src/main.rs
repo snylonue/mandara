@@ -64,7 +64,11 @@ async fn main() -> anyhow::Result<()> {
     // plugin loading — it needs neither wasm nor the HTTP stack.
     if cfg.reparse_originals {
         let files_dir = data_dir.join("files");
-        let (ok, failed) = service::library::reparse_originals(&diesel_db, &files_dir).await?;
+        let (ok, failed) = service::library::reparse_originals(
+            &diesel_db,
+            &service::files::FileStorage::new(files_dir),
+        )
+        .await?;
         tracing::info!(reparsed = ok, failed, "reparse-originals finished");
         return Ok(());
     }

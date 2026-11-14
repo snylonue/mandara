@@ -17,7 +17,7 @@
 //! visible to every logged-in user. Plugin content is always public.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context as _;
@@ -25,14 +25,15 @@ use futures_util::{Stream, StreamExt as _, TryStreamExt as _, stream};
 use tracing::{info, warn};
 
 use mandara_core::model::{
-    Authors, BookMeta, Chapter, ChapterMeta, ContentMode, FileFormat, FileMeta, ImageId,
-    OriginalInfo, Role, SeriesMeta, TocNode, User, Visibility,
+    Authors, BookMeta, Chapter, ChapterMeta, ContentMode, FileFormat, FileMeta, Role, SeriesMeta,
+    TocNode, User, Visibility,
 };
 use mandara_core::source::{
     SourceBook, SourceBookFile, SourceDeclaredChapter, SourceDeclaredContent, SourceSeries,
 };
 use mandara_core::{BookExt, SeriesExt};
 
+#[cfg(test)]
 use mandara_formats::ParsedBook;
 
 // Leave room for fixed predicates even on SQLite builds with a 999-variable limit.
@@ -105,6 +106,10 @@ fn source_ext(ext: Option<&serde_json::Value>) -> Result<BookExt, ApiError> {
 // Diesel translation (docs/sql-refactor-plan.md): module-wide traits so
 // individual functions stay readable; only the async RunQueryDsl is
 // imported (the sync one would be ambiguous on execute/first/load).
+use super::files::{FileStorage, sha256_hex};
+#[cfg(test)]
+use super::images::{annotate_image_dimensions, image_ids_in_html, stored_image_dimensions};
+use super::images::{ingest_parsed_book, with_stored_dims, with_stored_dims_many};
 use crate::db::DieselDb;
 use crate::schema;
 use diesel::BoolExpressionMethods as _;
@@ -123,7 +128,7 @@ use crate::rows::{
 use crate::service::plugins::{
     DeclaredCatalog, PluginService, SearchItem, SearchItemKind, SearchResponse,
 };
-use crate::writes::{BookVolume, ChapterIndex, FileChapterCount, ImageDimensions};
+use crate::writes::{BookVolume, ChapterIndex, FileChapterCount};
 
 /// Where the *content* of a library addition comes from. Every addition
 /// to the library is "acquire content, then attach metadata": this is the
@@ -222,7 +227,7 @@ pub struct Library {
     plugins: Arc<PluginService>,
     /// Directory for retained original file bytes
     /// (`data/files/{file_id}.{ext}`; see docs/storage-unification-design.md).
-    files_dir: PathBuf,
+    files: FileStorage,
     downloads: Arc<super::downloads::Downloads>,
 }
 
@@ -235,9 +240,13 @@ impl Library {
         Library {
             diesel_db,
             plugins,
-            files_dir,
+            files: FileStorage::new(files_dir),
             downloads: Arc::new(super::downloads::Downloads::default()),
         }
+    }
+
+    pub fn files(&self) -> &FileStorage {
+        &self.files
     }
 
     /// The plugin instance service (instance management, config, calls).
@@ -433,7 +442,7 @@ impl Library {
     ) -> Result<(FileMeta, Vec<Chapter>), ApiError> {
         let chapter_count =
             u32::try_from(parsed.chapters.len()).context("too many parsed chapters")?;
-        ingest_parsed_book(&self.diesel_db, &self.files_dir, &mut parsed).await?;
+        ingest_parsed_book(&self.diesel_db, &self.files, &mut parsed).await?;
         let file_id = &file.id;
         let source = &file.source;
         let book_id = &file.book_id;
@@ -443,6 +452,7 @@ impl Library {
         // Cache the fetched bytes as the file's original: the source may
         // disappear later; download/reparse should not depend on it.
         let original = self
+            .files
             .store_original(file_id, format.as_ref(), &book_file.bytes)
             .await?;
 
@@ -939,7 +949,7 @@ impl Library {
                 // (first match), otherwise parse it into a fresh entry.
                 AcquireContent::File { bytes, filename } => {
                     let mut parsed = mandara_formats::parse(bytes, filename)?;
-                    ingest_parsed_book(&self.diesel_db, &self.files_dir, &mut parsed).await?;
+                    ingest_parsed_book(&self.diesel_db, &self.files, &mut parsed).await?;
                     let hash = sha256_hex(bytes);
                     let book_id = match self.plugins.identify_upload(filename, &hash).await? {
                         Some((source, entry)) => {
@@ -1031,7 +1041,7 @@ impl Library {
                     unreachable!("stage 1 planned an upload for an upload")
                 };
                 let mut parsed = mandara_formats::parse(bytes, filename)?;
-                ingest_parsed_book(&self.diesel_db, &self.files_dir, &mut parsed).await?;
+                ingest_parsed_book(&self.diesel_db, &self.files, &mut parsed).await?;
                 // The attached edition may be the first one carrying a
                 // real cover — fill it in when the entry has none yet (only
                 // when attaching to a pre-existing entry).
@@ -1227,56 +1237,11 @@ impl Library {
         }))
     }
 
-    /// Retain the original file bytes on disk
-    /// (`data/files/{file_id}.{ext}`, storage-unification design §4.2)
-    /// and return typed original-file metadata.
-    async fn store_original(
-        &self,
-        file_id: &str,
-        ext: &str,
-        bytes: &[u8],
-    ) -> Result<OriginalInfo, ApiError> {
-        let size = u64::try_from(bytes.len()).context("original file is too large")?;
-        tokio::fs::create_dir_all(&self.files_dir)
-            .await
-            .with_context(|| format!("create files dir {}", self.files_dir.display()))?;
-        let path = self.original_path(file_id, ext);
-        tokio::fs::write(&path, bytes)
-            .await
-            .with_context(|| format!("write original {}", path.display()))?;
-        Ok(OriginalInfo {
-            ext: ext.to_string(),
-            sha256: sha256_hex(bytes),
-            size,
-        })
-    }
-
-    /// Disk path of a file's retained original bytes.
-    fn original_path(&self, file_id: &str, ext: &str) -> PathBuf {
-        original_path(&self.files_dir, file_id, ext)
-    }
-
-    /// Load a file's retained original bytes (for download / reparse).
     pub async fn get_original(
         &self,
         file: &FileMeta,
     ) -> Result<Option<(Vec<u8>, String)>, ApiError> {
-        let Some(orig) = &file.original else {
-            return Ok(None);
-        };
-        let path = self.original_path(&file.id, &orig.ext);
-        match tokio::fs::read(&path).await {
-            Ok(bytes) => Ok(Some((bytes, orig.ext.clone()))),
-            // A DB row without its bytes (deleted by hand, restore from
-            // backup mismatch) is a recoverable 409, not a 500.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                warn!(file = %file.id, path = %path.display(), "original missing on disk");
-                Err(ApiError::Conflict(
-                    "original file missing on disk (restore data/files/ from backup)".into(),
-                ))
-            }
-            Err(e) => Err(anyhow::Error::new(e).context("read original").into()),
-        }
+        self.files.get_original(file).await
     }
 
     /// Store an uploaded file (chapters + TOC) under the given metadata
@@ -1299,6 +1264,7 @@ impl Library {
         let format = detect_format(filename);
         let toc_json = serde_json::to_string(&parsed.toc).unwrap_or_else(|_| "[]".into());
         let original = self
+            .files
             .store_original(&file_id, format.as_ref(), bytes)
             .await?;
 
@@ -2270,7 +2236,7 @@ impl Library {
             return Err(ApiError::not_found("file"));
         }
         if let Some(Some(ext)) = orig_ext
-            && let Err(e) = tokio::fs::remove_file(self.original_path(id, &ext)).await
+            && let Err(e) = tokio::fs::remove_file(self.files.original_path(id, &ext)).await
             && e.kind() != std::io::ErrorKind::NotFound
         {
             warn!(file = %id, ext = %ext, error = %e, "failed to remove original");
@@ -2636,226 +2602,15 @@ fn detect_format(filename: &str) -> FileFormat {
     }
 }
 
-/// Disk path of a file's retained original bytes
-/// (`{files_dir}/{file_id}.{ext}`).
-fn original_path(files_dir: &Path, file_id: &str, ext: &str) -> PathBuf {
-    files_dir.join(format!("{file_id}.{ext}"))
-}
-
-impl Library {
-    /// The stored mime type of a stored image.
-    pub async fn image_mime(&self, id: &ImageId) -> Result<Option<String>, ApiError> {
-        let mime: Option<String> = schema::images::table
-            .find(id.as_str())
-            .select(schema::images::mime)
-            .first(&mut self.diesel_db.get().await?)
-            .await
-            .optional()?;
-        Ok(mime)
-    }
-
-    /// Read a localized image's bytes from disk.
-    pub async fn image_bytes(&self, id: &ImageId) -> Result<Option<Vec<u8>>, ApiError> {
-        match tokio::fs::read(self.files_dir.join("images").join(id.as_str())).await {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(anyhow::Error::new(e).context("read image").into()),
-        }
-    }
-}
-
-// ---- chapter image localization ------------------------------------------
-
-/// Store image bytes in the content-addressed image store: id = sha256 hex,
-/// bytes at `{files_dir}/images/{id}`, row in the `images` table. Duplicate
-/// bytes are a no-op (same id). Returns the id for referencing the image as
-/// `/api/images/{id}`.
-pub async fn store_image(
-    db: &DieselDb,
-    files_dir: &Path,
-    bytes: &[u8],
-    mime: &str,
-) -> anyhow::Result<ImageId> {
-    let id = sha256_hex(bytes);
-    let dims = mandara_formats::imgdim::image_dimensions(bytes);
-    let dir = files_dir.join("images");
-    tokio::fs::create_dir_all(&dir)
-        .await
-        .with_context(|| format!("create images dir {}", dir.display()))?;
-    let path = dir.join(&id);
-    if !path.exists() {
-        tokio::fs::write(&path, bytes)
-            .await
-            .with_context(|| format!("write image {}", path.display()))?;
-    }
-    use diesel_async::RunQueryDsl as _;
-    diesel::insert_into(schema::images::table)
-        .values((
-            schema::images::created_at.eq(chrono::Utc::now()),
-            schema::images::id.eq(&id),
-            schema::images::mime.eq(mime),
-            schema::images::size
-                .eq(i64::try_from(bytes.len())
-                    .context("image size exceeds SQLite integer range")?),
-            dims.map(|(width, height)| ImageDimensions { width, height }),
-        ))
-        .on_conflict_do_nothing()
-        .execute(&mut db.get().await?)
-        .await?;
-    Ok(ImageId::from_sha256_hex(id).expect("sha256 hex is always a valid image id"))
-}
-
-/// Ingest boundary for parsed book files: stores every extracted image in
-/// the image store and rewrites the parser's ingest placeholders
-/// (`src="image:{n}"`) to canonical `/api/images/{id}` references, so all
-/// stored chapter HTML — uploads and plugin materializations alike — uses
-/// one image reference format.
-pub async fn ingest_parsed_book(
-    db: &DieselDb,
-    files_dir: &Path,
-    parsed: &mut ParsedBook,
-) -> anyhow::Result<()> {
-    if parsed.images.is_empty() {
-        return Ok(());
-    }
-    let mut ids = Vec::with_capacity(parsed.images.len());
-    for image in &parsed.images {
-        ids.push(store_image(db, files_dir, &image.bytes, &image.mime).await?);
-    }
-    for chapter in &mut parsed.chapters {
-        for (n, id) in ids.iter().enumerate() {
-            let placeholder = format!("src=\"image:{n}\"");
-            // width/height attributes reserve layout space before the
-            // bytes load (otherwise every image load grows the page and
-            // the reader view keeps re-anchoring while scrolling).
-            let reference = match mandara_formats::imgdim::image_dimensions(&parsed.images[n].bytes)
-            {
-                Some((w, h)) => {
-                    format!("src=\"/api/images/{id}\" width=\"{w}\" height=\"{h}\"")
-                }
-                None => format!("src=\"/api/images/{id}\""),
-            };
-            if chapter.content.contains(&placeholder) {
-                chapter.content = chapter.content.replace(&placeholder, &reference);
-            }
-        }
-    }
-    Ok(())
-}
-
-/// Iterate over borrowed image reference IDs in HTML order, preserving duplicates.
-fn image_ids_in_html(html: &str) -> impl Iterator<Item = &str> {
-    const NEEDLE: &str = "src=\"/api/images/";
-    let mut rest = html;
-    std::iter::from_fn(move || {
-        let pos = rest.find(NEEDLE)?;
-        let (id, after) = rest[pos + NEEDLE.len()..].split_once('"')?;
-        rest = after;
-        Some(id)
-    })
-}
-
-/// Add `width`/`height` attributes to `/api/images/{id}` `<img>` tags that
-/// lack them (plugin-generated chapter HTML; the dimensions live in the
-/// image store from when the plugin stored the bytes). Best-effort: on a
-/// lookup error the HTML is returned unchanged.
-pub fn annotate_image_dimensions(html: &str, dims_by_id: &HashMap<String, (i64, i64)>) -> String {
-    const NEEDLE: &str = "src=\"/api/images/";
-    if dims_by_id.is_empty() || !html.contains(NEEDLE) {
-        return html.to_string();
-    }
-    let mut out = String::with_capacity(html.len());
-    let mut rest = html;
-    while let Some(pos) = rest.find(NEEDLE) {
-        let after_id = &rest[pos + NEEDLE.len()..];
-        let Some(id_len) = after_id.find('"') else {
-            break;
-        };
-        let id = &after_id[..id_len];
-        let Some(tag_end_rel) = after_id[id_len..].find('>') else {
-            break;
-        };
-        let tag_end = pos + NEEDLE.len() + id_len + tag_end_rel;
-        // Insert before a self-closing tag's `/` (`<img … />`), otherwise
-        // directly before the `>`.
-        let insert_at = if tag_end > 0 && rest.as_bytes()[tag_end - 1] == b'/' {
-            tag_end - 1
-        } else {
-            tag_end
-        };
-        out.push_str(&rest[..insert_at]);
-        let already = rest[pos..insert_at].contains("width=");
-        if let (false, Some((w, h))) = (already, dims_by_id.get(id)) {
-            out.push_str(&format!(" width=\"{w}\" height=\"{h}\""));
-        }
-        out.push_str(&rest[insert_at..tag_end]);
-        rest = &rest[tag_end..];
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Look up stored dimensions for the `/api/images/{id}` references in
-/// `html` and add width/height attributes to the img tags (best-effort:
-/// any lookup failure returns the HTML unchanged). This is the DB-backed
-/// wrapper around the pure [`annotate_image_dimensions`] (covered by the
-/// tests directly).
-async fn with_stored_dims(db: &DieselDb, html: &str) -> String {
-    let ids: HashSet<_> = image_ids_in_html(html).collect();
-    let dims = stored_image_dimensions(db, ids)
-        .try_collect::<HashMap<_, _>>()
-        .await
-        .unwrap_or_default();
-    annotate_image_dimensions(html, &dims)
-}
-
-/// Resolve shared image references once and annotate chapters in place.
-async fn with_stored_dims_many(db: &DieselDb, chapters: &mut [Chapter]) {
-    let ids: HashSet<_> = chapters
-        .iter()
-        .flat_map(|chapter| image_ids_in_html(&chapter.content))
-        .collect();
-    let dims = stored_image_dimensions(db, ids)
-        .try_collect::<HashMap<_, _>>()
-        .await
-        .unwrap_or_default();
-    for chapter in chapters {
-        chapter.content = annotate_image_dimensions(&chapter.content, &dims);
-    }
-}
-
-/// Stream stored image dimensions in batches; callers decide whether to deduplicate IDs.
-fn stored_image_dimensions<'a>(
-    db: &'a DieselDb,
-    ids: impl IntoIterator<Item = &'a str, IntoIter: Send> + 'a,
-) -> impl Stream<Item = Result<(String, (i64, i64)), ApiError>> + Send + 'a {
-    stream::iter(ids)
-        .chunks(QUERY_BATCH_SIZE)
-        .then(move |batch| async move {
-            let rows: Vec<(String, Option<i64>, Option<i64>)> = schema::images::table
-                .filter(schema::images::id.eq_any(batch))
-                .select((
-                    schema::images::id,
-                    schema::images::width,
-                    schema::images::height,
-                ))
-                .load(&mut db.get().await?)
-                .await?;
-            Ok::<_, ApiError>(stream::iter(
-                rows.into_iter()
-                    .filter_map(|(id, w, h)| w.zip(h).map(|dims| (id, dims)))
-                    .map(Ok),
-            ))
-        })
-        .try_flatten()
-}
-
 /// One-shot upgrade migration (`--reparse-originals`, owner decision:
 /// manual, no HTTP endpoint): re-run the current parser over every
 /// retained original and replace the stored chapters + toc in one
 /// transaction per file. Sessions are kept; `chapter_idx` is clamped to
 /// the new chapter count. Returns (reparsed, failed).
-pub async fn reparse_originals(db: &DieselDb, files_dir: &Path) -> anyhow::Result<(usize, usize)> {
+pub async fn reparse_originals(
+    db: &DieselDb,
+    files: &FileStorage,
+) -> anyhow::Result<(usize, usize)> {
     let rows: Vec<(String, String)> = schema::book_files::table
         .filter(schema::book_files::orig_ext.is_not_null())
         .order(schema::book_files::created_at.asc())
@@ -2868,7 +2623,7 @@ pub async fn reparse_originals(db: &DieselDb, files_dir: &Path) -> anyhow::Resul
     let mut ok = 0usize;
     let mut failed = 0usize;
     for (file_id, ext) in rows {
-        let path = original_path(files_dir, &file_id, &ext);
+        let path = files.original_path(&file_id, &ext);
         let bytes = match tokio::fs::read(&path).await {
             Ok(bytes) => bytes,
             Err(e) => {
@@ -2885,7 +2640,7 @@ pub async fn reparse_originals(db: &DieselDb, files_dir: &Path) -> anyhow::Resul
                 continue;
             }
         };
-        if let Err(e) = ingest_parsed_book(db, files_dir, &mut parsed).await {
+        if let Err(e) = ingest_parsed_book(db, files, &mut parsed).await {
             warn!(file = %file_id, ext = %ext, error = %e, "reparse: image ingest failed");
             failed += 1;
             continue;
@@ -2931,16 +2686,6 @@ pub async fn reparse_originals(db: &DieselDb, files_dir: &Path) -> anyhow::Resul
         ok += 1;
     }
     Ok((ok, failed))
-}
-
-/// Lowercase hex sha-256 digest, passed to plugins for upload
-/// identification.
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
 }
 
 #[cfg(test)]
@@ -3695,9 +3440,13 @@ mod tests {
             }],
             toc: vec![],
         };
-        ingest_parsed_book(&db, dir.path(), &mut parsed)
-            .await
-            .unwrap();
+        ingest_parsed_book(
+            &db,
+            &FileStorage::new(dir.path().to_path_buf()),
+            &mut parsed,
+        )
+        .await
+        .unwrap();
 
         // Both placeholders rewritten to the canonical reference form.
         let content = &parsed.chapters[0].content;
