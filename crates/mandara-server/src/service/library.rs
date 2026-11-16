@@ -216,22 +216,22 @@ enum PlannedFill {
     None,
 }
 
-/// A short-lived use-case context borrowing independently owned runtime resources.
+/// A use-case context borrowing storage inputs and owning shared background-task handles.
 pub struct Library<'a> {
     diesel_db: &'a DieselDb,
-    plugins: &'a Arc<PluginRegistry>,
+    plugins: Arc<PluginRegistry>,
     files_dir: &'a Path,
-    images: &'a Arc<DbImageStore>,
-    downloads: &'a Arc<super::downloads::Downloads>,
+    images: Arc<DbImageStore>,
+    downloads: Arc<super::downloads::Downloads>,
 }
 
 impl<'resources> Library<'resources> {
     pub fn new(
         diesel_db: &'resources DieselDb,
-        plugins: &'resources Arc<PluginRegistry>,
+        plugins: Arc<PluginRegistry>,
         files_dir: &'resources Path,
-        images: &'resources Arc<DbImageStore>,
-        downloads: &'resources Arc<super::downloads::Downloads>,
+        images: Arc<DbImageStore>,
+        downloads: Arc<super::downloads::Downloads>,
     ) -> Self {
         Self {
             diesel_db,
@@ -249,13 +249,13 @@ impl<'resources> Library<'resources> {
     /// Download missing bodies during acquisition or explicit refresh only.
     fn queue_download(&self, file: &FileMeta) {
         let db = self.diesel_db.clone();
-        let plugins = Arc::clone(self.plugins);
+        let plugins = Arc::clone(&self.plugins);
         let files_dir = self.files_dir.to_path_buf();
-        let images = Arc::clone(self.images);
-        let downloads = Arc::clone(self.downloads);
+        let images = Arc::clone(&self.images);
+        let downloads = Arc::clone(&self.downloads);
         let file = file.clone();
         tokio::spawn(async move {
-            let library = Library::new(&db, &plugins, &files_dir, &images, &downloads);
+            let library = Library::new(&db, plugins, &files_dir, images, downloads);
             if let Err(error) = library.download_chapters(&file).await {
                 warn!(file = %file.id, %error, "background chapter download failed");
             }
@@ -2351,16 +2351,15 @@ impl<'resources> Library<'resources> {
         let (completed, start) = self.downloads.join(key.clone());
         if start {
             let db = self.diesel_db.clone();
-            let plugins = Arc::clone(self.plugins);
+            let plugins = Arc::clone(&self.plugins);
             let files_dir = self.files_dir.to_path_buf();
-            let images = Arc::clone(self.images);
-            let downloads = Arc::clone(self.downloads);
+            let images = Arc::clone(&self.images);
+            let downloads = Arc::clone(&self.downloads);
             let writer_downloads = Arc::clone(&downloads);
             tokio::spawn(async move {
                 // Joining also releases waiters when the writer panics.
                 let result = tokio::spawn(async move {
-                    let library =
-                        Library::new(&db, &plugins, &files_dir, &images, &writer_downloads);
+                    let library = Library::new(&db, plugins, &files_dir, images, writer_downloads);
                     if book_file {
                         library.load_book_file(&file).await
                     } else {
@@ -2719,10 +2718,10 @@ mod tests {
         fn library(&self) -> Library<'_> {
             Library::new(
                 &self.db,
-                &self.plugins,
+                self.plugins.clone(),
                 &self.files_dir,
-                &self.images,
-                &self.downloads,
+                self.images.clone(),
+                self.downloads.clone(),
             )
         }
     }

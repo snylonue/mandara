@@ -1,4 +1,4 @@
-//! Root ownership for HTTP resources. Operations borrow only their dependencies.
+//! Root ownership for HTTP resources and construction of operation contexts.
 
 use crate::service::{
     Library,
@@ -27,10 +27,10 @@ impl AppState {
     pub fn library(&self) -> Library<'_> {
         Library::new(
             &self.diesel_db,
-            &self.plugins,
+            self.plugins.clone(),
             &self.files_dir,
-            &self.images,
-            &self.downloads,
+            self.images.clone(),
+            self.downloads.clone(),
         )
     }
 }
