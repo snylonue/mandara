@@ -29,10 +29,11 @@ the full design. This guide is for plugin authors.
   Globals do not survive calls. Use the instance-scoped `state` import for durable plugin data;
   materialized books and chapter bodies remain the host library cache.
 
-Wenku8 and Novelia cache successfully stored illustration references in instance
-state under `image:v1:<absolute-url>`. Repeated URLs reuse the local image
-across chapters and restarts without fetching the bytes again. Failed downloads
-and unsupported image payloads are not cached. State read/write errors degrade
+Wenku8 and Novelia cache rendered illustration figures, including local image
+URLs and intrinsic dimensions, under `image:v2:<absolute-url>` in instance state.
+Repeated URLs reuse the markup across chapters and restarts without fetching
+the bytes again. The previous URL-only `image:v1` entries are not reused. Failed
+downloads and unsupported image payloads are not cached. State read/write errors degrade
 to uncached behavior; simultaneous cache misses may still download twice because
 the state API has no compare-and-swap. URLs are assumed immutable; delete the
 corresponding state entry to refresh an image whose upstream bytes changed.
@@ -368,9 +369,8 @@ Plugins declare how their chapter body is interpreted via the WIT
   scripts, styles, forms, foreign content and event handlers are stripped,
   unknown tags are unwrapped, and `href`s are kept only for in-page
   anchors / http(s) / mailto targets — a broken or malicious plugin cannot
-  inject markup into the reader. After sanitization the host annotates
-  image references (`/api/images/{id}` with stored dimensions). The plugin
-  is still expected to escape its text and stick to the safe tag set
+  inject markup into the reader. The plugin is expected to escape its
+  text and stick to the safe tag set
   (`<p>`, headings, `<figure><img>`, …); the sanitizer is a defense in
   depth, not a substitute for well-formed output.
 
@@ -382,10 +382,9 @@ source with its own markup either emits `"html"` itself or returns
 plain text and lets the host escape it.
 
 An image reference is an `http(s)://` URL or the canonical stored-image
-path `/api/images/{id}` (what the `store-image` import returns). When
-in doubt, emit a resolved reference and the host resolves/stores it;
-HTML-emitting plugins should use the `/api/images/{id}` form when they
-have stored the bytes (the host's `store-image` returns it).
+path `/api/images/{id}`. `store-image` returns only the id; the plugin
+constructs the URL and its `<img>` tag. The host does not fetch remote
+image URLs or add image attributes to plugin HTML.
 
 **Images.** The server is a content-addressed image store: producers store
 bytes and reference them by id. Plugin chapter HTML should contain only
@@ -406,13 +405,14 @@ Caps: 20 MiB per image, 96 MiB per call; exceeding them traps. A failed
 download should fall back to the remote URL (degraded rendering, retried
 on the next re-materialization) — see the wenku8 plugin.)
 
-The host sniffs the intrinsic dimensions (PNG/GIF/JPEG/WebP header) of
-every stored image and emits `width`/`height` attributes on chapter
-`<img>` tags, so readers reserve layout space before the bytes load —
-without it every image load grows the page and the view keeps
-re-anchoring while scrolling. Dimensions are looked up at chapter read
-time too, so chapters materialized before this existed get annotated on
-the fly.
+The host records intrinsic dimensions (PNG/GIF/JPEG/WebP headers) as image
+metadata, but does not scan or annotate plugin chapter HTML. Plugins can
+emit `width`/`height` attributes to reserve layout space before images load;
+these attributes survive sanitization. Wenku8 and Novelia read dimensions from
+the downloaded bytes and emit their own image markup after `store-image` returns
+the id. Stored chapters are returned without image rewrites. File-mode content
+is parsed by the server, so extracted-image placeholders are resolved during
+file ingestion instead.
 
 **Image latency note.** Serial page and image requests do not share a
 wall-clock deadline. Each `fetch` has its own timeout, but synchronous

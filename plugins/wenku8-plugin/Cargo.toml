@@ -11,4 +11,5 @@ crate-type = ["cdylib"]
 
 [dependencies]
 wit-bindgen = "0.60"
+imagesize = { workspace = true }
 encoding_rs = { workspace = true }

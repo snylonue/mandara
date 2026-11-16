@@ -507,19 +507,27 @@ fn escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+fn figure_html(url: &str, bytes: &[u8]) -> String {
+    let dimensions = imagesize::blob_size(bytes)
+        .map(|size| format!(" width=\"{}\" height=\"{}\"", size.width, size.height))
+        .unwrap_or_default();
+    format!(
+        "<figure><img src=\"{}\"{dimensions}/></figure>",
+        escape(url)
+    )
+}
+
 fn paragraphs_html(
     original: &[String],
     selected: &[String],
-    mut image: impl FnMut(&str) -> Option<String>,
+    mut render_image: impl FnMut(&str) -> Option<String>,
 ) -> String {
     original
         .iter()
         .zip(selected)
         .map(|(jp, text)| {
             if let Some(url) = jp.strip_prefix("<图片>") {
-                image(url.trim())
-                    .map(|src| format!("<figure><img src=\"{}\"/></figure>", escape(&src)))
-                    .unwrap_or_default()
+                render_image(url.trim()).unwrap_or_default()
             } else {
                 format!("<p>{}</p>", escape(text).replace('\n', "<br/>"))
             }
@@ -528,18 +536,18 @@ fn paragraphs_html(
         .join("\n")
 }
 
-fn stored_image(settings: &Settings, raw: &str) -> Option<String> {
+fn stored_image_figure(settings: &Settings, raw: &str) -> Option<String> {
     let url = Url::parse(raw).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
-    let key = format!("image:v1:{url}");
-    if let Some(reference) = mandara::plugin::state::get(&key)
+    let key = format!("image:v2:{url}");
+    if let Some(html) = mandara::plugin::state::get(&key)
         .ok()
         .flatten()
         .and_then(|bytes| String::from_utf8(bytes).ok())
     {
-        return Some(reference);
+        return Some(html);
     }
     // Credentials are for Novelia's API, never for illustration hosts.
     if let Some(bytes) = settings.fetch(&url, false) {
@@ -556,15 +564,15 @@ fn stored_image(settings: &Settings, raw: &str) -> Option<String> {
         };
         if let Some(mime) = mime {
             let id = mandara::plugin::store::store_image(&bytes, mime);
-            let reference = format!("/api/images/{id}");
+            let html = figure_html(&format!("/api/images/{id}"), &bytes);
             // Never cache download failures or remote-URL fallbacks.
-            if mandara::plugin::state::set(&key, reference.as_bytes()).is_err() {
+            if mandara::plugin::state::set(&key, html.as_bytes()).is_err() {
                 log("Novelia image cache write failed");
             }
-            return Some(reference);
+            return Some(html);
         }
     }
-    Some(url.to_string())
+    Some(figure_html(url.as_str(), &[]))
 }
 
 fn file_url(settings: &Settings, novel: &str, volume: &WenkuVolume) -> Option<Url> {
@@ -844,7 +852,7 @@ impl Guest for NoveliaPlugin {
         Some(Chapter {
             title: preferred(&chapter.title_jp, chapter.title_zh.as_deref()),
             content: paragraphs_html(&chapter.paragraphs, selected, |url| {
-                stored_image(&settings, url)
+                stored_image_figure(&settings, url)
             }),
             format: "html".into(),
         })

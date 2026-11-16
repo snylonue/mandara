@@ -439,7 +439,7 @@ impl<'resources> Library<'resources> {
     ) -> Result<(FileMeta, Vec<Chapter>), ApiError> {
         let chapter_count =
             u32::try_from(parsed.chapters.len()).context("too many parsed chapters")?;
-        self.images.ingest_parsed_book(&mut parsed).await?;
+        store_parsed_images(&self.images, &mut parsed).await?;
         let file_id = &file.id;
         let source = &file.source;
         let book_id = &file.book_id;
@@ -737,18 +737,10 @@ impl<'resources> Library<'resources> {
         let count = u32::try_from(chapters.len()).context("too many declared chapters")?;
         let mut conn = self.diesel_db.get().await?;
         for (idx, chapter) in (0..count).zip(chapters) {
-            let content = if let Some(body) = &chapter.content {
-                Some(
-                    self.images
-                        .with_stored_dims(&mandara_formats::htmlize::plugin_to_html(
-                            &chapter.format,
-                            body,
-                        ))
-                        .await,
-                )
-            } else {
-                None
-            };
+            let content = chapter
+                .content
+                .as_ref()
+                .map(|body| mandara_formats::htmlize::plugin_to_html(&chapter.format, body));
             // Missing bodies never overwrite stored content: keep the
             // stored text when the incoming chapter is a lazy placeholder.
             diesel::insert_into(schema::chapters::table)
@@ -946,7 +938,7 @@ impl<'resources> Library<'resources> {
                 // (first match), otherwise parse it into a fresh entry.
                 AcquireContent::File { bytes, filename } => {
                     let mut parsed = mandara_formats::parse(bytes, filename)?;
-                    self.images.ingest_parsed_book(&mut parsed).await?;
+                    store_parsed_images(&self.images, &mut parsed).await?;
                     let hash = sha256_hex(bytes);
                     let book_id = match self.plugins().identify_upload(filename, &hash).await? {
                         Some((source, entry)) => {
@@ -1038,7 +1030,7 @@ impl<'resources> Library<'resources> {
                     unreachable!("stage 1 planned an upload for an upload")
                 };
                 let mut parsed = mandara_formats::parse(bytes, filename)?;
-                self.images.ingest_parsed_book(&mut parsed).await?;
+                store_parsed_images(&self.images, &mut parsed).await?;
                 // The attached edition may be the first one carrying a
                 // real cover — fill it in when the entry has none yet (only
                 // when attaching to a pre-existing entry).
@@ -2409,7 +2401,7 @@ impl<'resources> Library<'resources> {
         use super::downloads::DownloadedContent;
         let id = &file.id;
         // A writer may have completed between the caller's cache miss and registration.
-        let mut cached = schema::chapters::table
+        let cached = schema::chapters::table
             .filter(schema::chapters::file_id.eq(id))
             .order(schema::chapters::idx.asc())
             .select((
@@ -2423,7 +2415,6 @@ impl<'resources> Library<'resources> {
             .filter_map(Option::<Chapter>::from)
             .collect::<Vec<_>>();
         if file.chapter_count != 0 && cached.len() == file.chapter_count as usize {
-            self.images.with_stored_dims_many(&mut cached).await;
             return Ok(DownloadedContent::Book(cached.into()));
         }
         let book_file = self.source_book_file(file).await?;
@@ -2449,15 +2440,7 @@ impl<'resources> Library<'resources> {
             .await
             .optional()?;
 
-        if let Some(mut model) = row.and_then(Option::<Chapter>::from) {
-            // Best-effort width/height on stored img tags (chapters
-            // stored before the dimensions existed lack them;
-            // without them every image load re-anchors the view).
-            model.content = self.images.with_stored_dims(&model.content).await;
-            return Ok(Some(model));
-        }
-
-        Ok(None)
+        Ok(row.and_then(Option::<Chapter>::from))
     }
 
     async fn load_chapter(
@@ -2481,13 +2464,7 @@ impl<'resources> Library<'resources> {
         else {
             return Err(ApiError::not_found("chapter"));
         };
-        let content = self
-            .images
-            .with_stored_dims(&mandara_formats::htmlize::plugin_to_html(
-                &chapter.format,
-                &chapter.content,
-            ))
-            .await;
+        let content = mandara_formats::htmlize::plugin_to_html(&chapter.format, &chapter.content);
         diesel::insert_into(schema::chapters::table)
             .values((
                 schema::chapters::file_id.eq(&file.id),
@@ -2596,6 +2573,39 @@ impl<'resources> Library<'resources> {
     }
 }
 
+/// Store images extracted by the file parser and resolve its chapter placeholders.
+async fn store_parsed_images(
+    images: &DbImageStore,
+    parsed: &mut mandara_formats::ParsedBook,
+) -> anyhow::Result<()> {
+    if parsed.images.is_empty() {
+        return Ok(());
+    }
+    let mut ids = Vec::with_capacity(parsed.images.len());
+    for image in &parsed.images {
+        ids.push(images.store(&image.bytes, &image.mime).await?);
+    }
+    for chapter in &mut parsed.chapters {
+        for (n, id) in ids.iter().enumerate() {
+            let placeholder = format!("src=\"image:{n}\"");
+            // width/height attributes reserve layout space before the
+            // bytes load (otherwise every image load grows the page and
+            // the reader view keeps re-anchoring while scrolling).
+            let reference = match mandara_formats::imgdim::image_dimensions(&parsed.images[n].bytes)
+            {
+                Some((w, h)) => {
+                    format!("src=\"/api/images/{id}\" width=\"{w}\" height=\"{h}\"")
+                }
+                None => format!("src=\"/api/images/{id}\""),
+            };
+            if chapter.content.contains(&placeholder) {
+                chapter.content = chapter.content.replace(&placeholder, &reference);
+            }
+        }
+    }
+    Ok(())
+}
+
 /// One-shot upgrade migration (`--reparse-originals`, owner decision:
 /// manual, no HTTP endpoint): re-run the current parser over every
 /// retained original and replace the stored chapters + toc in one
@@ -2635,7 +2645,7 @@ pub async fn reparse_originals(
                 continue;
             }
         };
-        if let Err(e) = images.ingest_parsed_book(&mut parsed).await {
+        if let Err(e) = store_parsed_images(images, &mut parsed).await {
             warn!(file = %file_id, ext = %ext, error = %e, "reparse: image ingest failed");
             failed += 1;
             continue;
@@ -2686,7 +2696,6 @@ pub async fn reparse_originals(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service::images::annotate_image_dimensions;
     use crate::service::plugins::PluginRegistry;
     use mandara_core::model::ImageId;
     use mandara_formats::ParsedBook;
@@ -3481,7 +3490,7 @@ mod tests {
             toc: vec![],
         };
         let images = DbImageStore::new(db.clone(), dir.path().to_path_buf());
-        images.ingest_parsed_book(&mut parsed).await.unwrap();
+        store_parsed_images(&images, &mut parsed).await.unwrap();
 
         // Both placeholders rewritten to the canonical reference form.
         let content = &parsed.chapters[0].content;
@@ -3519,32 +3528,5 @@ mod tests {
             .unwrap();
         let id_a = ImageId::from_sha256_hex(id_a).unwrap();
         assert!(images.get(&id_a).await.unwrap().is_none());
-    }
-
-    #[test]
-    fn annotates_image_dimensions_on_img_tags() {
-        let dims = HashMap::from([
-            ("aaa".to_string(), (800, 600)),
-            ("bbb".to_string(), (320, 200)),
-        ]);
-        let html = concat!(
-            "<p>前文</p>",
-            "<figure><img src=\"/api/images/aaa\"/></figure>",
-            "<figure><img src=\"https://remote.example/x.jpg\"/></figure>",
-            "<img src=\"/api/images/bbb\" alt=\"插图\">",
-            // already annotated: untouched; unknown id: left alone
-            "<img src=\"/api/images/aaa\" width=\"1\" height=\"1\">",
-            "<img src=\"/api/images/ccc\">"
-        );
-        let out = annotate_image_dimensions(html, &dims);
-        assert!(out.contains("<img src=\"/api/images/aaa\" width=\"800\" height=\"600\"/>"));
-        assert!(
-            out.contains("<img src=\"/api/images/bbb\" alt=\"插图\" width=\"320\" height=\"200\">")
-        );
-        assert!(out.contains("width=\"1\" height=\"1\""));
-        assert!(!out.contains("ccc\" width"));
-        assert!(!out.contains("remote.example/x.jpg\" width"));
-        // empty lookup map → unchanged
-        assert_eq!(annotate_image_dimensions(html, &HashMap::new()), html);
     }
 }

@@ -1,5 +1,4 @@
 use super::*;
-use crate::service::images::image_ids_in_html;
 use diesel_async::{AsyncConnection as _, SimpleAsyncConnection as _};
 use mandara_plugin::{BookEntry, CatalogEntry, SeriesEntry};
 use std::sync::{
@@ -634,92 +633,8 @@ async fn search_annotations_batch_matches_and_preserve_mixed_result_order() {
     assert_eq!(queries.as_ref().load(Ordering::SeqCst), 0);
 }
 
-#[test]
-fn image_ids_borrow_html_and_preserve_reference_order_and_duplicates() {
-    let html = String::from(
-        r#"正文<img src="/api/images/甲"><img src="https://example.com/remote"><img src="/api/images/b"><img src="/api/images/甲"><img src="/api/images/unfinished"#,
-    );
-    let ids: Vec<&str> = image_ids_in_html(&html).collect();
-    assert_eq!(ids, ["甲", "b", "甲"]);
-    for id in ids {
-        assert!(html.as_bytes().as_ptr_range().contains(&id.as_ptr()));
-    }
-    assert!(image_ids_in_html("").next().is_none());
-    assert!(image_ids_in_html("<p>正文</p>").next().is_none());
-    assert!(
-        image_ids_in_html(r#"<img src="/api/images/unfinished"#)
-            .next()
-            .is_none()
-    );
-}
-
 #[tokio::test]
-async fn image_dimensions_stream_queries_lazily_without_cross_batch_deduplication() {
-    let (resources, _, _dir) = download_fixture().await;
-    let library = resources.library();
-    library
-        .diesel_db
-        .get()
-        .await
-        .unwrap()
-        .batch_execute(
-            "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i + 1 FROM n WHERE i < 500)
-         INSERT INTO images (id, mime, size, width, height)
-         SELECT printf('%064x', i), 'image/png', 0, i + 1, i + 2 FROM n;",
-        )
-        .await
-        .unwrap();
-    let queries = count_selects(library.diesel_db).await;
-    let consumed = Arc::new(AtomicUsize::new(0));
-    let observed = consumed.clone();
-    let source_ids: Vec<_> = (0..=500).chain([0]).map(|i| format!("{i:064x}")).collect();
-    let ids = source_ids.iter().map(String::as_str).inspect(move |_| {
-        observed.fetch_add(1, Ordering::SeqCst);
-    });
-    let dimensions = {
-        let mut dimensions = std::pin::pin!(library.images.stored_dimensions(ids));
-        assert_eq!(queries.as_ref().load(Ordering::SeqCst), 0);
-        assert_eq!(consumed.as_ref().load(Ordering::SeqCst), 0);
-        let first = dimensions.try_next().await.unwrap().unwrap();
-        assert_eq!(queries.as_ref().load(Ordering::SeqCst), 1);
-        assert_eq!(consumed.as_ref().load(Ordering::SeqCst), QUERY_BATCH_SIZE);
-        let mut dimensions = dimensions.try_collect::<Vec<_>>().await.unwrap();
-        dimensions.insert(0, first);
-        dimensions
-    };
-    assert_eq!(
-        dimensions.len(),
-        502,
-        "the query layer must not deduplicate across batches"
-    );
-    let dimensions: HashMap<_, _> = dimensions.into_iter().collect();
-    assert_eq!(dimensions.len(), 501);
-    assert_eq!(dimensions[&format!("{:064x}", 0)], (1, 2));
-    assert_eq!(dimensions[&format!("{:064x}", 500)], (501, 502));
-    assert_eq!(queries.swap(0, Ordering::SeqCst), 2);
-    assert_eq!(consumed.as_ref().load(Ordering::SeqCst), 502);
-    let html = format!(r#"<img src="/api/images/{:064x}">"#, 0).repeat(QUERY_BATCH_SIZE * 2 + 1);
-    let annotated = library.images.with_stored_dims(&html).await;
-    assert_eq!(
-        queries.swap(0, Ordering::SeqCst),
-        1,
-        "the caller deduplicates references before querying"
-    );
-    assert_eq!(
-        annotated.matches("width=\"1\" height=\"2\"").count(),
-        QUERY_BATCH_SIZE * 2 + 1
-    );
-    assert_eq!(
-        library.images.with_stored_dims("<p>正文</p>").await,
-        "<p>正文</p>"
-    );
-    let mut empty = std::pin::pin!(library.images.stored_dimensions([]));
-    assert!(empty.try_next().await.unwrap().is_none());
-    assert_eq!(queries.as_ref().load(Ordering::SeqCst), 0);
-}
-
-#[tokio::test]
-async fn cached_book_batches_shared_images_without_reordering_chapters() {
+async fn cached_chapters_preserve_plugin_html_without_image_lookups() {
     let (resources, mut file, _dir) = download_fixture().await;
     let library = resources.library();
     library
@@ -755,12 +670,23 @@ async fn cached_book_batches_shared_images_without_reordering_chapters() {
             .unwrap();
     }
     file.chapter_count = 4;
+    library
+        .upsert_chapters(
+            &file.id,
+            &[SourceDeclaredChapter {
+                title: "首章".into(),
+                format: "html".into(),
+                content: Some(html.clone()),
+            }],
+        )
+        .await
+        .unwrap();
     let queries = count_selects(library.diesel_db).await;
     let result = library.load_book_file(&file).await.unwrap();
     assert_eq!(
         queries.swap(0, Ordering::SeqCst),
-        3,
-        "one chapter query and two image batches"
+        1,
+        "cached chapter reads must not query image metadata"
     );
     let crate::service::downloads::DownloadedContent::Book(chapters) = result else {
         panic!("expected a whole cached book");
@@ -770,35 +696,12 @@ async fn cached_book_batches_shared_images_without_reordering_chapters() {
         vec![0, 1, 2, 3]
     );
     assert_eq!(chapters[0].content, chapters[3].content);
-    assert_eq!(chapters[0].content.matches("width=").count(), 501);
-    assert!(chapters[0].content.contains("width=\"501\" height=\"502\""));
-    assert_eq!(chapters[1].content, "");
-    assert_eq!(chapters[2].content, "<p>末章</p>");
-    library.images.with_stored_dims_many(&mut []).await;
-    assert_eq!(queries.as_ref().load(Ordering::SeqCst), 0);
-    library
-        .diesel_db
-        .get()
-        .await
-        .unwrap()
-        .batch_execute("DROP TABLE images;")
-        .await
-        .unwrap();
-    let mut chapters = [
-        Chapter {
-            idx: 0,
-            title: "首章".into(),
-            content: html.clone(),
-        },
-        Chapter {
-            idx: 1,
-            title: "末章".into(),
-            content: String::new(),
-        },
-    ];
-    library.images.with_stored_dims_many(&mut chapters).await;
     assert_eq!(chapters[0].content, html);
     assert_eq!(chapters[1].content, "");
+    assert_eq!(chapters[2].content, "<p>末章</p>");
+    let chapter = library.cached_chapter(&file.id, 0).await.unwrap().unwrap();
+    assert_eq!(chapter.content, html);
+    assert_eq!(queries.swap(0, Ordering::SeqCst), 1);
 }
 
 #[tokio::test]
