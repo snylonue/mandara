@@ -16,7 +16,7 @@ use tower::ServiceExt as _;
 use super::{AdminUser, AuthenticatedUser};
 use crate::auth::AuthService;
 use crate::config::Config;
-use crate::service::{files::FileStorage, plugins::PluginRegistry};
+use crate::service::{images::DbImageStore, plugins::PluginRegistry};
 use crate::state::{AppState, St};
 use crate::test_support::tempdir;
 
@@ -55,13 +55,12 @@ impl Fixture {
             )
             .await
             .unwrap();
+        let files_dir = dir.path().join("files");
+        let images = DbImageStore::new(diesel_db.clone(), files_dir.join("images"));
         let runtime = Arc::new(
             mandara_plugin::PluginRuntime::new(
                 mandara_plugin::FetchPolicy::default(),
-                crate::service::images::DbImageStore::new(
-                    diesel_db.clone(),
-                    dir.path().join("files"),
-                ),
+                images.clone(),
             )
             .unwrap(),
         );
@@ -89,7 +88,6 @@ impl Fixture {
                 .await
                 .unwrap();
         }
-        let files = FileStorage::new(dir.path().join("files"));
         let cfg = Config {
             addr: "127.0.0.1:0".into(),
             db,
@@ -108,7 +106,8 @@ impl Fixture {
             diesel_db,
             auth: AuthService::new(true, SECRET, false),
             plugins,
-            files,
+            files_dir,
+            images,
             downloads: Arc::default(),
         });
         Self { state, dir }

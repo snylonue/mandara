@@ -1,5 +1,5 @@
 use super::*;
-use crate::service::images::{image_ids_in_html, stored_image_dimensions, with_stored_dims_many};
+use crate::service::images::image_ids_in_html;
 use diesel_async::{AsyncConnection as _, SimpleAsyncConnection as _};
 use mandara_plugin::{BookEntry, CatalogEntry, SeriesEntry};
 use std::sync::{
@@ -677,7 +677,7 @@ async fn image_dimensions_stream_queries_lazily_without_cross_batch_deduplicatio
         observed.fetch_add(1, Ordering::SeqCst);
     });
     let dimensions = {
-        let mut dimensions = std::pin::pin!(stored_image_dimensions(library.diesel_db, ids));
+        let mut dimensions = std::pin::pin!(library.images.stored_dimensions(ids));
         assert_eq!(queries.as_ref().load(Ordering::SeqCst), 0);
         assert_eq!(consumed.as_ref().load(Ordering::SeqCst), 0);
         let first = dimensions.try_next().await.unwrap().unwrap();
@@ -699,7 +699,7 @@ async fn image_dimensions_stream_queries_lazily_without_cross_batch_deduplicatio
     assert_eq!(queries.swap(0, Ordering::SeqCst), 2);
     assert_eq!(consumed.as_ref().load(Ordering::SeqCst), 502);
     let html = format!(r#"<img src="/api/images/{:064x}">"#, 0).repeat(QUERY_BATCH_SIZE * 2 + 1);
-    let annotated = with_stored_dims(library.diesel_db, &html).await;
+    let annotated = library.images.with_stored_dims(&html).await;
     assert_eq!(
         queries.swap(0, Ordering::SeqCst),
         1,
@@ -710,10 +710,10 @@ async fn image_dimensions_stream_queries_lazily_without_cross_batch_deduplicatio
         QUERY_BATCH_SIZE * 2 + 1
     );
     assert_eq!(
-        with_stored_dims(library.diesel_db, "<p>正文</p>").await,
+        library.images.with_stored_dims("<p>正文</p>").await,
         "<p>正文</p>"
     );
-    let mut empty = std::pin::pin!(stored_image_dimensions(library.diesel_db, []));
+    let mut empty = std::pin::pin!(library.images.stored_dimensions([]));
     assert!(empty.try_next().await.unwrap().is_none());
     assert_eq!(queries.as_ref().load(Ordering::SeqCst), 0);
 }
@@ -774,7 +774,7 @@ async fn cached_book_batches_shared_images_without_reordering_chapters() {
     assert!(chapters[0].content.contains("width=\"501\" height=\"502\""));
     assert_eq!(chapters[1].content, "");
     assert_eq!(chapters[2].content, "<p>末章</p>");
-    with_stored_dims_many(library.diesel_db, &mut []).await;
+    library.images.with_stored_dims_many(&mut []).await;
     assert_eq!(queries.as_ref().load(Ordering::SeqCst), 0);
     library
         .diesel_db
@@ -796,7 +796,7 @@ async fn cached_book_batches_shared_images_without_reordering_chapters() {
             content: String::new(),
         },
     ];
-    with_stored_dims_many(library.diesel_db, &mut chapters).await;
+    library.images.with_stored_dims_many(&mut chapters).await;
     assert_eq!(chapters[0].content, html);
     assert_eq!(chapters[1].content, "");
 }

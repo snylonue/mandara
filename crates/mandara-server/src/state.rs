@@ -3,10 +3,11 @@
 use crate::service::{
     Library,
     downloads::Downloads,
-    files::FileStorage,
+    images::DbImageStore,
     plugins::{PluginRegistry, PluginService},
 };
 use crate::{auth::AuthService, config::Config, db::DieselDb};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 pub struct AppState {
@@ -14,7 +15,8 @@ pub struct AppState {
     pub diesel_db: DieselDb,
     pub auth: AuthService,
     pub plugins: Arc<PluginRegistry>,
-    pub files: FileStorage,
+    pub files_dir: PathBuf,
+    pub images: Arc<DbImageStore>,
     pub downloads: Arc<Downloads>,
 }
 
@@ -23,7 +25,13 @@ impl AppState {
         self.plugins.service(&self.diesel_db)
     }
     pub fn library(&self) -> Library<'_> {
-        Library::new(&self.diesel_db, &self.plugins, &self.files, &self.downloads)
+        Library::new(
+            &self.diesel_db,
+            &self.plugins,
+            &self.files_dir,
+            &self.images,
+            &self.downloads,
+        )
     }
 }
 

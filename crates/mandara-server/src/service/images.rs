@@ -1,6 +1,7 @@
 //! Image persistence and normalization shared by uploads and plugin imports.
 
 use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context as _;
@@ -11,136 +12,171 @@ use mandara_core::model::{Chapter, ImageId};
 use mandara_formats::ParsedBook;
 use mandara_plugin::ImageStoreError;
 
-use super::files::{FileStorage, sha256_hex};
+use super::files::sha256_hex;
 use crate::{db::DieselDb, error::ApiError, schema, writes::ImageDimensions};
 
 const QUERY_BATCH_SIZE: usize = 500;
 
-/// Content-addressed image store for plugin imports: bytes under
-/// `{files_dir}/images/{sha256}`, row in the `images` table. Dedup by
-/// content — identical bytes return the same id.
-#[derive(Clone)]
+/// Content-addressed image bytes and metadata, shared by HTTP and plugin imports.
 pub struct DbImageStore {
     db: DieselDb,
-    files: FileStorage,
+    dir: PathBuf,
     rt: tokio::runtime::Handle,
 }
 
 impl DbImageStore {
-    pub fn new(db: DieselDb, files: impl Into<FileStorage>) -> Arc<Self> {
+    pub fn new(db: DieselDb, dir: PathBuf) -> Arc<Self> {
         Arc::new(Self {
             db,
-            files: files.into(),
+            dir,
             rt: tokio::runtime::Handle::current(),
         })
+    }
+
+    pub async fn get(&self, id: &ImageId) -> Result<Option<(Vec<u8>, String)>, ApiError> {
+        let bytes = match tokio::fs::read(self.dir.join(id.as_str())).await {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(anyhow::Error::new(e).context("read image").into()),
+        };
+        let mime = schema::images::table
+            .find(id.as_str())
+            .select(schema::images::mime)
+            .first::<String>(&mut self.db.get().await?)
+            .await
+            .optional()?
+            .unwrap_or_else(|| "image/jpeg".into());
+        Ok(Some((bytes, mime)))
+    }
+
+    /// Store image bytes in the content-addressed image store: id = sha256 hex,
+    /// bytes at `{dir}/{id}`, row in the `images` table. Duplicate
+    /// bytes are a no-op (same id). Returns the id for referencing the image as
+    /// `/api/images/{id}`.
+    pub async fn store(&self, bytes: &[u8], mime: &str) -> anyhow::Result<ImageId> {
+        let id = sha256_hex(bytes);
+        let dims = mandara_formats::imgdim::image_dimensions(bytes);
+        tokio::fs::create_dir_all(&self.dir)
+            .await
+            .with_context(|| format!("create images dir {}", self.dir.display()))?;
+        let path = self.dir.join(&id);
+        if !path.exists() {
+            tokio::fs::write(&path, bytes)
+                .await
+                .with_context(|| format!("write image {}", path.display()))?;
+        }
+        use diesel_async::RunQueryDsl as _;
+        diesel::insert_into(schema::images::table)
+            .values((
+                schema::images::created_at.eq(chrono::Utc::now()),
+                schema::images::id.eq(&id),
+                schema::images::mime.eq(mime),
+                schema::images::size.eq(i64::try_from(bytes.len())
+                    .context("image size exceeds SQLite integer range")?),
+                dims.map(|(width, height)| ImageDimensions { width, height }),
+            ))
+            .on_conflict_do_nothing()
+            .execute(&mut self.db.get().await?)
+            .await?;
+        Ok(ImageId::from_sha256_hex(id).expect("sha256 hex is always a valid image id"))
+    }
+
+    /// Ingest boundary for parsed book files: stores every extracted image in
+    /// the image store and rewrites the parser's ingest placeholders
+    /// (`src="image:{n}"`) to canonical `/api/images/{id}` references, so all
+    /// stored chapter HTML — uploads and plugin materializations alike — uses
+    /// one image reference format.
+    pub async fn ingest_parsed_book(&self, parsed: &mut ParsedBook) -> anyhow::Result<()> {
+        if parsed.images.is_empty() {
+            return Ok(());
+        }
+        let mut ids = Vec::with_capacity(parsed.images.len());
+        for image in &parsed.images {
+            ids.push(self.store(&image.bytes, &image.mime).await?);
+        }
+        for chapter in &mut parsed.chapters {
+            for (n, id) in ids.iter().enumerate() {
+                let placeholder = format!("src=\"image:{n}\"");
+                // width/height attributes reserve layout space before the
+                // bytes load (otherwise every image load grows the page and
+                // the reader view keeps re-anchoring while scrolling).
+                let reference =
+                    match mandara_formats::imgdim::image_dimensions(&parsed.images[n].bytes) {
+                        Some((w, h)) => {
+                            format!("src=\"/api/images/{id}\" width=\"{w}\" height=\"{h}\"")
+                        }
+                        None => format!("src=\"/api/images/{id}\""),
+                    };
+                if chapter.content.contains(&placeholder) {
+                    chapter.content = chapter.content.replace(&placeholder, &reference);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Look up stored dimensions for the `/api/images/{id}` references in
+    /// `html` and add width/height attributes to the img tags (best-effort:
+    /// any lookup failure returns the HTML unchanged). This is the DB-backed
+    /// wrapper around the pure [`annotate_image_dimensions`] (covered by the
+    /// tests directly).
+    pub(super) async fn with_stored_dims(&self, html: &str) -> String {
+        let ids: HashSet<_> = image_ids_in_html(html).collect();
+        let dims = self
+            .stored_dimensions(ids)
+            .try_collect::<HashMap<_, _>>()
+            .await
+            .unwrap_or_default();
+        annotate_image_dimensions(html, &dims)
+    }
+
+    /// Resolve shared image references once and annotate chapters in place.
+    pub(super) async fn with_stored_dims_many(&self, chapters: &mut [Chapter]) {
+        let ids: HashSet<_> = chapters
+            .iter()
+            .flat_map(|chapter| image_ids_in_html(&chapter.content))
+            .collect();
+        let dims = self
+            .stored_dimensions(ids)
+            .try_collect::<HashMap<_, _>>()
+            .await
+            .unwrap_or_default();
+        for chapter in chapters {
+            chapter.content = annotate_image_dimensions(&chapter.content, &dims);
+        }
+    }
+
+    /// Stream stored image dimensions in batches; callers decide whether to deduplicate IDs.
+    pub(super) fn stored_dimensions<'a>(
+        &'a self,
+        ids: impl IntoIterator<Item = &'a str, IntoIter: Send> + 'a,
+    ) -> impl Stream<Item = Result<(String, (i64, i64)), ApiError>> + Send + 'a {
+        stream::iter(ids)
+            .chunks(QUERY_BATCH_SIZE)
+            .then(move |batch| async move {
+                let rows: Vec<(String, Option<i64>, Option<i64>)> = schema::images::table
+                    .filter(schema::images::id.eq_any(batch))
+                    .select((
+                        schema::images::id,
+                        schema::images::width,
+                        schema::images::height,
+                    ))
+                    .load(&mut self.db.get().await?)
+                    .await?;
+                Ok::<_, ApiError>(stream::iter(
+                    rows.into_iter()
+                        .filter_map(|(id, w, h)| w.zip(h).map(|dims| (id, dims)))
+                        .map(Ok),
+                ))
+            })
+            .try_flatten()
     }
 }
 
 impl mandara_plugin::host::ImageStore for DbImageStore {
     fn store_image(&self, bytes: &[u8], mime: &str) -> Result<String, ImageStoreError> {
-        Ok(self
-            .rt
-            .block_on(store_image(&self.db, &self.files, bytes, mime))?
-            .to_string())
+        Ok(self.rt.block_on(self.store(bytes, mime))?.to_string())
     }
-}
-
-pub async fn image_bytes(files: &FileStorage, id: &ImageId) -> Result<Option<Vec<u8>>, ApiError> {
-    match tokio::fs::read(files.root().join("images").join(id.as_str())).await {
-        Ok(bytes) => Ok(Some(bytes)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(anyhow::Error::new(e).context("read image").into()),
-    }
-}
-
-/// The stored mime type of a stored image.
-pub async fn image_mime(db: &DieselDb, id: &ImageId) -> Result<Option<String>, ApiError> {
-    let mime: Option<String> = schema::images::table
-        .find(id.as_str())
-        .select(schema::images::mime)
-        .first(&mut db.get().await?)
-        .await
-        .optional()?;
-    Ok(mime)
-}
-
-// ---- chapter image localization ------------------------------------------
-
-/// Store image bytes in the content-addressed image store: id = sha256 hex,
-/// bytes at `{files_dir}/images/{id}`, row in the `images` table. Duplicate
-/// bytes are a no-op (same id). Returns the id for referencing the image as
-/// `/api/images/{id}`.
-pub async fn store_image(
-    db: &DieselDb,
-    files: &FileStorage,
-    bytes: &[u8],
-    mime: &str,
-) -> anyhow::Result<ImageId> {
-    let id = sha256_hex(bytes);
-    let dims = mandara_formats::imgdim::image_dimensions(bytes);
-    let dir = files.root().join("images");
-    tokio::fs::create_dir_all(&dir)
-        .await
-        .with_context(|| format!("create images dir {}", dir.display()))?;
-    let path = dir.join(&id);
-    if !path.exists() {
-        tokio::fs::write(&path, bytes)
-            .await
-            .with_context(|| format!("write image {}", path.display()))?;
-    }
-    use diesel_async::RunQueryDsl as _;
-    diesel::insert_into(schema::images::table)
-        .values((
-            schema::images::created_at.eq(chrono::Utc::now()),
-            schema::images::id.eq(&id),
-            schema::images::mime.eq(mime),
-            schema::images::size
-                .eq(i64::try_from(bytes.len())
-                    .context("image size exceeds SQLite integer range")?),
-            dims.map(|(width, height)| ImageDimensions { width, height }),
-        ))
-        .on_conflict_do_nothing()
-        .execute(&mut db.get().await?)
-        .await?;
-    Ok(ImageId::from_sha256_hex(id).expect("sha256 hex is always a valid image id"))
-}
-
-/// Ingest boundary for parsed book files: stores every extracted image in
-/// the image store and rewrites the parser's ingest placeholders
-/// (`src="image:{n}"`) to canonical `/api/images/{id}` references, so all
-/// stored chapter HTML — uploads and plugin materializations alike — uses
-/// one image reference format.
-pub async fn ingest_parsed_book(
-    db: &DieselDb,
-    files: &FileStorage,
-    parsed: &mut ParsedBook,
-) -> anyhow::Result<()> {
-    if parsed.images.is_empty() {
-        return Ok(());
-    }
-    let mut ids = Vec::with_capacity(parsed.images.len());
-    for image in &parsed.images {
-        ids.push(store_image(db, files, &image.bytes, &image.mime).await?);
-    }
-    for chapter in &mut parsed.chapters {
-        for (n, id) in ids.iter().enumerate() {
-            let placeholder = format!("src=\"image:{n}\"");
-            // width/height attributes reserve layout space before the
-            // bytes load (otherwise every image load grows the page and
-            // the reader view keeps re-anchoring while scrolling).
-            let reference = match mandara_formats::imgdim::image_dimensions(&parsed.images[n].bytes)
-            {
-                Some((w, h)) => {
-                    format!("src=\"/api/images/{id}\" width=\"{w}\" height=\"{h}\"")
-                }
-                None => format!("src=\"/api/images/{id}\""),
-            };
-            if chapter.content.contains(&placeholder) {
-                chapter.content = chapter.content.replace(&placeholder, &reference);
-            }
-        }
-    }
-    Ok(())
 }
 
 /// Iterate over borrowed image reference IDs in HTML order, preserving duplicates.
@@ -193,59 +229,4 @@ pub fn annotate_image_dimensions(html: &str, dims_by_id: &HashMap<String, (i64, 
     }
     out.push_str(rest);
     out
-}
-
-/// Look up stored dimensions for the `/api/images/{id}` references in
-/// `html` and add width/height attributes to the img tags (best-effort:
-/// any lookup failure returns the HTML unchanged). This is the DB-backed
-/// wrapper around the pure [`annotate_image_dimensions`] (covered by the
-/// tests directly).
-pub(super) async fn with_stored_dims(db: &DieselDb, html: &str) -> String {
-    let ids: HashSet<_> = image_ids_in_html(html).collect();
-    let dims = stored_image_dimensions(db, ids)
-        .try_collect::<HashMap<_, _>>()
-        .await
-        .unwrap_or_default();
-    annotate_image_dimensions(html, &dims)
-}
-
-/// Resolve shared image references once and annotate chapters in place.
-pub(super) async fn with_stored_dims_many(db: &DieselDb, chapters: &mut [Chapter]) {
-    let ids: HashSet<_> = chapters
-        .iter()
-        .flat_map(|chapter| image_ids_in_html(&chapter.content))
-        .collect();
-    let dims = stored_image_dimensions(db, ids)
-        .try_collect::<HashMap<_, _>>()
-        .await
-        .unwrap_or_default();
-    for chapter in chapters {
-        chapter.content = annotate_image_dimensions(&chapter.content, &dims);
-    }
-}
-
-/// Stream stored image dimensions in batches; callers decide whether to deduplicate IDs.
-pub(super) fn stored_image_dimensions<'a>(
-    db: &'a DieselDb,
-    ids: impl IntoIterator<Item = &'a str, IntoIter: Send> + 'a,
-) -> impl Stream<Item = Result<(String, (i64, i64)), ApiError>> + Send + 'a {
-    stream::iter(ids)
-        .chunks(QUERY_BATCH_SIZE)
-        .then(move |batch| async move {
-            let rows: Vec<(String, Option<i64>, Option<i64>)> = schema::images::table
-                .filter(schema::images::id.eq_any(batch))
-                .select((
-                    schema::images::id,
-                    schema::images::width,
-                    schema::images::height,
-                ))
-                .load(&mut db.get().await?)
-                .await?;
-            Ok::<_, ApiError>(stream::iter(
-                rows.into_iter()
-                    .filter_map(|(id, w, h)| w.zip(h).map(|dims| (id, dims)))
-                    .map(Ok),
-            ))
-        })
-        .try_flatten()
 }

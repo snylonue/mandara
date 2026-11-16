@@ -17,6 +17,7 @@
 //! visible to every logged-in user. Plugin content is always public.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context as _;
@@ -102,8 +103,8 @@ fn source_ext(ext: Option<&serde_json::Value>) -> Result<BookExt, ApiError> {
 // Diesel translation (docs/sql-refactor-plan.md): module-wide traits so
 // individual functions stay readable; only the async RunQueryDsl is
 // imported (the sync one would be ambiguous on execute/first/load).
-use super::files::{FileStorage, detect_format, sha256_hex};
-use super::images::{ingest_parsed_book, with_stored_dims, with_stored_dims_many};
+use super::files::{self, detect_format, sha256_hex};
+use super::images::DbImageStore;
 use crate::db::DieselDb;
 use crate::schema;
 use diesel::BoolExpressionMethods as _;
@@ -219,7 +220,8 @@ enum PlannedFill {
 pub struct Library<'a> {
     diesel_db: &'a DieselDb,
     plugins: &'a Arc<PluginRegistry>,
-    files: &'a FileStorage,
+    files_dir: &'a Path,
+    images: &'a Arc<DbImageStore>,
     downloads: &'a Arc<super::downloads::Downloads>,
 }
 
@@ -227,13 +229,15 @@ impl<'resources> Library<'resources> {
     pub fn new(
         diesel_db: &'resources DieselDb,
         plugins: &'resources Arc<PluginRegistry>,
-        files: &'resources FileStorage,
+        files_dir: &'resources Path,
+        images: &'resources Arc<DbImageStore>,
         downloads: &'resources Arc<super::downloads::Downloads>,
     ) -> Self {
         Self {
             diesel_db,
             plugins,
-            files,
+            files_dir,
+            images,
             downloads,
         }
     }
@@ -246,11 +250,12 @@ impl<'resources> Library<'resources> {
     fn queue_download(&self, file: &FileMeta) {
         let db = self.diesel_db.clone();
         let plugins = Arc::clone(self.plugins);
-        let files = self.files.clone();
+        let files_dir = self.files_dir.to_path_buf();
+        let images = Arc::clone(self.images);
         let downloads = Arc::clone(self.downloads);
         let file = file.clone();
         tokio::spawn(async move {
-            let library = Library::new(&db, &plugins, &files, &downloads);
+            let library = Library::new(&db, &plugins, &files_dir, &images, &downloads);
             if let Err(error) = library.download_chapters(&file).await {
                 warn!(file = %file.id, %error, "background chapter download failed");
             }
@@ -434,7 +439,7 @@ impl<'resources> Library<'resources> {
     ) -> Result<(FileMeta, Vec<Chapter>), ApiError> {
         let chapter_count =
             u32::try_from(parsed.chapters.len()).context("too many parsed chapters")?;
-        ingest_parsed_book(self.diesel_db, self.files, &mut parsed).await?;
+        self.images.ingest_parsed_book(&mut parsed).await?;
         let file_id = &file.id;
         let source = &file.source;
         let book_id = &file.book_id;
@@ -443,10 +448,9 @@ impl<'resources> Library<'resources> {
         let label = format!("{source} 下载");
         // Cache the fetched bytes as the file's original: the source may
         // disappear later; download/reparse should not depend on it.
-        let original = self
-            .files
-            .store_original(file_id, format.as_ref(), &book_file.bytes)
-            .await?;
+        let original =
+            files::store_original(self.files_dir, file_id, format.as_ref(), &book_file.bytes)
+                .await?;
 
         // Rewrite the virtual row into a stored file: self-contained
         // (no content indirection), real format/toc/chapter count.
@@ -735,11 +739,12 @@ impl<'resources> Library<'resources> {
         for (idx, chapter) in (0..count).zip(chapters) {
             let content = if let Some(body) = &chapter.content {
                 Some(
-                    with_stored_dims(
-                        self.diesel_db,
-                        &mandara_formats::htmlize::plugin_to_html(&chapter.format, body),
-                    )
-                    .await,
+                    self.images
+                        .with_stored_dims(&mandara_formats::htmlize::plugin_to_html(
+                            &chapter.format,
+                            body,
+                        ))
+                        .await,
                 )
             } else {
                 None
@@ -941,7 +946,7 @@ impl<'resources> Library<'resources> {
                 // (first match), otherwise parse it into a fresh entry.
                 AcquireContent::File { bytes, filename } => {
                     let mut parsed = mandara_formats::parse(bytes, filename)?;
-                    ingest_parsed_book(self.diesel_db, self.files, &mut parsed).await?;
+                    self.images.ingest_parsed_book(&mut parsed).await?;
                     let hash = sha256_hex(bytes);
                     let book_id = match self.plugins().identify_upload(filename, &hash).await? {
                         Some((source, entry)) => {
@@ -1033,7 +1038,7 @@ impl<'resources> Library<'resources> {
                     unreachable!("stage 1 planned an upload for an upload")
                 };
                 let mut parsed = mandara_formats::parse(bytes, filename)?;
-                ingest_parsed_book(self.diesel_db, self.files, &mut parsed).await?;
+                self.images.ingest_parsed_book(&mut parsed).await?;
                 // The attached edition may be the first one carrying a
                 // real cover — fill it in when the entry has none yet (only
                 // when attaching to a pre-existing entry).
@@ -1233,7 +1238,7 @@ impl<'resources> Library<'resources> {
         &self,
         file: &FileMeta,
     ) -> Result<Option<(Vec<u8>, String)>, ApiError> {
-        self.files.get_original(file).await
+        files::get_original(self.files_dir, file).await
     }
 
     /// Store an uploaded file (chapters + TOC) under the given metadata
@@ -1255,10 +1260,8 @@ impl<'resources> Library<'resources> {
         let file_id = uuid::Uuid::new_v4().simple().to_string();
         let format = detect_format(filename);
         let toc_json = serde_json::to_string(&parsed.toc).unwrap_or_else(|_| "[]".into());
-        let original = self
-            .files
-            .store_original(&file_id, format.as_ref(), bytes)
-            .await?;
+        let original =
+            files::store_original(self.files_dir, &file_id, format.as_ref(), bytes).await?;
 
         let mut tx = self.diesel_db.get().await?;
         diesel::insert_into(schema::book_files::table)
@@ -2228,7 +2231,8 @@ impl<'resources> Library<'resources> {
             return Err(ApiError::not_found("file"));
         }
         if let Some(Some(ext)) = orig_ext
-            && let Err(e) = tokio::fs::remove_file(self.files.original_path(id, &ext)).await
+            && let Err(e) =
+                tokio::fs::remove_file(files::original_path(self.files_dir, id, &ext)).await
             && e.kind() != std::io::ErrorKind::NotFound
         {
             warn!(file = %id, ext = %ext, error = %e, "failed to remove original");
@@ -2348,13 +2352,15 @@ impl<'resources> Library<'resources> {
         if start {
             let db = self.diesel_db.clone();
             let plugins = Arc::clone(self.plugins);
-            let files = self.files.clone();
+            let files_dir = self.files_dir.to_path_buf();
+            let images = Arc::clone(self.images);
             let downloads = Arc::clone(self.downloads);
             let writer_downloads = Arc::clone(&downloads);
             tokio::spawn(async move {
                 // Joining also releases waiters when the writer panics.
                 let result = tokio::spawn(async move {
-                    let library = Library::new(&db, &plugins, &files, &writer_downloads);
+                    let library =
+                        Library::new(&db, &plugins, &files_dir, &images, &writer_downloads);
                     if book_file {
                         library.load_book_file(&file).await
                     } else {
@@ -2381,9 +2387,7 @@ impl<'resources> Library<'resources> {
     /// Only provider I/O differs; parsing, caching and delivery are shared.
     async fn source_book_file(&self, file: &FileMeta) -> Result<SourceBookFile, ApiError> {
         if file.source == "local" {
-            let (bytes, ext) = self
-                .files
-                .get_original(file)
+            let (bytes, ext) = files::get_original(self.files_dir, file)
                 .await?
                 .ok_or_else(|| ApiError::not_found("book file"))?;
             return Ok(SourceBookFile {
@@ -2419,7 +2423,7 @@ impl<'resources> Library<'resources> {
             .filter_map(Option::<Chapter>::from)
             .collect::<Vec<_>>();
         if file.chapter_count != 0 && cached.len() == file.chapter_count as usize {
-            with_stored_dims_many(self.diesel_db, &mut cached).await;
+            self.images.with_stored_dims_many(&mut cached).await;
             return Ok(DownloadedContent::Book(cached.into()));
         }
         let book_file = self.source_book_file(file).await?;
@@ -2449,7 +2453,7 @@ impl<'resources> Library<'resources> {
             // Best-effort width/height on stored img tags (chapters
             // materialized before the dimensions existed lack them;
             // without them every image load re-anchors the view).
-            model.content = with_stored_dims(self.diesel_db, &model.content).await;
+            model.content = self.images.with_stored_dims(&model.content).await;
             return Ok(Some(model));
         }
 
@@ -2477,11 +2481,13 @@ impl<'resources> Library<'resources> {
         else {
             return Err(ApiError::not_found("chapter"));
         };
-        let content = with_stored_dims(
-            self.diesel_db,
-            &mandara_formats::htmlize::plugin_to_html(&chapter.format, &chapter.content),
-        )
-        .await;
+        let content = self
+            .images
+            .with_stored_dims(&mandara_formats::htmlize::plugin_to_html(
+                &chapter.format,
+                &chapter.content,
+            ))
+            .await;
         diesel::insert_into(schema::chapters::table)
             .values((
                 schema::chapters::file_id.eq(&file.id),
@@ -2597,7 +2603,8 @@ impl<'resources> Library<'resources> {
 /// the new chapter count. Returns (reparsed, failed).
 pub async fn reparse_originals(
     db: &DieselDb,
-    files: &FileStorage,
+    files_dir: &Path,
+    images: &DbImageStore,
 ) -> anyhow::Result<(usize, usize)> {
     let rows: Vec<(String, String)> = schema::book_files::table
         .filter(schema::book_files::orig_ext.is_not_null())
@@ -2611,7 +2618,7 @@ pub async fn reparse_originals(
     let mut ok = 0usize;
     let mut failed = 0usize;
     for (file_id, ext) in rows {
-        let path = files.original_path(&file_id, &ext);
+        let path = files::original_path(files_dir, &file_id, &ext);
         let bytes = match tokio::fs::read(&path).await {
             Ok(bytes) => bytes,
             Err(e) => {
@@ -2628,7 +2635,7 @@ pub async fn reparse_originals(
                 continue;
             }
         };
-        if let Err(e) = ingest_parsed_book(db, files, &mut parsed).await {
+        if let Err(e) = images.ingest_parsed_book(&mut parsed).await {
             warn!(file = %file_id, ext = %ext, error = %e, "reparse: image ingest failed");
             failed += 1;
             continue;
@@ -2681,28 +2688,41 @@ mod tests {
     use super::*;
     use crate::service::images::annotate_image_dimensions;
     use crate::service::plugins::PluginRegistry;
+    use mandara_core::model::ImageId;
     use mandara_formats::ParsedBook;
     use std::sync::Arc;
 
     struct TestLibrary {
         db: DieselDb,
         plugins: Arc<PluginRegistry>,
-        files: FileStorage,
+        files_dir: std::path::PathBuf,
+        images: Arc<DbImageStore>,
         downloads: Arc<super::super::downloads::Downloads>,
     }
 
     impl TestLibrary {
-        fn new(db: DieselDb, plugins: Arc<PluginRegistry>, path: std::path::PathBuf) -> Self {
-            let files = FileStorage::new(path);
+        fn new(
+            db: DieselDb,
+            plugins: Arc<PluginRegistry>,
+            files_dir: std::path::PathBuf,
+            images: Arc<DbImageStore>,
+        ) -> Self {
             Self {
                 db,
                 plugins,
-                files,
+                files_dir,
+                images,
                 downloads: Arc::default(),
             }
         }
         fn library(&self) -> Library<'_> {
-            Library::new(&self.db, &self.plugins, &self.files, &self.downloads)
+            Library::new(
+                &self.db,
+                &self.plugins,
+                &self.files_dir,
+                &self.images,
+                &self.downloads,
+            )
         }
     }
     use crate::test_support::tempdir;
@@ -2715,11 +2735,13 @@ mod tests {
         let path = dir.path().join("library.db");
         crate::db::run_migrations(&path).await.unwrap();
         let db = crate::db::connect_diesel(&path).unwrap();
-        let images =
-            crate::service::images::DbImageStore::new(db.clone(), dir.path().join("files"));
+        let images = DbImageStore::new(db.clone(), dir.path().join("files/images"));
         let runtime = Arc::new(
-            mandara_plugin::PluginRuntime::new(mandara_plugin::FetchPolicy::default(), images)
-                .unwrap(),
+            mandara_plugin::PluginRuntime::new(
+                mandara_plugin::FetchPolicy::default(),
+                images.clone(),
+            )
+            .unwrap(),
         );
         let wasm = runtime
             .compile(
@@ -2742,7 +2764,12 @@ mod tests {
             .set_config("fixture", serde_json::json!({"site-name": "示例"}))
             .await
             .unwrap();
-        let resources = Arc::new(TestLibrary::new(db, plugins, dir.path().join("files")));
+        let resources = Arc::new(TestLibrary::new(
+            db,
+            plugins,
+            dir.path().join("files"),
+            images,
+        ));
         let library = resources.library();
         let book = SourceBook {
             id: "hello-1".into(),
@@ -3298,28 +3325,16 @@ mod tests {
         let path = dir.path().join("library.db");
         crate::db::run_migrations(&path).await.unwrap();
         let db = crate::db::connect_diesel(&path).unwrap();
-        let resources = TestLibrary::new(
-            db.clone(),
-            Arc::new(
-                PluginRegistry::load(
-                    &db,
-                    Arc::new(
-                        mandara_plugin::PluginRuntime::new(
-                            mandara_plugin::FetchPolicy::default(),
-                            crate::service::images::DbImageStore::new(
-                                db.clone(),
-                                dir.path().join("files"),
-                            ),
-                        )
-                        .unwrap(),
-                    ),
-                    vec![],
-                )
-                .await
-                .unwrap(),
-            ),
-            dir.path().join("files"),
+        let images = DbImageStore::new(db.clone(), dir.path().join("files/images"));
+        let runtime = Arc::new(
+            mandara_plugin::PluginRuntime::new(
+                mandara_plugin::FetchPolicy::default(),
+                images.clone(),
+            )
+            .unwrap(),
         );
+        let plugins = Arc::new(PluginRegistry::load(&db, runtime, vec![]).await.unwrap());
+        let resources = TestLibrary::new(db.clone(), plugins, dir.path().join("files"), images);
         let library = resources.library();
         let mut book = SourceBook {
             id: "opaque-volume-alpha".into(),
@@ -3465,13 +3480,8 @@ mod tests {
             }],
             toc: vec![],
         };
-        ingest_parsed_book(
-            &db,
-            &FileStorage::new(dir.path().to_path_buf()),
-            &mut parsed,
-        )
-        .await
-        .unwrap();
+        let images = DbImageStore::new(db.clone(), dir.path().join("images"));
+        images.ingest_parsed_book(&mut parsed).await.unwrap();
 
         // Both placeholders rewritten to the canonical reference form.
         let content = &parsed.chapters[0].content;
@@ -3494,6 +3504,10 @@ mod tests {
         assert!(rows.iter().all(|(_, _, size)| *size > 0));
         for row in &rows {
             assert!(dir.path().join("images").join(&row.0).exists());
+            let id = ImageId::from_sha256_hex(row.0.clone()).unwrap();
+            let (bytes, mime) = images.get(&id).await.unwrap().unwrap();
+            assert_eq!(mime, row.1);
+            assert_eq!(i64::try_from(bytes.len()).unwrap(), row.2);
         }
         let id_a = sha256_hex(&img_a);
         assert!(content.contains(&format!("/api/images/{id_a}")));

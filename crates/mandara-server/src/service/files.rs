@@ -6,76 +6,55 @@ use mandara_core::model::{FileFormat, FileMeta, OriginalInfo};
 use std::path::{Path, PathBuf};
 use tracing::warn;
 
-#[derive(Clone)]
-pub struct FileStorage {
-    root: PathBuf,
+/// Retain the original file bytes on disk
+/// (`data/files/{file_id}.{ext}`, storage-unification design §4.2)
+/// and return typed original-file metadata.
+pub async fn store_original(
+    root: &Path,
+    file_id: &str,
+    ext: &str,
+    bytes: &[u8],
+) -> Result<OriginalInfo, ApiError> {
+    let size = u64::try_from(bytes.len()).context("original file is too large")?;
+    tokio::fs::create_dir_all(&root)
+        .await
+        .with_context(|| format!("create files dir {}", root.display()))?;
+    let path = original_path(root, file_id, ext);
+    tokio::fs::write(&path, bytes)
+        .await
+        .with_context(|| format!("write original {}", path.display()))?;
+    Ok(OriginalInfo {
+        ext: ext.to_string(),
+        sha256: sha256_hex(bytes),
+        size,
+    })
 }
 
-impl From<PathBuf> for FileStorage {
-    fn from(root: PathBuf) -> Self {
-        Self::new(root)
-    }
+/// Disk path of a file's retained original bytes.
+pub fn original_path(root: &Path, file_id: &str, ext: &str) -> PathBuf {
+    root.join(format!("{file_id}.{ext}"))
 }
 
-impl FileStorage {
-    pub fn new(root: PathBuf) -> Self {
-        Self { root }
-    }
-
-    /// Retain the original file bytes on disk
-    /// (`data/files/{file_id}.{ext}`, storage-unification design §4.2)
-    /// and return typed original-file metadata.
-    pub async fn store_original(
-        &self,
-        file_id: &str,
-        ext: &str,
-        bytes: &[u8],
-    ) -> Result<OriginalInfo, ApiError> {
-        let size = u64::try_from(bytes.len()).context("original file is too large")?;
-        tokio::fs::create_dir_all(&self.root)
-            .await
-            .with_context(|| format!("create files dir {}", self.root.display()))?;
-        let path = self.original_path(file_id, ext);
-        tokio::fs::write(&path, bytes)
-            .await
-            .with_context(|| format!("write original {}", path.display()))?;
-        Ok(OriginalInfo {
-            ext: ext.to_string(),
-            sha256: sha256_hex(bytes),
-            size,
-        })
-    }
-
-    /// Disk path of a file's retained original bytes.
-    pub fn original_path(&self, file_id: &str, ext: &str) -> PathBuf {
-        self.root.join(format!("{file_id}.{ext}"))
-    }
-
-    /// Load a file's retained original bytes (for download / reparse).
-    pub async fn get_original(
-        &self,
-        file: &FileMeta,
-    ) -> Result<Option<(Vec<u8>, String)>, ApiError> {
-        let Some(orig) = &file.original else {
-            return Ok(None);
-        };
-        let path = self.original_path(&file.id, &orig.ext);
-        match tokio::fs::read(&path).await {
-            Ok(bytes) => Ok(Some((bytes, orig.ext.clone()))),
-            // A DB row without its bytes (deleted by hand, restore from
-            // backup mismatch) is a recoverable 409, not a 500.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                warn!(file = %file.id, path = %path.display(), "original missing on disk");
-                Err(ApiError::Conflict(
-                    "original file missing on disk (restore data/files/ from backup)".into(),
-                ))
-            }
-            Err(e) => Err(anyhow::Error::new(e).context("read original").into()),
+/// Load a file's retained original bytes (for download / reparse).
+pub async fn get_original(
+    root: &Path,
+    file: &FileMeta,
+) -> Result<Option<(Vec<u8>, String)>, ApiError> {
+    let Some(orig) = &file.original else {
+        return Ok(None);
+    };
+    let path = original_path(root, &file.id, &orig.ext);
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => Ok(Some((bytes, orig.ext.clone()))),
+        // A DB row without its bytes (deleted by hand, restore from
+        // backup mismatch) is a recoverable 409, not a 500.
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            warn!(file = %file.id, path = %path.display(), "original missing on disk");
+            Err(ApiError::Conflict(
+                "original file missing on disk (restore data/files/ from backup)".into(),
+            ))
         }
-    }
-
-    pub(super) fn root(&self) -> &Path {
-        &self.root
+        Err(e) => Err(anyhow::Error::new(e).context("read original").into()),
     }
 }
 

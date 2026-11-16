@@ -59,16 +59,15 @@ async fn main() -> anyhow::Result<()> {
     db::run_migrations(&cfg.db).await?;
     let diesel_db = db::connect_diesel(&cfg.db)?;
 
+    let files_dir = data_dir.join("files");
+    let images = service::images::DbImageStore::new(diesel_db.clone(), files_dir.join("images"));
+
     // One-shot upgrade migration (`--reparse-originals`): re-parse every
     // retained original with the current parser, then exit. Runs before
     // plugin loading — it needs neither wasm nor the HTTP stack.
     if cfg.reparse_originals {
-        let files_dir = data_dir.join("files");
-        let (ok, failed) = service::library::reparse_originals(
-            &diesel_db,
-            &service::files::FileStorage::new(files_dir),
-        )
-        .await?;
+        let (ok, failed) =
+            service::library::reparse_originals(&diesel_db, &files_dir, &images).await?;
         tracing::info!(reparsed = ok, failed, "reparse-originals finished");
         return Ok(());
     }
@@ -87,11 +86,8 @@ async fn main() -> anyhow::Result<()> {
     // Load wasm plugins (the wasmtime engine needs no async runtime).
     // The files dir backs the content-addressed image store that serves
     // the plugins' `store-image` import.
-    let files_dir = data_dir.join("files");
     tokio::fs::create_dir_all(&files_dir).await?;
-    let files = service::files::FileStorage::new(files_dir);
-    let image_store = service::images::DbImageStore::new(diesel_db.clone(), files.clone());
-    let runtime = Arc::new(PluginRuntime::new(fetch_policy, image_store)?);
+    let runtime = Arc::new(PluginRuntime::new(fetch_policy, images.clone())?);
     let wasms = runtime.load_dir(&cfg.plugins_dir)?;
     tracing::info!(files = wasms.len(), "loaded wasm plugin files");
 
@@ -102,7 +98,8 @@ async fn main() -> anyhow::Result<()> {
         diesel_db,
         auth,
         plugins,
-        files,
+        files_dir,
+        images,
         downloads: Arc::default(),
     });
 
