@@ -103,7 +103,7 @@ async fn main() -> anyhow::Result<()> {
         downloads: Arc::default(),
     });
 
-    // Startup sync materializes the catalog of every enabled
+    // Startup sync imports the catalog of every enabled
     // `declare`-capable instance; search/lookup-only instances stay lazy.
     match state.library().sync_plugins().await {
         Ok(synced) => tracing::info!(synced, "plugin catalog synced"),

@@ -93,10 +93,10 @@ function FileSection({
     }
   }
 
-  async function rematerialize() {
+  async function rebuildContent() {
     try {
       await api<FileMeta>(`/files/${file.id}/rematerialize`, { method: "POST" });
-      toast.push("success", t("book.rematerializeDone"));
+      toast.push("success", t("book.rebuildContentDone"));
       await onChanged();
     } catch (err) {
       toast.push("error", err instanceof Error ? err.message : t("book.opFailed"));
@@ -161,10 +161,10 @@ function FileSection({
           {canManage && file.source !== "local" && (
             <button
               className="btn sm"
-              title={t("book.rematerializeHint")}
-              onClick={() => void rematerialize()}
+              title={t("book.rebuildContentHint")}
+              onClick={() => void rebuildContent()}
             >
-              {t("book.rematerialize")}
+              {t("book.rebuildContent")}
             </button>
           )}
         </div>

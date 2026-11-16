@@ -81,7 +81,7 @@ impl DbImageStore {
     /// Ingest boundary for parsed book files: stores every extracted image in
     /// the image store and rewrites the parser's ingest placeholders
     /// (`src="image:{n}"`) to canonical `/api/images/{id}` references, so all
-    /// stored chapter HTML — uploads and plugin materializations alike — uses
+    /// stored chapter HTML — uploads and plugin imports alike — uses
     /// one image reference format.
     pub async fn ingest_parsed_book(&self, parsed: &mut ParsedBook) -> anyhow::Result<()> {
         if parsed.images.is_empty() {

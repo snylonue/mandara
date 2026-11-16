@@ -167,11 +167,11 @@ pub async fn patch_file(
 // POST /api/files/{id}/rematerialize -------------------------------------------
 //
 // Clear stored chapter bodies and queue background downloads
-// from its content source. The retry path for degraded
-// materializations (e.g. images that fell back to remote URLs because the
+// from its content source. The retry path for incomplete
+// cached content (e.g. images that fell back to remote URLs because the
 // download failed — the re-pull stores them via `store-image`).
 
-pub async fn rematerialize_file(
+pub async fn rebuild_file_content(
     AuthenticatedUser(user): AuthenticatedUser,
     State(st): State<St>,
     Path(id): Path<String>,
@@ -180,7 +180,7 @@ pub async fn rematerialize_file(
     if !can_manage_file(&user, &file) {
         return Err(ApiError::Forbidden);
     }
-    let updated = st.library().rematerialize_file(&file).await?;
+    let updated = st.library().rebuild_file_content(&file).await?;
     Ok(Json(updated))
 }
 

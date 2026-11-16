@@ -593,8 +593,8 @@ impl PluginService<'_> {
     }
 
     /// Run `f` against an instance's wasm with its stored config injected.
-    /// `require_enabled` gates sync/browse/materialize/identify; reading
-    /// already-materialized chapters of a disabled instance stays allowed.
+    /// `require_enabled` gates sync/browse/import/identify; reading
+    /// stored chapters of a disabled instance stays allowed.
     ///
     /// The wasm call (and any `http.fetch` it makes) executes on a
     /// `spawn_blocking` thread, so a slow plugin/source never stalls a

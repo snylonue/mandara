@@ -1,4 +1,4 @@
-//! Plugin endpoints: instances (admin), catalog search + materialization
+//! Plugin endpoints: instances (admin), catalog search + import
 //! (any logged-in user), config schema/update (admin), re-sync (admin).
 
 use axum::Json;
@@ -212,26 +212,26 @@ pub async fn search_plugins(
 
 // POST /api/plugins/{id}/books ---------------------------------------------------------
 //
-// Materialize exactly one book of a searchable source into the library
-// (metadata + virtual file + chapter-title placeholders; bodies stay
-// lazy until first read).
+// Import exactly one book of a searchable source into the library
+// (metadata + content item + declared chapters; missing bodies are queued
+// for background download).
 
 #[derive(Deserialize)]
-pub struct MaterializeBook {
+pub struct ImportBook {
     pub book_id: String,
 }
 
-pub async fn materialize_book(
+pub async fn import_book(
     AuthenticatedUser(user): AuthenticatedUser,
     State(st): State<St>,
     Path(id): Path<String>,
-    Json(req): Json<MaterializeBook>,
+    Json(req): Json<ImportBook>,
 ) -> Result<impl IntoResponse, ApiError> {
     // Legacy endpoint (superseded by the unified acquisition endpoint);
     // each plugin book is one independently addressable volume.
     let entry = st
         .library()
-        .materialize_plugin_book(&user, &id, &req.book_id)
+        .import_plugin_book(&user, &id, &req.book_id)
         .await?;
     Ok((axum::http::StatusCode::CREATED, Json(entry)))
 }

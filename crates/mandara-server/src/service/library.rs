@@ -3,14 +3,14 @@
 //!
 //! Two-level model: `books` are pure metadata entries, `book_files` are
 //! the actual books (uploads or virtual plugin books). Files from every
-//! source are catalogued here; plugin chapters are materialized into the
+//! source are catalogued here; plugin chapters are stored into the
 //! same tables by background downloads, so readers see one unified store.
 //!
 //! Plugin system v2: sources are *instances* registered in
 //! `plugin_instances` (see [`PluginService`]). Catalog access is lazy —
 //! `declare`-capable instances sync their static catalog at startup,
 //! `search`-capable instances are browsed on demand and single books are
-//! materialized via `get-book`. A book can hold multiple content items from
+//! imported through acquisition. A book can hold multiple content items from
 //! different instances; each item has its own immutable source identity.
 //!
 //! Upload visibility is per file: `private` = owner + admins only, `public` =
@@ -326,7 +326,7 @@ impl<'resources> Library<'resources> {
         Ok(catalog.books.len())
     }
 
-    // ---- plugin catalog / materialization ----------------------------------
+    // ---- plugin catalog / import ----------------------------------
 
     /// Search one instance's catalog and attach matching library book IDs.
     pub async fn search_plugin(
@@ -395,11 +395,11 @@ impl<'resources> Library<'resources> {
             .try_flatten()
     }
 
-    /// Materialize exactly one book of a plugin source into the library
+    /// Import exactly one book of a plugin source into the library
     /// (convenience used by `POST /api/plugins/{id}/books`; equivalent to
     /// the unified acquisition endpoint with plugin content + new
     /// metadata, public visibility).
-    pub async fn materialize_plugin_book(
+    pub async fn import_plugin_book(
         &self,
         user: &User,
         instance: &str,
@@ -431,7 +431,7 @@ impl<'resources> Library<'resources> {
 
     /// Store parsed plugin content using the same original/cache path for
     /// acquisition and reads. Metadata provenance is never changed here.
-    async fn materialize_file_mode(
+    async fn store_parsed_file(
         &self,
         file: &FileMeta,
         book_file: &SourceBookFile,
@@ -491,7 +491,7 @@ impl<'resources> Library<'resources> {
             file = %file_id,
             format = %format,
             chapters = parsed.chapters.len(),
-            "plugin book materialized in file mode (upload parser)"
+            "parsed book file stored"
         );
 
         let mut file = file.clone();
@@ -749,7 +749,7 @@ impl<'resources> Library<'resources> {
             } else {
                 None
             };
-            // Missing bodies never overwrite materialized content: keep the
+            // Missing bodies never overwrite stored content: keep the
             // stored text when the incoming chapter is a lazy placeholder.
             diesel::insert_into(schema::chapters::table)
                 .values((
@@ -1077,7 +1077,7 @@ impl<'resources> Library<'resources> {
                         &planned.book_id,
                     )
                     .await?;
-                let file = self.materialize_plugin_content(&file, &content).await?;
+                let file = self.import_plugin_content(&file, &content).await?;
                 Ok(Some(file))
             }
             AcquireContent::None => {
@@ -1131,7 +1131,7 @@ impl<'resources> Library<'resources> {
     }
 
     /// Execute the content form declared by the plugin at acquisition.
-    async fn materialize_plugin_content(
+    async fn import_plugin_content(
         &self,
         file: &FileMeta,
         content: &SourceDeclaredContent,
@@ -1141,7 +1141,7 @@ impl<'resources> Library<'resources> {
             let book_file = self.source_book_file(&file).await?;
             let parsed = mandara_formats::parse(&book_file.bytes, &book_file.filename)?;
             return self
-                .materialize_file_mode(&file, &book_file, parsed)
+                .store_parsed_file(&file, &book_file, parsed)
                 .await
                 .map(|(file, _)| file);
         }
@@ -1567,7 +1567,7 @@ impl<'resources> Library<'resources> {
 
     /// Re-pull metadata from the plugin source(s) backing this book via
     /// `get-book` (design: refresh never scans a catalog). Title
-    /// placeholders come from the *content* instance; materialized
+    /// placeholders come from the *content* instance; stored
     /// chapter bodies are never overwritten. The creator of the metadata
     /// or an admin may refresh.
     pub async fn refresh_book(&self, user: &User, book_id: &str) -> Result<BookMeta, ApiError> {
@@ -2189,16 +2189,16 @@ impl<'resources> Library<'resources> {
             .ok_or_else(|| ApiError::not_found("file"))
     }
 
-    /// Re-materialize a plugin file's chapter bodies: clear the stored
+    /// Rebuild a file's chapter bodies: clear the stored
     /// content and queue every chapter for background download from its
-    /// content source. This is the retry path for degraded
-    /// materializations — e.g. images whose download failed and fell back
+    /// content source. This is the retry path for incomplete
+    /// cached content — e.g. images whose download failed and fell back
     /// to remote URLs; the re-pull stores them via `store-image` this
     /// time. Uploaded files use their retained original through the same loader.
-    pub async fn rematerialize_file(&self, file: &FileMeta) -> Result<FileMeta, ApiError> {
+    pub async fn rebuild_file_content(&self, file: &FileMeta) -> Result<FileMeta, ApiError> {
         let id = &file.id;
 
-        // Bodies from the previous materialization must not leak through;
+        // Bodies from the previous cached content must not leak through;
         // keep the title rows as placeholders.
         diesel::update(schema::chapters::table.filter(schema::chapters::file_id.eq(id)))
             .set(schema::chapters::content.eq(None::<String>))
@@ -2207,7 +2207,7 @@ impl<'resources> Library<'resources> {
         let mut updated = file.clone();
         updated.chapter_count = self.refresh_titles(file).await?;
         self.queue_download(&updated);
-        info!(file = %id, source = %file.source, "file chapters queued for re-materialization");
+        info!(file = %id, source = %file.source, "file content queued for rebuild");
         Ok(updated)
     }
 
@@ -2433,7 +2433,7 @@ impl<'resources> Library<'resources> {
                 return Err(ApiError::internal(error));
             }
         };
-        let (_, chapters) = self.materialize_file_mode(file, &book_file, parsed).await?;
+        let (_, chapters) = self.store_parsed_file(file, &book_file, parsed).await?;
         Ok(DownloadedContent::Book(chapters.into()))
     }
 
@@ -2451,7 +2451,7 @@ impl<'resources> Library<'resources> {
 
         if let Some(mut model) = row.and_then(Option::<Chapter>::from) {
             // Best-effort width/height on stored img tags (chapters
-            // materialized before the dimensions existed lack them;
+            // stored before the dimensions existed lack them;
             // without them every image load re-anchors the view).
             model.content = self.images.with_stored_dims(&model.content).await;
             return Ok(Some(model));
@@ -2511,7 +2511,7 @@ impl<'resources> Library<'resources> {
         }))
     }
 
-    /// Upsert title rows, never overwriting materialized bodies.
+    /// Upsert title rows, never overwriting stored bodies.
     async fn upsert_placeholder_titles(
         &self,
         file_id: &str,
@@ -2575,7 +2575,7 @@ impl<'resources> Library<'resources> {
         let chapter_count = self.upsert_placeholder_titles(&file.id, &titles).await?;
         // Placeholder rows beyond the book's range are stale (previous
         // chapter count that shrank); drop the
-        // uncached ones. Materialized bodies stay untouched.
+        // uncached ones. Stored bodies stay untouched.
         diesel::delete(
             schema::chapters::table.filter(
                 schema::chapters::file_id
@@ -2802,7 +2802,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let file = library
-            .materialize_plugin_content(&file, &content)
+            .import_plugin_content(&file, &content)
             .await
             .unwrap();
         (resources, file, dir)
@@ -2929,7 +2929,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn uploaded_files_use_the_same_materialization_path() {
+    async fn uploaded_files_use_the_same_content_loading_path() {
         let (resources, fixture, _dir) = download_fixture().await;
         let library = resources.library();
         diesel::insert_into(schema::users::table)
@@ -2970,7 +2970,7 @@ mod tests {
             Err(ApiError::NotFound(_))
         ));
         // Even retained local originals are reparsed only by an explicit refresh.
-        library.rematerialize_file(&file).await.unwrap();
+        library.rebuild_file_content(&file).await.unwrap();
         await_download(&library, &file.id).await;
         assert_eq!(library.get_chapter(&file, 0).await.unwrap().content, "");
         assert!(
@@ -3070,7 +3070,7 @@ mod tests {
             ""
         );
 
-        // Supplied empty, blank and sanitized-away bodies are all materialized.
+        // Supplied empty, blank and sanitized-away bodies are all stored.
         let supplied = vec![
             SourceDeclaredChapter {
                 title: "空章".into(),
@@ -3183,7 +3183,7 @@ mod tests {
         assert!(start);
         let (_, start) = library.downloads.join(second.clone());
         assert!(start);
-        library.rematerialize_file(&file).await.unwrap();
+        library.rebuild_file_content(&file).await.unwrap();
         assert_eq!(cached_count(&library, &file).await, 0);
         assert!(library.cached_chapter(&file.id, 0).await.unwrap().is_none());
         library
@@ -3290,7 +3290,7 @@ mod tests {
             .unwrap()
             .unwrap();
         let second = library
-            .materialize_plugin_content(&second, &content)
+            .import_plugin_content(&second, &content)
             .await
             .unwrap();
         assert_ne!(first.id, second.id);
@@ -3308,7 +3308,7 @@ mod tests {
         );
         let alternate = library.get_chapter(&second, 0).await.unwrap().content;
         assert!(alternate.contains("alt"));
-        library.rematerialize_file(&second).await.unwrap();
+        library.rebuild_file_content(&second).await.unwrap();
         await_download(&library, &second.id).await;
         assert_eq!(cached_count(&library, &second).await, 2);
         library.delete_file(&first.id).await.unwrap();

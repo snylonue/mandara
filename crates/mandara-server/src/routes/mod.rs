@@ -104,7 +104,7 @@ pub fn router(state: St) -> std::io::Result<Router> {
             "/api/plugins/{id}/series",
             get(plugins::lookup_series).post(plugins::import_series),
         )
-        .route("/api/plugins/{id}/books", post(plugins::materialize_book))
+        .route("/api/plugins/{id}/books", post(plugins::import_book))
         .route(
             "/api/series",
             get(series::list_series).post(series::create_series),
@@ -142,7 +142,7 @@ pub fn router(state: St) -> std::io::Result<Router> {
         )
         .route(
             "/api/files/{id}/rematerialize",
-            post(files::rematerialize_file),
+            post(files::rebuild_file_content),
         )
         .route("/api/files/{id}/download", get(files::download_file))
         .route("/api/images/{id}", get(images::get_image))
