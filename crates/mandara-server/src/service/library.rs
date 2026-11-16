@@ -2736,7 +2736,7 @@ mod tests {
         let path = dir.path().join("library.db");
         crate::db::run_migrations(&path).await.unwrap();
         let db = crate::db::connect_diesel(&path).unwrap();
-        let images = DbImageStore::new(db.clone(), dir.path().join("files/images"));
+        let images = DbImageStore::new(db.clone(), dir.path().join("files"));
         let runtime = Arc::new(
             mandara_plugin::PluginRuntime::new(
                 mandara_plugin::FetchPolicy::default(),
@@ -3326,7 +3326,7 @@ mod tests {
         let path = dir.path().join("library.db");
         crate::db::run_migrations(&path).await.unwrap();
         let db = crate::db::connect_diesel(&path).unwrap();
-        let images = DbImageStore::new(db.clone(), dir.path().join("files/images"));
+        let images = DbImageStore::new(db.clone(), dir.path().join("files"));
         let runtime = Arc::new(
             mandara_plugin::PluginRuntime::new(
                 mandara_plugin::FetchPolicy::default(),
@@ -3481,7 +3481,7 @@ mod tests {
             }],
             toc: vec![],
         };
-        let images = DbImageStore::new(db.clone(), dir.path().join("images"));
+        let images = DbImageStore::new(db.clone(), dir.path().to_path_buf());
         images.ingest_parsed_book(&mut parsed).await.unwrap();
 
         // Both placeholders rewritten to the canonical reference form.

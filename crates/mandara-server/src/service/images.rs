@@ -20,21 +20,21 @@ const QUERY_BATCH_SIZE: usize = 500;
 /// Content-addressed image bytes and metadata, shared by HTTP and plugin imports.
 pub struct DbImageStore {
     db: DieselDb,
-    dir: PathBuf,
+    files_dir: PathBuf,
     rt: tokio::runtime::Handle,
 }
 
 impl DbImageStore {
-    pub fn new(db: DieselDb, dir: PathBuf) -> Arc<Self> {
+    pub fn new(db: DieselDb, files_dir: PathBuf) -> Arc<Self> {
         Arc::new(Self {
             db,
-            dir,
+            files_dir,
             rt: tokio::runtime::Handle::current(),
         })
     }
 
     pub async fn get(&self, id: &ImageId) -> Result<Option<(Vec<u8>, String)>, ApiError> {
-        let bytes = match tokio::fs::read(self.dir.join(id.as_str())).await {
+        let bytes = match tokio::fs::read(self.files_dir.join("images").join(id.as_str())).await {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(anyhow::Error::new(e).context("read image").into()),
@@ -50,16 +50,17 @@ impl DbImageStore {
     }
 
     /// Store image bytes in the content-addressed image store: id = sha256 hex,
-    /// bytes at `{dir}/{id}`, row in the `images` table. Duplicate
+    /// bytes at `{files_dir}/images/{id}`, row in the `images` table. Duplicate
     /// bytes are a no-op (same id). Returns the id for referencing the image as
     /// `/api/images/{id}`.
     pub async fn store(&self, bytes: &[u8], mime: &str) -> anyhow::Result<ImageId> {
         let id = sha256_hex(bytes);
         let dims = mandara_formats::imgdim::image_dimensions(bytes);
-        tokio::fs::create_dir_all(&self.dir)
+        let dir = self.files_dir.join("images");
+        tokio::fs::create_dir_all(&dir)
             .await
-            .with_context(|| format!("create images dir {}", self.dir.display()))?;
-        let path = self.dir.join(&id);
+            .with_context(|| format!("create images dir {}", dir.display()))?;
+        let path = dir.join(&id);
         if !path.exists() {
             tokio::fs::write(&path, bytes)
                 .await

@@ -60,7 +60,7 @@ async fn main() -> anyhow::Result<()> {
     let diesel_db = db::connect_diesel(&cfg.db)?;
 
     let files_dir = data_dir.join("files");
-    let images = service::images::DbImageStore::new(diesel_db.clone(), files_dir.join("images"));
+    let images = service::images::DbImageStore::new(diesel_db.clone(), files_dir.clone());
 
     // One-shot upgrade migration (`--reparse-originals`): re-parse every
     // retained original with the current parser, then exit. Runs before

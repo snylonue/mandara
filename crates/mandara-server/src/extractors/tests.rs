@@ -56,7 +56,7 @@ impl Fixture {
             .await
             .unwrap();
         let files_dir = dir.path().join("files");
-        let images = DbImageStore::new(diesel_db.clone(), files_dir.join("images"));
+        let images = DbImageStore::new(diesel_db.clone(), files_dir.clone());
         let runtime = Arc::new(
             mandara_plugin::PluginRuntime::new(
                 mandara_plugin::FetchPolicy::default(),
