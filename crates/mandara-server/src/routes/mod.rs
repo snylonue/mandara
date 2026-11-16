@@ -14,6 +14,7 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::routing::{delete, get, patch, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
+use std::path::Path;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
@@ -65,7 +66,7 @@ pub struct ListParams {
     pub source: Option<String>,
 }
 
-pub fn router(state: St) -> std::io::Result<Router> {
+pub fn router(state: St, max_upload_mb: u64, frontend_dir: &Path) -> std::io::Result<Router> {
     let api = Router::new()
         .route("/api/health", get(health))
         .route("/api/auth/register", post(auth::register))
@@ -178,17 +179,15 @@ pub fn router(state: St) -> std::io::Result<Router> {
             "/api/shares/{token}/chapters/{idx}/retry",
             post(shares::retry_share_chapter),
         )
-        .layer(DefaultBodyLimit::max(
-            state.cfg.max_upload_mb as usize * 1024 * 1024,
-        ))
+        .layer(DefaultBodyLimit::max(max_upload_mb as usize * 1024 * 1024))
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
-        .with_state(state.clone());
+        .with_state(state);
 
     let mut app = Router::new().merge(api);
 
     // Serve the built frontend (frontend/dist) at `/` when present.
-    let dist = state.cfg.frontend_dir.join("dist");
+    let dist = frontend_dir.join("dist");
     if dist.is_dir() {
         app = app.fallback_service(frontend::router(&dist)?);
     }

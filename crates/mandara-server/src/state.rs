@@ -6,12 +6,11 @@ use crate::service::{
     images::DbImageStore,
     plugins::{PluginRegistry, PluginService},
 };
-use crate::{auth::AuthService, config::Config, db::DieselDb};
+use crate::{auth::AuthService, db::DieselDb};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 pub struct AppState {
-    pub cfg: Config,
     pub diesel_db: DieselDb,
     pub auth: AuthService,
     pub plugins: Arc<PluginRegistry>,

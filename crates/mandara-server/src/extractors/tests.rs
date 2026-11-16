@@ -15,7 +15,6 @@ use tower::ServiceExt as _;
 
 use super::{AdminUser, AuthenticatedUser};
 use crate::auth::AuthService;
-use crate::config::Config;
 use crate::service::{images::DbImageStore, plugins::PluginRegistry};
 use crate::state::{AppState, St};
 use crate::test_support::tempdir;
@@ -88,21 +87,7 @@ impl Fixture {
                 .await
                 .unwrap();
         }
-        let cfg = Config {
-            addr: ([127, 0, 0, 1], 0).into(),
-            db,
-            data_dir: Some(dir.path().to_path_buf()),
-            plugins_dir: dir.path().join("plugins"),
-            jwt_secret: SECRET.into(),
-            jwt_secret_file: None,
-            allow_register: true,
-            cookie_secure: false,
-            max_upload_mb: 64,
-            frontend_dir: dir.path().join("frontend"),
-            reparse_originals: false,
-        };
         let state = Arc::new(AppState {
-            cfg,
             diesel_db,
             auth: AuthService::new(true, SECRET, false),
             plugins,
@@ -114,7 +99,7 @@ impl Fixture {
     }
 
     fn app(&self) -> Router {
-        crate::routes::router(self.state.clone()).unwrap()
+        crate::routes::router(self.state.clone(), 64, &self.dir.path().join("frontend")).unwrap()
     }
 
     fn token(&self, id: &str, role: Role) -> String {

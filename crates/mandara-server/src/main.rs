@@ -94,7 +94,6 @@ async fn main() -> anyhow::Result<()> {
     let plugins = Arc::new(PluginRegistry::load(&diesel_db, runtime, wasms).await?);
     let auth = auth::AuthService::new(cfg.allow_register, &jwt_secret, cfg.cookie_secure);
     let state = Arc::new(AppState {
-        cfg: cfg.clone(),
         diesel_db,
         auth,
         plugins,
@@ -110,7 +109,8 @@ async fn main() -> anyhow::Result<()> {
         Err(e) => tracing::warn!(error = %e, "startup plugin sync failed"),
     }
 
-    let app = routes::router(state).context("load frontend files")?;
+    let app = routes::router(state, cfg.max_upload_mb, &cfg.frontend_dir)
+        .context("load frontend files")?;
     let listener = TcpListener::bind(cfg.addr)
         .await
         .with_context(|| format!("bind {}", cfg.addr))?;
