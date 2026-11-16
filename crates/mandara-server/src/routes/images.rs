@@ -49,7 +49,7 @@ pub async fn get_image(
     State(st): State<St>,
     ImagePath(id): ImagePath,
 ) -> Result<impl IntoResponse, ApiError> {
-    let Some(bytes) = st.files.image_bytes(&id).await? else {
+    let Some(bytes) = crate::service::images::image_bytes(&st.files, &id).await? else {
         return Err(ApiError::not_found("image"));
     };
     let mime = crate::service::images::image_mime(&st.diesel_db, &id)

@@ -1,9 +1,9 @@
-//! Retained originals and image bytes. This resource has no database or plugin dependency.
+//! Retained original files. This resource has no database or plugin dependency.
 
 use crate::error::ApiError;
 use anyhow::Context as _;
-use mandara_core::model::{FileFormat, FileMeta, ImageId, OriginalInfo};
-use std::path::PathBuf;
+use mandara_core::model::{FileFormat, FileMeta, OriginalInfo};
+use std::path::{Path, PathBuf};
 use tracing::warn;
 
 #[derive(Clone)]
@@ -74,26 +74,8 @@ impl FileStorage {
         }
     }
 
-    pub async fn image_bytes(&self, id: &ImageId) -> Result<Option<Vec<u8>>, ApiError> {
-        match tokio::fs::read(self.root.join("images").join(id.as_str())).await {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(anyhow::Error::new(e).context("read image").into()),
-        }
-    }
-
-    pub async fn store_image_bytes(&self, id: &str, bytes: &[u8]) -> anyhow::Result<()> {
-        let dir = self.root.join("images");
-        tokio::fs::create_dir_all(&dir)
-            .await
-            .with_context(|| format!("create images dir {}", dir.display()))?;
-        let path = dir.join(id);
-        if !path.exists() {
-            tokio::fs::write(&path, bytes)
-                .await
-                .with_context(|| format!("write image {}", path.display()))?;
-        }
-        Ok(())
+    pub(super) fn root(&self) -> &Path {
+        &self.root
     }
 }
 

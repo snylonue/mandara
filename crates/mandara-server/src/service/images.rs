@@ -45,6 +45,14 @@ impl mandara_plugin::host::ImageStore for DbImageStore {
     }
 }
 
+pub async fn image_bytes(files: &FileStorage, id: &ImageId) -> Result<Option<Vec<u8>>, ApiError> {
+    match tokio::fs::read(files.root().join("images").join(id.as_str())).await {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(anyhow::Error::new(e).context("read image").into()),
+    }
+}
+
 /// The stored mime type of a stored image.
 pub async fn image_mime(db: &DieselDb, id: &ImageId) -> Result<Option<String>, ApiError> {
     let mime: Option<String> = schema::images::table
@@ -70,7 +78,16 @@ pub async fn store_image(
 ) -> anyhow::Result<ImageId> {
     let id = sha256_hex(bytes);
     let dims = mandara_formats::imgdim::image_dimensions(bytes);
-    files.store_image_bytes(&id, bytes).await?;
+    let dir = files.root().join("images");
+    tokio::fs::create_dir_all(&dir)
+        .await
+        .with_context(|| format!("create images dir {}", dir.display()))?;
+    let path = dir.join(&id);
+    if !path.exists() {
+        tokio::fs::write(&path, bytes)
+            .await
+            .with_context(|| format!("write image {}", path.display()))?;
+    }
     use diesel_async::RunQueryDsl as _;
     diesel::insert_into(schema::images::table)
         .values((
