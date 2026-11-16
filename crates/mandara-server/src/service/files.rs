@@ -1,4 +1,4 @@
-//! Retained original files. This resource has no database or plugin dependency.
+//! Filesystem helpers and retained originals, independent of database and plugins.
 
 use crate::error::ApiError;
 use anyhow::Context as _;
@@ -16,13 +16,7 @@ pub async fn store_original(
     bytes: &[u8],
 ) -> Result<OriginalInfo, ApiError> {
     let size = u64::try_from(bytes.len()).context("original file is too large")?;
-    tokio::fs::create_dir_all(&root)
-        .await
-        .with_context(|| format!("create files dir {}", root.display()))?;
-    let path = original_path(root, file_id, ext);
-    tokio::fs::write(&path, bytes)
-        .await
-        .with_context(|| format!("write original {}", path.display()))?;
+    write_file(&original_path(root, file_id, ext), bytes).await?;
     Ok(OriginalInfo {
         ext: ext.to_string(),
         sha256: sha256_hex(bytes),
@@ -56,6 +50,17 @@ pub async fn get_original(
         }
         Err(e) => Err(anyhow::Error::new(e).context("read original").into()),
     }
+}
+
+pub(super) async fn write_file(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
+    if let Some(parent) = path.parent() {
+        tokio::fs::create_dir_all(parent)
+            .await
+            .with_context(|| format!("create directory {}", parent.display()))?;
+    }
+    tokio::fs::write(path, bytes)
+        .await
+        .with_context(|| format!("write file {}", path.display()))
 }
 
 /// Lowercase hex sha-256 digest, passed to plugins for upload

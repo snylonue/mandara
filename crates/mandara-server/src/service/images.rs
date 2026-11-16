@@ -12,7 +12,7 @@ use mandara_core::model::{Chapter, ImageId};
 use mandara_formats::ParsedBook;
 use mandara_plugin::ImageStoreError;
 
-use super::files::sha256_hex;
+use super::files::{sha256_hex, write_file};
 use crate::{db::DieselDb, error::ApiError, schema, writes::ImageDimensions};
 
 const QUERY_BATCH_SIZE: usize = 500;
@@ -56,15 +56,9 @@ impl DbImageStore {
     pub async fn store(&self, bytes: &[u8], mime: &str) -> anyhow::Result<ImageId> {
         let id = sha256_hex(bytes);
         let dims = mandara_formats::imgdim::image_dimensions(bytes);
-        let dir = self.files_dir.join("images");
-        tokio::fs::create_dir_all(&dir)
-            .await
-            .with_context(|| format!("create images dir {}", dir.display()))?;
-        let path = dir.join(&id);
+        let path = self.files_dir.join("images").join(&id);
         if !path.exists() {
-            tokio::fs::write(&path, bytes)
-                .await
-                .with_context(|| format!("write image {}", path.display()))?;
+            write_file(&path, bytes).await?;
         }
         use diesel_async::RunQueryDsl as _;
         diesel::insert_into(schema::images::table)
