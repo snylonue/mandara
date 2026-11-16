@@ -2387,7 +2387,8 @@ impl<'resources> Library<'resources> {
     /// Only provider I/O differs; parsing, caching and delivery are shared.
     async fn source_book_file(&self, file: &FileMeta) -> Result<SourceBookFile, ApiError> {
         if file.source == "local" {
-            let (bytes, ext) = files::get_original(self.files_dir, file)
+            let (bytes, ext) = self
+                .get_original(file)
                 .await?
                 .ok_or_else(|| ApiError::not_found("book file"))?;
             return Ok(SourceBookFile {
