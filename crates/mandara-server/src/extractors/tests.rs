@@ -89,7 +89,7 @@ impl Fixture {
                 .unwrap();
         }
         let cfg = Config {
-            addr: "127.0.0.1:0".into(),
+            addr: ([127, 0, 0, 1], 0).into(),
             db,
             data_dir: Some(dir.path().to_path_buf()),
             plugins_dir: dir.path().join("plugins"),

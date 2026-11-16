@@ -111,7 +111,7 @@ async fn main() -> anyhow::Result<()> {
     }
 
     let app = routes::router(state).context("load frontend files")?;
-    let listener = TcpListener::bind(&cfg.addr)
+    let listener = TcpListener::bind(cfg.addr)
         .await
         .with_context(|| format!("bind {}", cfg.addr))?;
     tracing::info!("listening on http://{}", cfg.addr);
