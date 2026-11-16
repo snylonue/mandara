@@ -39,13 +39,15 @@ impl DbImageStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(anyhow::Error::new(e).context("read image").into()),
         };
-        let mime = schema::images::table
+        let Some(mime) = schema::images::table
             .find(id.as_str())
             .select(schema::images::mime)
             .first::<String>(&mut self.db.get().await?)
             .await
             .optional()?
-            .unwrap_or_else(|| "image/jpeg".into());
+        else {
+            return Ok(None);
+        };
         Ok(Some((bytes, mime)))
     }
 

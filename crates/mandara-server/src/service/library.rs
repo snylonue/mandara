@@ -3512,6 +3512,14 @@ mod tests {
         }
         let id_a = sha256_hex(&img_a);
         assert!(content.contains(&format!("/api/images/{id_a}")));
+
+        // Orphaned bytes are not an image without their stored metadata.
+        diesel::delete(schema::images::table.find(&id_a))
+            .execute(&mut db.get().await.unwrap())
+            .await
+            .unwrap();
+        let id_a = ImageId::from_sha256_hex(id_a).unwrap();
+        assert!(images.get(&id_a).await.unwrap().is_none());
     }
 
     #[test]
