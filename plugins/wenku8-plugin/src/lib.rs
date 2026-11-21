@@ -628,17 +628,17 @@ fn sniff_mime(b: &[u8]) -> Option<&'static str> {
 }
 
 /// Download one remote image and hand the bytes to the host's
-/// content-addressed image store; returns the canonical local reference
-/// (`/api/images/{id}`). `None` on any failure — callers fall back to the
+/// content-addressed image store; returns a figure with its local URL and
+/// intrinsic dimensions. `None` on any failure — callers fall back to the
 /// remote URL so a broken CDN only degrades rendering.
-fn store_image_ref(config: &[ConfigValue], url: &str) -> Option<String> {
-    let key = format!("image:v1:{url}");
-    if let Some(reference) = mandara::plugin::state::get(&key)
+fn store_image_figure(config: &[ConfigValue], url: &str) -> Option<String> {
+    let key = format!("image:v2:{url}");
+    if let Some(html) = mandara::plugin::state::get(&key)
         .ok()
         .flatten()
         .and_then(|bytes| String::from_utf8(bytes).ok())
     {
-        return Some(reference);
+        return Some(html);
     }
     let (_, body) = http_get(config, url, "").ok()?;
     if body.is_empty() {
@@ -646,38 +646,20 @@ fn store_image_ref(config: &[ConfigValue], url: &str) -> Option<String> {
     }
     let mime = sniff_mime(&body)?;
     let id = mandara::plugin::store::store_image(&body, mime);
-    let reference = format!("/api/images/{id}");
+    let html = figure_html(&format!("/api/images/{id}"), &body);
     // Cache only successfully stored images; quota/backend errors are non-fatal.
-    if mandara::plugin::state::set(&key, reference.as_bytes()).is_err() {
+    if mandara::plugin::state::set(&key, html.as_bytes()).is_err() {
         mandara::plugin::store::log("Wenku8 image cache write failed");
     }
-    Some(reference)
+    Some(html)
 }
 
-/// Localize a plate-URL list into stored-image references. Failures keep
-/// the remote URL (graceful degradation; the next re-materialization
-/// retries).
-fn stored_urls(config: &[ConfigValue], urls: &[String]) -> Vec<String> {
+/// Render stored plate images, retaining remote URLs when downloads fail.
+fn stored_image_list(config: &[ConfigValue], urls: &[String]) -> String {
     urls.iter()
-        .map(|u| store_image_ref(config, u).unwrap_or_else(|| u.clone()))
-        .collect()
-}
-
-/// 插图 chapters: list the stored plate images as HTML `<figure>`s. The
-/// host stores `format: "html"` bodies verbatim (only image references
-/// are annotated), so the plugin emits the final markup itself.
-fn format_image_list(urls: &[String]) -> String {
-    if urls.is_empty() {
-        return String::new();
-    }
-    let mut out = String::new();
-    for u in urls.iter() {
-        out.push_str(&format!(
-            "<figure><img src=\"{}\"/></figure>\n",
-            escape_html(u)
-        ));
-    }
-    out.trim_end().to_string()
+        .map(|url| store_image_figure(config, url).unwrap_or_else(|| figure_html(url, &[])))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Plate URLs of the volume a prose chapter belongs to (the volume's
@@ -765,9 +747,15 @@ fn escape_html(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// One `<figure><img>` from a stored/remote image reference.
-fn figure_html(url: &str) -> String {
-    format!("<figure><img src=\"{}\"/></figure>", escape_html(url))
+/// Render image markup with dimensions from the already downloaded bytes.
+fn figure_html(url: &str, bytes: &[u8]) -> String {
+    let dimensions = imagesize::blob_size(bytes)
+        .map(|size| format!(" width=\"{}\" height=\"{}\"", size.width, size.height))
+        .unwrap_or_default();
+    format!(
+        "<figure><img src=\"{}\"{dimensions}/></figure>",
+        escape_html(url)
+    )
 }
 
 /// Wrap a paragraph of plain text (newlines become `<br/>`) in `<p>`.
@@ -788,7 +776,7 @@ fn para_html(para: &str) -> String {
 fn prose_to_html_with_images(
     text: &str,
     load_urls: impl FnOnce() -> Vec<String>,
-    mut store_image: impl FnMut(&str) -> Option<String>,
+    mut render_image: impl FnMut(&str) -> Option<String>,
 ) -> String {
     // Keep the original plate order for mark resolution, but fetch the
     // plate page lazily and localize only URLs actually used by this chapter.
@@ -821,10 +809,10 @@ fn prose_to_html_with_images(
                             seen as usize - 1
                         };
                         if let Some(url) = urls.get(idx) {
-                            let local = stored
-                                .entry(url.clone())
-                                .or_insert_with(|| store_image(url).unwrap_or_else(|| url.clone()));
-                            out.push_str(&figure_html(local));
+                            let local = stored.entry(url.clone()).or_insert_with(|| {
+                                render_image(url).unwrap_or_else(|| figure_html(url, &[]))
+                            });
+                            out.push_str(local);
                             out.push('\n');
                         } else {
                             buf.push_str(&rest[at..end]);
@@ -1176,7 +1164,7 @@ impl Guest for Wenku8Plugin {
             // 插图 chapter: the plate URLs become `<figure><img>`s directly
             // (stored in the host's image store; failures keep the remote
             // URL). The host sanitizes `format: "html"` bodies before storage.
-            format_image_list(&stored_urls(&config, &collect_image_urls(&inner)))
+            stored_image_list(&config, &collect_image_urls(&inner))
         } else {
             // Prose: plain text → final HTML (blank-line paragraphs,
             // newlines as `<br/>`, plate marks → `<figure>`). Matches the
@@ -1186,7 +1174,7 @@ impl Guest for Wenku8Plugin {
             prose_to_html_with_images(
                 &text,
                 || volume_illustration_urls(&config, &base, &book, &info.volumes, entry.volume),
-                |url| store_image_ref(&config, url),
+                |url| store_image_figure(&config, url),
             )
         };
         // Content must be non-empty to be a real chapter (the host skips
@@ -1221,7 +1209,7 @@ mod tests {
     use super::*;
 
     fn prose_to_html(text: &str, urls: &[String]) -> String {
-        prose_to_html_with_images(text, || urls.to_vec(), |url| Some(url.to_string()))
+        prose_to_html_with_images(text, || urls.to_vec(), |url| Some(figure_html(url, &[])))
     }
 
     #[test]
@@ -1253,7 +1241,10 @@ mod tests {
             },
             |url| {
                 downloads.push(url.to_string());
-                Some(format!("/api/images/{}", downloads.len()))
+                Some(figure_html(
+                    &format!("/api/images/{}", downloads.len()),
+                    &[],
+                ))
             },
         );
         assert_eq!(page_fetches, 1);
@@ -1272,7 +1263,7 @@ mod tests {
             || vec!["https://a/shared.jpg".into(); 2],
             |_| {
                 downloads += 1;
-                Some("/api/images/shared".into())
+                Some(figure_html("/api/images/shared", &[]))
             },
         );
         assert_eq!(downloads, 1);
@@ -1317,7 +1308,7 @@ mod tests {
             || vec!["https://a/1.jpg".into(), "https://a/2.jpg".into()],
             |url| {
                 downloads.push(url.to_string());
-                Some(url.to_string())
+                Some(figure_html(url, &[]))
             },
         );
         assert_eq!(downloads, ["https://a/1.jpg", "https://a/2.jpg"]);

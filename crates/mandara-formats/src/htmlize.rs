@@ -91,7 +91,7 @@ pub const VOID_TAGS: [&str; 3] = ["br", "hr", "img"];
 pub fn allowed_attrs(tag: &str) -> &'static [&'static str] {
     match tag {
         "a" => &["href", "title", "id"],
-        "img" => &["src", "alt", "title", "id"],
+        "img" => &["src", "alt", "title", "id", "width", "height"],
         "th" | "td" => &["colspan", "rowspan", "align", "id"],
         "table" => &["align", "id"],
         _ => &["id"],
@@ -288,6 +288,17 @@ mod tests {
             plugin_to_html("html", html),
             "<p>第一段。</p>\n<figure><img src=\"/api/images/abc\"></figure>\n"
         );
+    }
+
+    #[test]
+    fn html_format_preserves_plugin_image_dimensions() {
+        let html = plugin_to_html(
+            "html",
+            r#"<img src="/api/images/abc" width="800" height="600" onerror="alert(1)">"#,
+        );
+        assert!(html.contains("width=\"800\""));
+        assert!(html.contains("height=\"600\""));
+        assert!(!html.contains("onerror"));
     }
 
     #[test]

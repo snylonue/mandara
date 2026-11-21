@@ -14,6 +14,7 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::routing::{delete, get, post, put};
 use axum::{Json, Router};
 use serde::Deserialize;
+use std::path::Path;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
@@ -38,7 +39,7 @@ pub fn can_manage_file(user: &User, file: &FileMeta) -> bool {
 /// Load a file the user is allowed to see.
 pub async fn load_visible_file(st: &St, user: &User, id: &str) -> Result<FileMeta, ApiError> {
     let file = st
-        .library
+        .library()
         .get_file(id)
         .await?
         .ok_or_else(|| ApiError::not_found("file"))?;
@@ -65,7 +66,7 @@ pub struct ListParams {
     pub source: Option<String>,
 }
 
-pub fn router(state: St) -> std::io::Result<Router> {
+pub fn router(state: St, max_upload_mb: u64, frontend_dir: &Path) -> std::io::Result<Router> {
     let api = Router::new()
         .route("/api/health", get(health))
         .route("/api/auth/register", post(auth::register))
@@ -104,7 +105,7 @@ pub fn router(state: St) -> std::io::Result<Router> {
             "/api/plugins/{id}/series",
             get(plugins::lookup_series).post(plugins::import_series),
         )
-        .route("/api/plugins/{id}/books", post(plugins::materialize_book))
+        .route("/api/plugins/{id}/books", post(plugins::import_book))
         .route(
             "/api/series",
             get(series::list_series).post(series::create_series),
@@ -142,7 +143,7 @@ pub fn router(state: St) -> std::io::Result<Router> {
         )
         .route(
             "/api/files/{id}/rematerialize",
-            post(files::rematerialize_file),
+            post(files::rebuild_file_content),
         )
         .route("/api/files/{id}/download", get(files::download_file))
         .route("/api/images/{id}", get(images::get_image))
@@ -178,17 +179,15 @@ pub fn router(state: St) -> std::io::Result<Router> {
             "/api/shares/{token}/chapters/{idx}/retry",
             post(shares::retry_share_chapter),
         )
-        .layer(DefaultBodyLimit::max(
-            state.cfg.max_upload_mb as usize * 1024 * 1024,
-        ))
+        .layer(DefaultBodyLimit::max(max_upload_mb as usize * 1024 * 1024))
         .layer(CorsLayer::permissive())
         .layer(TraceLayer::new_for_http())
-        .with_state(state.clone());
+        .with_state(state);
 
     let mut app = Router::new().merge(api);
 
     // Serve the built frontend (frontend/dist) at `/` when present.
-    let dist = state.cfg.frontend_dir.join("dist");
+    let dist = frontend_dir.join("dist");
     if dist.is_dir() {
         app = app.fallback_service(frontend::router(&dist)?);
     }

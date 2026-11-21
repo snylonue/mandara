@@ -49,14 +49,9 @@ pub async fn get_image(
     State(st): State<St>,
     ImagePath(id): ImagePath,
 ) -> Result<impl IntoResponse, ApiError> {
-    let Some(bytes) = st.library.image_bytes(&id).await? else {
+    let Some((bytes, mime)) = st.images.get(&id).await? else {
         return Err(ApiError::not_found("image"));
     };
-    let mime = st
-        .library
-        .image_mime(&id)
-        .await?
-        .unwrap_or_else(|| "image/jpeg".into());
     Ok((
         [(CONTENT_TYPE, mime)],
         [

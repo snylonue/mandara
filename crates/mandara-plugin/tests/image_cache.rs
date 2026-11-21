@@ -30,7 +30,10 @@ fn check_cache(name: &str, id: &str) {
             if fail.load(Ordering::SeqCst) {
                 b"not an image".to_vec()
             } else {
-                b"\x89PNG\r\n\x1a\nmock".to_vec()
+                let mut png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+                png.extend_from_slice(&320_u32.to_be_bytes());
+                png.extend_from_slice(&180_u32.to_be_bytes());
+                png
             }
         } else if target.contains("reader.php") {
             if target.contains("cid=") {
@@ -60,6 +63,7 @@ fn check_cache(name: &str, id: &str) {
         .unwrap();
     let failed = runtime.get_chapter(&plugin, id, 0).unwrap().unwrap();
     assert!(failed.content.contains(&server.url("/image.png")));
+    assert!(!failed.content.contains("width="));
     assert_eq!(*images.0.lock().unwrap(), 0);
     invalid.store(false, Ordering::SeqCst);
     let before = requests.load(Ordering::SeqCst);
@@ -69,7 +73,15 @@ fn check_cache(name: &str, id: &str) {
             .content
             .contains(&format!("/api/images/{}", "a".repeat(64)))
     );
-    runtime.get_chapter(&plugin, id, 1).unwrap().unwrap();
+    assert_eq!(
+        first
+            .content
+            .matches("width=\"320\" height=\"180\"")
+            .count(),
+        2
+    );
+    let cached = runtime.get_chapter(&plugin, id, 1).unwrap().unwrap();
+    assert_eq!(cached.content, first.content);
     assert_eq!(requests.load(Ordering::SeqCst) - before, 1);
     assert_eq!(*images.0.lock().unwrap(), 1);
     // A new runtime and registration bound to the same state simulate a restart.
@@ -78,7 +90,8 @@ fn check_cache(name: &str, id: &str) {
     let restored = runtime
         .instance(name, compiled.clone(), config.clone(), state)
         .unwrap();
-    runtime.get_chapter(&restored, id, 0).unwrap().unwrap();
+    let cached = runtime.get_chapter(&restored, id, 0).unwrap().unwrap();
+    assert_eq!(cached.content, first.content);
     assert_eq!(requests.load(Ordering::SeqCst) - before, 1);
     let isolated = runtime
         .instance("other", compiled, config, common::state())

@@ -42,7 +42,6 @@ async fn acquire(
 async fn plugin_content_defaults_public_and_rejects_private_before_writing() {
     let f = Fixture::with_plugin(true).await;
     f.state
-        .library
         .plugins()
         .set_config("fixture", json!({"site-name":"示例"}))
         .await
@@ -66,7 +65,7 @@ async fn plugin_content_defaults_public_and_rejects_private_before_writing() {
     );
     assert!(
         f.state
-            .library
+            .library()
             .files_of_book(
                 "book",
                 &User {
@@ -105,7 +104,7 @@ async fn plugin_content_defaults_public_and_rejects_private_before_writing() {
         )
         .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let unchanged = f.state.library.get_file(id).await.unwrap().unwrap();
+        let unchanged = f.state.library().get_file(id).await.unwrap().unwrap();
         assert_eq!(unchanged.visibility, mandara_core::Visibility::Public);
         assert_ne!(unchanged.label, "不应保存");
     }
@@ -147,7 +146,6 @@ async fn plugin_content_defaults_public_and_rejects_private_before_writing() {
 async fn uploads_keep_private_default_even_with_plugin_metadata() {
     let f = Fixture::with_plugin(true).await;
     f.state
-        .library
         .plugins()
         .set_config("fixture", json!({"site-name":"示例"}))
         .await

@@ -15,8 +15,7 @@ use tower::ServiceExt as _;
 
 use super::{AdminUser, AuthenticatedUser};
 use crate::auth::AuthService;
-use crate::config::Config;
-use crate::service::{Library, plugins::PluginService};
+use crate::service::{images::DbImageStore, plugins::PluginRegistry};
 use crate::state::{AppState, St};
 use crate::test_support::tempdir;
 
@@ -55,13 +54,12 @@ impl Fixture {
             )
             .await
             .unwrap();
+        let files_dir = dir.path().join("files");
+        let images = DbImageStore::new(diesel_db.clone(), files_dir.clone());
         let runtime = Arc::new(
             mandara_plugin::PluginRuntime::new(
                 mandara_plugin::FetchPolicy::default(),
-                crate::service::images::DbImageStore::new(
-                    diesel_db.clone(),
-                    dir.path().join("files"),
-                ),
+                images.clone(),
             )
             .unwrap(),
         );
@@ -78,38 +76,30 @@ impl Fixture {
             vec![]
         };
         let plugins = Arc::new(
-            PluginService::new(diesel_db.clone(), runtime, wasm)
+            PluginRegistry::load(&diesel_db, runtime, wasm)
                 .await
                 .unwrap(),
         );
         if load_plugin {
-            plugins.register("fixture", "fixture.wasm").await.unwrap();
+            plugins
+                .service(&diesel_db)
+                .register("fixture", "fixture.wasm")
+                .await
+                .unwrap();
         }
-        let library = Library::new(diesel_db.clone(), plugins, dir.path().join("files"));
-        let cfg = Config {
-            addr: "127.0.0.1:0".into(),
-            db,
-            data_dir: Some(dir.path().to_path_buf()),
-            plugins_dir: dir.path().join("plugins"),
-            jwt_secret: SECRET.into(),
-            jwt_secret_file: None,
-            allow_register: true,
-            cookie_secure: false,
-            max_upload_mb: 64,
-            frontend_dir: dir.path().join("frontend"),
-            reparse_originals: false,
-        };
         let state = Arc::new(AppState {
-            cfg,
             diesel_db,
             auth: AuthService::new(true, SECRET, false),
-            library,
+            plugins,
+            files_dir,
+            images,
+            downloads: Arc::default(),
         });
         Self { state, dir }
     }
 
     fn app(&self) -> Router {
-        crate::routes::router(self.state.clone()).unwrap()
+        crate::routes::router(self.state.clone(), 64, &self.dir.path().join("frontend")).unwrap()
     }
 
     fn token(&self, id: &str, role: Role) -> String {
@@ -164,7 +154,6 @@ async fn plugin_search_returns_the_catalog_envelope_for_an_empty_result() {
     let fixture = Fixture::with_plugin(true).await;
     fixture
         .state
-        .library
         .plugins()
         .set_config("fixture", json!({"site-name": "示例"}))
         .await
@@ -415,7 +404,6 @@ async fn content_preview_confirms_independent_ids_without_importing() {
     drop(conn);
     fixture
         .state
-        .library
         .plugins()
         .set_enabled("fixture", false)
         .await
@@ -664,13 +652,13 @@ async fn chapter_read_endpoints_do_not_download_missing_bodies() {
     }
     let file = fixture
         .state
-        .library
+        .library()
         .get_file("stored")
         .await
         .unwrap()
         .unwrap();
     assert!(matches!(
-        fixture.state.library.get_chapter(&file, 1).await,
+        fixture.state.library().get_chapter(&file, 1).await,
         Err(crate::error::ApiError::NotFound(_))
     ));
 }

@@ -264,7 +264,9 @@ fn html_escapes_prose_and_preserves_images_from_original_paragraphs() {
         "译文不得覆盖图片".into(),
         "".into(),
     ];
-    let html = paragraphs_html(&original, &selected, |_| Some("/api/images/abc".into()));
+    let html = paragraphs_html(&original, &selected, |_| {
+        Some(figure_html("/api/images/abc", &[]))
+    });
     assert!(html.contains("&lt;script&gt;&amp;&quot;<br/>下一行"));
     assert!(html.contains("<figure><img src=\"/api/images/abc\"/></figure>"));
     assert!(html.ends_with("<p></p>"));

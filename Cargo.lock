@@ -1849,6 +1849,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "imagesize"
+version = "0.15.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "65b27460c2c92b037f3f94c538ed9a3342f3fdf923606781629ccb35f82d042a"
+
+[[package]]
 name = "indexmap"
 version = "2.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2266,6 +2272,7 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 name = "novelia-plugin"
 version = "0.1.0"
 dependencies = [
+ "imagesize",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4453,6 +4460,7 @@ name = "wenku8-plugin"
 version = "0.1.0"
 dependencies = [
  "encoding_rs",
+ "imagesize",
  "wit-bindgen 0.60.0",
 ]
 

@@ -3,7 +3,6 @@ use super::*;
 async fn shared_fixture() -> Fixture {
     let f = Fixture::with_plugin(true).await;
     f.state
-        .library
         .plugins()
         .set_config("fixture", json!({"site-name": "示例"}))
         .await
@@ -47,7 +46,6 @@ async fn share_retries_recover_only_the_selected_missing_body_without_login() {
     assert_eq!(repaired["idx"], 1);
     assert!(!repaired["content"].as_str().unwrap().is_empty());
     f.state
-        .library
         .plugins()
         .set_enabled("fixture", false)
         .await

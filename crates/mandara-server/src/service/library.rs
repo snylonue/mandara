@@ -3,21 +3,21 @@
 //!
 //! Two-level model: `books` are pure metadata entries, `book_files` are
 //! the actual books (uploads or virtual plugin books). Files from every
-//! source are catalogued here; plugin chapters are materialized into the
+//! source are catalogued here; plugin chapters are stored into the
 //! same tables by background downloads, so readers see one unified store.
 //!
 //! Plugin system v2: sources are *instances* registered in
 //! `plugin_instances` (see [`PluginService`]). Catalog access is lazy —
 //! `declare`-capable instances sync their static catalog at startup,
 //! `search`-capable instances are browsed on demand and single books are
-//! materialized via `get-book`. A book can hold multiple content items from
+//! imported through acquisition. A book can hold multiple content items from
 //! different instances; each item has its own immutable source identity.
 //!
 //! Upload visibility is per file: `private` = owner + admins only, `public` =
 //! visible to every logged-in user. Plugin content is always public.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context as _;
@@ -25,15 +25,13 @@ use futures_util::{Stream, StreamExt as _, TryStreamExt as _, stream};
 use tracing::{info, warn};
 
 use mandara_core::model::{
-    Authors, BookMeta, Chapter, ChapterMeta, ContentMode, FileFormat, FileMeta, ImageId,
-    OriginalInfo, Role, SeriesMeta, TocNode, User, Visibility,
+    Authors, BookMeta, Chapter, ChapterMeta, ContentMode, FileFormat, FileMeta, Role, SeriesMeta,
+    TocNode, User, Visibility,
 };
 use mandara_core::source::{
     SourceBook, SourceBookFile, SourceDeclaredChapter, SourceDeclaredContent, SourceSeries,
 };
 use mandara_core::{BookExt, SeriesExt};
-
-use mandara_formats::ParsedBook;
 
 // Leave room for fixed predicates even on SQLite builds with a 999-variable limit.
 const QUERY_BATCH_SIZE: usize = 500;
@@ -105,6 +103,8 @@ fn source_ext(ext: Option<&serde_json::Value>) -> Result<BookExt, ApiError> {
 // Diesel translation (docs/sql-refactor-plan.md): module-wide traits so
 // individual functions stay readable; only the async RunQueryDsl is
 // imported (the sync one would be ambiguous on execute/first/load).
+use super::files::{self, detect_format, sha256_hex};
+use super::images::DbImageStore;
 use crate::db::DieselDb;
 use crate::schema;
 use diesel::BoolExpressionMethods as _;
@@ -121,9 +121,9 @@ use crate::rows::{
     file_columns,
 };
 use crate::service::plugins::{
-    DeclaredCatalog, PluginService, SearchItem, SearchItemKind, SearchResponse,
+    DeclaredCatalog, PluginRegistry, PluginService, SearchItem, SearchItemKind, SearchResponse,
 };
-use crate::writes::{BookVolume, ChapterIndex, FileChapterCount, ImageDimensions};
+use crate::writes::{BookVolume, ChapterIndex, FileChapterCount};
 
 /// Where the *content* of a library addition comes from. Every addition
 /// to the library is "acquire content, then attach metadata": this is the
@@ -216,40 +216,46 @@ enum PlannedFill {
     None,
 }
 
-#[derive(Clone)]
-pub struct Library {
-    diesel_db: crate::db::DieselDb,
-    plugins: Arc<PluginService>,
-    /// Directory for retained original file bytes
-    /// (`data/files/{file_id}.{ext}`; see docs/storage-unification-design.md).
-    files_dir: PathBuf,
+/// A use-case context borrowing storage inputs and owning shared background-task handles.
+pub struct Library<'a> {
+    diesel_db: &'a DieselDb,
+    plugins: Arc<PluginRegistry>,
+    files_dir: &'a Path,
+    images: Arc<DbImageStore>,
     downloads: Arc<super::downloads::Downloads>,
 }
 
-impl Library {
+impl<'resources> Library<'resources> {
     pub fn new(
-        diesel_db: crate::db::DieselDb,
-        plugins: Arc<PluginService>,
-        files_dir: PathBuf,
+        diesel_db: &'resources DieselDb,
+        plugins: Arc<PluginRegistry>,
+        files_dir: &'resources Path,
+        images: Arc<DbImageStore>,
+        downloads: Arc<super::downloads::Downloads>,
     ) -> Self {
-        Library {
+        Self {
             diesel_db,
             plugins,
             files_dir,
-            downloads: Arc::new(super::downloads::Downloads::default()),
+            images,
+            downloads,
         }
     }
 
-    /// The plugin instance service (instance management, config, calls).
-    pub fn plugins(&self) -> &PluginService {
-        &self.plugins
+    fn plugins(&self) -> PluginService<'_> {
+        self.plugins.service(self.diesel_db)
     }
 
     /// Download missing bodies during acquisition or explicit refresh only.
     fn queue_download(&self, file: &FileMeta) {
-        let library = self.clone();
+        let db = self.diesel_db.clone();
+        let plugins = Arc::clone(&self.plugins);
+        let files_dir = self.files_dir.to_path_buf();
+        let images = Arc::clone(&self.images);
+        let downloads = Arc::clone(&self.downloads);
         let file = file.clone();
         tokio::spawn(async move {
+            let library = Library::new(&db, plugins, &files_dir, images, downloads);
             if let Err(error) = library.download_chapters(&file).await {
                 warn!(file = %file.id, %error, "background chapter download failed");
             }
@@ -277,7 +283,7 @@ impl Library {
     /// library. Returns the number of books (re-)synced.
     pub async fn sync_plugins(&self) -> Result<usize, ApiError> {
         let mut total = 0;
-        for catalog in self.plugins.declared_catalogs().await? {
+        for catalog in self.plugins().declared_catalogs().await? {
             total += self.sync_catalog(&catalog).await?;
         }
         Ok(total)
@@ -285,7 +291,7 @@ impl Library {
 
     /// Re-catalogue one instance (used after config changes / enable).
     pub async fn sync_instance(&self, id: &str) -> Result<usize, ApiError> {
-        match self.plugins.declared_catalog(id).await? {
+        match self.plugins().declared_catalog(id).await? {
             Some(catalog) => self.sync_catalog(&catalog).await,
             None => Ok(0),
         }
@@ -320,7 +326,7 @@ impl Library {
         Ok(catalog.books.len())
     }
 
-    // ---- plugin catalog / materialization ----------------------------------
+    // ---- plugin catalog / import ----------------------------------
 
     /// Search one instance's catalog and attach matching library book IDs.
     pub async fn search_plugin(
@@ -331,7 +337,7 @@ impl Library {
         limit: u32,
     ) -> Result<SearchResponse, ApiError> {
         let mut result = self
-            .plugins
+            .plugins()
             .search_books(instance, query, offset, limit)
             .await?;
         self.annotate_search_items(instance, &mut result.items)
@@ -389,11 +395,11 @@ impl Library {
             .try_flatten()
     }
 
-    /// Materialize exactly one book of a plugin source into the library
+    /// Import exactly one book of a plugin source into the library
     /// (convenience used by `POST /api/plugins/{id}/books`; equivalent to
     /// the unified acquisition endpoint with plugin content + new
     /// metadata, public visibility).
-    pub async fn materialize_plugin_book(
+    pub async fn import_plugin_book(
         &self,
         user: &User,
         instance: &str,
@@ -425,7 +431,7 @@ impl Library {
 
     /// Store parsed plugin content using the same original/cache path for
     /// acquisition and reads. Metadata provenance is never changed here.
-    async fn materialize_file_mode(
+    async fn store_parsed_file(
         &self,
         file: &FileMeta,
         book_file: &SourceBookFile,
@@ -433,7 +439,7 @@ impl Library {
     ) -> Result<(FileMeta, Vec<Chapter>), ApiError> {
         let chapter_count =
             u32::try_from(parsed.chapters.len()).context("too many parsed chapters")?;
-        ingest_parsed_book(&self.diesel_db, &self.files_dir, &mut parsed).await?;
+        store_parsed_images(&self.images, &mut parsed).await?;
         let file_id = &file.id;
         let source = &file.source;
         let book_id = &file.book_id;
@@ -442,9 +448,9 @@ impl Library {
         let label = format!("{source} 下载");
         // Cache the fetched bytes as the file's original: the source may
         // disappear later; download/reparse should not depend on it.
-        let original = self
-            .store_original(file_id, format.as_ref(), &book_file.bytes)
-            .await?;
+        let original =
+            files::store_original(self.files_dir, file_id, format.as_ref(), &book_file.bytes)
+                .await?;
 
         // Rewrite the virtual row into a stored file: self-contained
         // (no content indirection), real format/toc/chapter count.
@@ -485,7 +491,7 @@ impl Library {
             file = %file_id,
             format = %format,
             chapters = parsed.chapters.len(),
-            "plugin book materialized in file mode (upload parser)"
+            "parsed book file stored"
         );
 
         let mut file = file.clone();
@@ -516,7 +522,7 @@ impl Library {
             return Err(ApiError::bad_request("series ID must not be empty"));
         }
         let result = self
-            .plugins
+            .plugins()
             .get_series(source, series_id)
             .await?
             .ok_or_else(|| ApiError::not_found("plugin series"))?;
@@ -537,7 +543,7 @@ impl Library {
                         ));
                     }
                     let book = self
-                        .plugins
+                        .plugins()
                         .get_book(source, id)
                         .await?
                         .ok_or_else(|| ApiError::not_found("plugin member book"))?;
@@ -731,18 +737,11 @@ impl Library {
         let count = u32::try_from(chapters.len()).context("too many declared chapters")?;
         let mut conn = self.diesel_db.get().await?;
         for (idx, chapter) in (0..count).zip(chapters) {
-            let content = if let Some(body) = &chapter.content {
-                Some(
-                    with_stored_dims(
-                        &self.diesel_db,
-                        &mandara_formats::htmlize::plugin_to_html(&chapter.format, body),
-                    )
-                    .await,
-                )
-            } else {
-                None
-            };
-            // Missing bodies never overwrite materialized content: keep the
+            let content = chapter
+                .content
+                .as_ref()
+                .map(|body| mandara_formats::htmlize::plugin_to_html(&chapter.format, body));
+            // Missing bodies never overwrite stored content: keep the
             // stored text when the incoming chapter is a lazy placeholder.
             diesel::insert_into(schema::chapters::table)
                 .values((
@@ -939,9 +938,9 @@ impl Library {
                 // (first match), otherwise parse it into a fresh entry.
                 AcquireContent::File { bytes, filename } => {
                     let mut parsed = mandara_formats::parse(bytes, filename)?;
-                    ingest_parsed_book(&self.diesel_db, &self.files_dir, &mut parsed).await?;
+                    store_parsed_images(&self.images, &mut parsed).await?;
                     let hash = sha256_hex(bytes);
-                    let book_id = match self.plugins.identify_upload(filename, &hash).await? {
+                    let book_id = match self.plugins().identify_upload(filename, &hash).await? {
                         Some((source, entry)) => {
                             let book_id = self
                                 .resolve_plugin_metadata(&source, Some(&user.id), &entry)
@@ -1031,7 +1030,7 @@ impl Library {
                     unreachable!("stage 1 planned an upload for an upload")
                 };
                 let mut parsed = mandara_formats::parse(bytes, filename)?;
-                ingest_parsed_book(&self.diesel_db, &self.files_dir, &mut parsed).await?;
+                store_parsed_images(&self.images, &mut parsed).await?;
                 // The attached edition may be the first one carrying a
                 // real cover — fill it in when the entry has none yet (only
                 // when attaching to a pre-existing entry).
@@ -1057,7 +1056,7 @@ impl Library {
             } => {
                 debug_assert!(matches!(planned.fill, PlannedFill::Plugin));
                 let content = self
-                    .plugins
+                    .plugins()
                     .get_content(content_source, content_book_id, true)
                     .await?
                     .ok_or_else(|| ApiError::not_found("content"))?;
@@ -1070,7 +1069,7 @@ impl Library {
                         &planned.book_id,
                     )
                     .await?;
-                let file = self.materialize_plugin_content(&file, &content).await?;
+                let file = self.import_plugin_content(&file, &content).await?;
                 Ok(Some(file))
             }
             AcquireContent::None => {
@@ -1082,7 +1081,7 @@ impl Library {
 
     /// Fetch one entry from a plugin source by id (`lookup` capability).
     async fn plugin_book_entry(&self, source: &str, book_id: &str) -> Result<SourceBook, ApiError> {
-        let entry = self.plugins.get_book(source, book_id).await?;
+        let entry = self.plugins().get_book(source, book_id).await?;
         entry
             .map(SourceBook::try_from)
             .transpose()?
@@ -1124,7 +1123,7 @@ impl Library {
     }
 
     /// Execute the content form declared by the plugin at acquisition.
-    async fn materialize_plugin_content(
+    async fn import_plugin_content(
         &self,
         file: &FileMeta,
         content: &SourceDeclaredContent,
@@ -1134,7 +1133,7 @@ impl Library {
             let book_file = self.source_book_file(&file).await?;
             let parsed = mandara_formats::parse(&book_file.bytes, &book_file.filename)?;
             return self
-                .materialize_file_mode(&file, &book_file, parsed)
+                .store_parsed_file(&file, &book_file, parsed)
                 .await
                 .map(|(file, _)| file);
         }
@@ -1227,56 +1226,11 @@ impl Library {
         }))
     }
 
-    /// Retain the original file bytes on disk
-    /// (`data/files/{file_id}.{ext}`, storage-unification design §4.2)
-    /// and return typed original-file metadata.
-    async fn store_original(
-        &self,
-        file_id: &str,
-        ext: &str,
-        bytes: &[u8],
-    ) -> Result<OriginalInfo, ApiError> {
-        let size = u64::try_from(bytes.len()).context("original file is too large")?;
-        tokio::fs::create_dir_all(&self.files_dir)
-            .await
-            .with_context(|| format!("create files dir {}", self.files_dir.display()))?;
-        let path = self.original_path(file_id, ext);
-        tokio::fs::write(&path, bytes)
-            .await
-            .with_context(|| format!("write original {}", path.display()))?;
-        Ok(OriginalInfo {
-            ext: ext.to_string(),
-            sha256: sha256_hex(bytes),
-            size,
-        })
-    }
-
-    /// Disk path of a file's retained original bytes.
-    fn original_path(&self, file_id: &str, ext: &str) -> PathBuf {
-        original_path(&self.files_dir, file_id, ext)
-    }
-
-    /// Load a file's retained original bytes (for download / reparse).
     pub async fn get_original(
         &self,
         file: &FileMeta,
     ) -> Result<Option<(Vec<u8>, String)>, ApiError> {
-        let Some(orig) = &file.original else {
-            return Ok(None);
-        };
-        let path = self.original_path(&file.id, &orig.ext);
-        match tokio::fs::read(&path).await {
-            Ok(bytes) => Ok(Some((bytes, orig.ext.clone()))),
-            // A DB row without its bytes (deleted by hand, restore from
-            // backup mismatch) is a recoverable 409, not a 500.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                warn!(file = %file.id, path = %path.display(), "original missing on disk");
-                Err(ApiError::Conflict(
-                    "original file missing on disk (restore data/files/ from backup)".into(),
-                ))
-            }
-            Err(e) => Err(anyhow::Error::new(e).context("read original").into()),
-        }
+        files::get_original(self.files_dir, file).await
     }
 
     /// Store an uploaded file (chapters + TOC) under the given metadata
@@ -1298,9 +1252,8 @@ impl Library {
         let file_id = uuid::Uuid::new_v4().simple().to_string();
         let format = detect_format(filename);
         let toc_json = serde_json::to_string(&parsed.toc).unwrap_or_else(|_| "[]".into());
-        let original = self
-            .store_original(&file_id, format.as_ref(), bytes)
-            .await?;
+        let original =
+            files::store_original(self.files_dir, &file_id, format.as_ref(), bytes).await?;
 
         let mut tx = self.diesel_db.get().await?;
         diesel::insert_into(schema::book_files::table)
@@ -1606,7 +1559,7 @@ impl Library {
 
     /// Re-pull metadata from the plugin source(s) backing this book via
     /// `get-book` (design: refresh never scans a catalog). Title
-    /// placeholders come from the *content* instance; materialized
+    /// placeholders come from the *content* instance; stored
     /// chapter bodies are never overwritten. The creator of the metadata
     /// or an admin may refresh.
     pub async fn refresh_book(&self, user: &User, book_id: &str) -> Result<BookMeta, ApiError> {
@@ -1649,7 +1602,7 @@ impl Library {
 
         // 1) Metadata: pulled only from the recorded metadata source.
         if let Some((meta_src, meta_ext_id)) = &meta_keys {
-            let entry = self.plugins.get_book(meta_src, meta_ext_id).await?;
+            let entry = self.plugins().get_book(meta_src, meta_ext_id).await?;
             let entry = entry.ok_or_else(|| {
                 ApiError::NotFound(format!(
                     "source `{meta_src}` no longer offers book `{meta_ext_id}`"
@@ -2228,16 +2181,16 @@ impl Library {
             .ok_or_else(|| ApiError::not_found("file"))
     }
 
-    /// Re-materialize a plugin file's chapter bodies: clear the stored
+    /// Rebuild a file's chapter bodies: clear the stored
     /// content and queue every chapter for background download from its
-    /// content source. This is the retry path for degraded
-    /// materializations — e.g. images whose download failed and fell back
+    /// content source. This is the retry path for incomplete
+    /// cached content — e.g. images whose download failed and fell back
     /// to remote URLs; the re-pull stores them via `store-image` this
     /// time. Uploaded files use their retained original through the same loader.
-    pub async fn rematerialize_file(&self, file: &FileMeta) -> Result<FileMeta, ApiError> {
+    pub async fn rebuild_file_content(&self, file: &FileMeta) -> Result<FileMeta, ApiError> {
         let id = &file.id;
 
-        // Bodies from the previous materialization must not leak through;
+        // Bodies from the previous cached content must not leak through;
         // keep the title rows as placeholders.
         diesel::update(schema::chapters::table.filter(schema::chapters::file_id.eq(id)))
             .set(schema::chapters::content.eq(None::<String>))
@@ -2246,7 +2199,7 @@ impl Library {
         let mut updated = file.clone();
         updated.chapter_count = self.refresh_titles(file).await?;
         self.queue_download(&updated);
-        info!(file = %id, source = %file.source, "file chapters queued for re-materialization");
+        info!(file = %id, source = %file.source, "file content queued for rebuild");
         Ok(updated)
     }
 
@@ -2270,7 +2223,8 @@ impl Library {
             return Err(ApiError::not_found("file"));
         }
         if let Some(Some(ext)) = orig_ext
-            && let Err(e) = tokio::fs::remove_file(self.original_path(id, &ext)).await
+            && let Err(e) =
+                tokio::fs::remove_file(files::original_path(self.files_dir, id, &ext)).await
             && e.kind() != std::io::ErrorKind::NotFound
         {
             warn!(file = %id, ext = %ext, error = %e, "failed to remove original");
@@ -2388,11 +2342,16 @@ impl Library {
         };
         let (completed, start) = self.downloads.join(key.clone());
         if start {
-            let library = self.clone();
-            let downloads = self.downloads.clone();
+            let db = self.diesel_db.clone();
+            let plugins = Arc::clone(&self.plugins);
+            let files_dir = self.files_dir.to_path_buf();
+            let images = Arc::clone(&self.images);
+            let downloads = Arc::clone(&self.downloads);
+            let writer_downloads = Arc::clone(&downloads);
             tokio::spawn(async move {
                 // Joining also releases waiters when the writer panics.
                 let result = tokio::spawn(async move {
+                    let library = Library::new(&db, plugins, &files_dir, images, writer_downloads);
                     if book_file {
                         library.load_book_file(&file).await
                     } else {
@@ -2429,7 +2388,7 @@ impl Library {
                 bytes,
             });
         }
-        self.plugins
+        self.plugins()
             .get_book_file(&file.source, &file.external_id)
             .await?
             .ok_or_else(|| ApiError::not_found("book file"))
@@ -2442,7 +2401,7 @@ impl Library {
         use super::downloads::DownloadedContent;
         let id = &file.id;
         // A writer may have completed between the caller's cache miss and registration.
-        let mut cached = schema::chapters::table
+        let cached = schema::chapters::table
             .filter(schema::chapters::file_id.eq(id))
             .order(schema::chapters::idx.asc())
             .select((
@@ -2456,7 +2415,6 @@ impl Library {
             .filter_map(Option::<Chapter>::from)
             .collect::<Vec<_>>();
         if file.chapter_count != 0 && cached.len() == file.chapter_count as usize {
-            with_stored_dims_many(&self.diesel_db, &mut cached).await;
             return Ok(DownloadedContent::Book(cached.into()));
         }
         let book_file = self.source_book_file(file).await?;
@@ -2466,7 +2424,7 @@ impl Library {
                 return Err(ApiError::internal(error));
             }
         };
-        let (_, chapters) = self.materialize_file_mode(file, &book_file, parsed).await?;
+        let (_, chapters) = self.store_parsed_file(file, &book_file, parsed).await?;
         Ok(DownloadedContent::Book(chapters.into()))
     }
 
@@ -2482,15 +2440,7 @@ impl Library {
             .await
             .optional()?;
 
-        if let Some(mut model) = row.and_then(Option::<Chapter>::from) {
-            // Best-effort width/height on stored img tags (chapters
-            // materialized before the dimensions existed lack them;
-            // without them every image load re-anchors the view).
-            model.content = with_stored_dims(&self.diesel_db, &model.content).await;
-            return Ok(Some(model));
-        }
-
-        Ok(None)
+        Ok(row.and_then(Option::<Chapter>::from))
     }
 
     async fn load_chapter(
@@ -2508,17 +2458,13 @@ impl Library {
         // normalized to canonical HTML at the ingest boundary (including
         // the illustration conventions; see mandara_formats::htmlize).
         let Some(chapter) = self
-            .plugins
+            .plugins()
             .get_chapter(source_id, external_id, idx)
             .await?
         else {
             return Err(ApiError::not_found("chapter"));
         };
-        let content = with_stored_dims(
-            &self.diesel_db,
-            &mandara_formats::htmlize::plugin_to_html(&chapter.format, &chapter.content),
-        )
-        .await;
+        let content = mandara_formats::htmlize::plugin_to_html(&chapter.format, &chapter.content);
         diesel::insert_into(schema::chapters::table)
             .values((
                 schema::chapters::file_id.eq(&file.id),
@@ -2542,7 +2488,7 @@ impl Library {
         }))
     }
 
-    /// Upsert title rows, never overwriting materialized bodies.
+    /// Upsert title rows, never overwriting stored bodies.
     async fn upsert_placeholder_titles(
         &self,
         file_id: &str,
@@ -2590,7 +2536,7 @@ impl Library {
             return Ok(file.chapter_count);
         }
         let content = self
-            .plugins
+            .plugins()
             .get_content(source_id, external_id, false)
             .await?
             .ok_or_else(|| ApiError::not_found("content"))?;
@@ -2606,7 +2552,7 @@ impl Library {
         let chapter_count = self.upsert_placeholder_titles(&file.id, &titles).await?;
         // Placeholder rows beyond the book's range are stale (previous
         // chapter count that shrank); drop the
-        // uncached ones. Materialized bodies stay untouched.
+        // uncached ones. Stored bodies stay untouched.
         diesel::delete(
             schema::chapters::table.filter(
                 schema::chapters::file_id
@@ -2627,100 +2573,17 @@ impl Library {
     }
 }
 
-fn detect_format(filename: &str) -> FileFormat {
-    let lower = filename.to_ascii_lowercase();
-    if lower.ends_with(".epub") {
-        FileFormat::Epub
-    } else {
-        FileFormat::Txt
-    }
-}
-
-/// Disk path of a file's retained original bytes
-/// (`{files_dir}/{file_id}.{ext}`).
-fn original_path(files_dir: &Path, file_id: &str, ext: &str) -> PathBuf {
-    files_dir.join(format!("{file_id}.{ext}"))
-}
-
-impl Library {
-    /// The stored mime type of a stored image.
-    pub async fn image_mime(&self, id: &ImageId) -> Result<Option<String>, ApiError> {
-        let mime: Option<String> = schema::images::table
-            .find(id.as_str())
-            .select(schema::images::mime)
-            .first(&mut self.diesel_db.get().await?)
-            .await
-            .optional()?;
-        Ok(mime)
-    }
-
-    /// Read a localized image's bytes from disk.
-    pub async fn image_bytes(&self, id: &ImageId) -> Result<Option<Vec<u8>>, ApiError> {
-        match tokio::fs::read(self.files_dir.join("images").join(id.as_str())).await {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(anyhow::Error::new(e).context("read image").into()),
-        }
-    }
-}
-
-// ---- chapter image localization ------------------------------------------
-
-/// Store image bytes in the content-addressed image store: id = sha256 hex,
-/// bytes at `{files_dir}/images/{id}`, row in the `images` table. Duplicate
-/// bytes are a no-op (same id). Returns the id for referencing the image as
-/// `/api/images/{id}`.
-pub async fn store_image(
-    db: &DieselDb,
-    files_dir: &Path,
-    bytes: &[u8],
-    mime: &str,
-) -> anyhow::Result<ImageId> {
-    let id = sha256_hex(bytes);
-    let dims = mandara_formats::imgdim::image_dimensions(bytes);
-    let dir = files_dir.join("images");
-    tokio::fs::create_dir_all(&dir)
-        .await
-        .with_context(|| format!("create images dir {}", dir.display()))?;
-    let path = dir.join(&id);
-    if !path.exists() {
-        tokio::fs::write(&path, bytes)
-            .await
-            .with_context(|| format!("write image {}", path.display()))?;
-    }
-    use diesel_async::RunQueryDsl as _;
-    diesel::insert_into(schema::images::table)
-        .values((
-            schema::images::created_at.eq(chrono::Utc::now()),
-            schema::images::id.eq(&id),
-            schema::images::mime.eq(mime),
-            schema::images::size
-                .eq(i64::try_from(bytes.len())
-                    .context("image size exceeds SQLite integer range")?),
-            dims.map(|(width, height)| ImageDimensions { width, height }),
-        ))
-        .on_conflict_do_nothing()
-        .execute(&mut db.get().await?)
-        .await?;
-    Ok(ImageId::from_sha256_hex(id).expect("sha256 hex is always a valid image id"))
-}
-
-/// Ingest boundary for parsed book files: stores every extracted image in
-/// the image store and rewrites the parser's ingest placeholders
-/// (`src="image:{n}"`) to canonical `/api/images/{id}` references, so all
-/// stored chapter HTML — uploads and plugin materializations alike — uses
-/// one image reference format.
-pub async fn ingest_parsed_book(
-    db: &DieselDb,
-    files_dir: &Path,
-    parsed: &mut ParsedBook,
+/// Store images extracted by the file parser and resolve its chapter placeholders.
+async fn store_parsed_images(
+    images: &DbImageStore,
+    parsed: &mut mandara_formats::ParsedBook,
 ) -> anyhow::Result<()> {
     if parsed.images.is_empty() {
         return Ok(());
     }
     let mut ids = Vec::with_capacity(parsed.images.len());
     for image in &parsed.images {
-        ids.push(store_image(db, files_dir, &image.bytes, &image.mime).await?);
+        ids.push(images.store(&image.bytes, &image.mime).await?);
     }
     for chapter in &mut parsed.chapters {
         for (n, id) in ids.iter().enumerate() {
@@ -2743,119 +2606,16 @@ pub async fn ingest_parsed_book(
     Ok(())
 }
 
-/// Iterate over borrowed image reference IDs in HTML order, preserving duplicates.
-fn image_ids_in_html(html: &str) -> impl Iterator<Item = &str> {
-    const NEEDLE: &str = "src=\"/api/images/";
-    let mut rest = html;
-    std::iter::from_fn(move || {
-        let pos = rest.find(NEEDLE)?;
-        let (id, after) = rest[pos + NEEDLE.len()..].split_once('"')?;
-        rest = after;
-        Some(id)
-    })
-}
-
-/// Add `width`/`height` attributes to `/api/images/{id}` `<img>` tags that
-/// lack them (plugin-generated chapter HTML; the dimensions live in the
-/// image store from when the plugin stored the bytes). Best-effort: on a
-/// lookup error the HTML is returned unchanged.
-pub fn annotate_image_dimensions(html: &str, dims_by_id: &HashMap<String, (i64, i64)>) -> String {
-    const NEEDLE: &str = "src=\"/api/images/";
-    if dims_by_id.is_empty() || !html.contains(NEEDLE) {
-        return html.to_string();
-    }
-    let mut out = String::with_capacity(html.len());
-    let mut rest = html;
-    while let Some(pos) = rest.find(NEEDLE) {
-        let after_id = &rest[pos + NEEDLE.len()..];
-        let Some(id_len) = after_id.find('"') else {
-            break;
-        };
-        let id = &after_id[..id_len];
-        let Some(tag_end_rel) = after_id[id_len..].find('>') else {
-            break;
-        };
-        let tag_end = pos + NEEDLE.len() + id_len + tag_end_rel;
-        // Insert before a self-closing tag's `/` (`<img … />`), otherwise
-        // directly before the `>`.
-        let insert_at = if tag_end > 0 && rest.as_bytes()[tag_end - 1] == b'/' {
-            tag_end - 1
-        } else {
-            tag_end
-        };
-        out.push_str(&rest[..insert_at]);
-        let already = rest[pos..insert_at].contains("width=");
-        if let (false, Some((w, h))) = (already, dims_by_id.get(id)) {
-            out.push_str(&format!(" width=\"{w}\" height=\"{h}\""));
-        }
-        out.push_str(&rest[insert_at..tag_end]);
-        rest = &rest[tag_end..];
-    }
-    out.push_str(rest);
-    out
-}
-
-/// Look up stored dimensions for the `/api/images/{id}` references in
-/// `html` and add width/height attributes to the img tags (best-effort:
-/// any lookup failure returns the HTML unchanged). This is the DB-backed
-/// wrapper around the pure [`annotate_image_dimensions`] (covered by the
-/// tests directly).
-async fn with_stored_dims(db: &DieselDb, html: &str) -> String {
-    let ids: HashSet<_> = image_ids_in_html(html).collect();
-    let dims = stored_image_dimensions(db, ids)
-        .try_collect::<HashMap<_, _>>()
-        .await
-        .unwrap_or_default();
-    annotate_image_dimensions(html, &dims)
-}
-
-/// Resolve shared image references once and annotate chapters in place.
-async fn with_stored_dims_many(db: &DieselDb, chapters: &mut [Chapter]) {
-    let ids: HashSet<_> = chapters
-        .iter()
-        .flat_map(|chapter| image_ids_in_html(&chapter.content))
-        .collect();
-    let dims = stored_image_dimensions(db, ids)
-        .try_collect::<HashMap<_, _>>()
-        .await
-        .unwrap_or_default();
-    for chapter in chapters {
-        chapter.content = annotate_image_dimensions(&chapter.content, &dims);
-    }
-}
-
-/// Stream stored image dimensions in batches; callers decide whether to deduplicate IDs.
-fn stored_image_dimensions<'a>(
-    db: &'a DieselDb,
-    ids: impl IntoIterator<Item = &'a str, IntoIter: Send> + 'a,
-) -> impl Stream<Item = Result<(String, (i64, i64)), ApiError>> + Send + 'a {
-    stream::iter(ids)
-        .chunks(QUERY_BATCH_SIZE)
-        .then(move |batch| async move {
-            let rows: Vec<(String, Option<i64>, Option<i64>)> = schema::images::table
-                .filter(schema::images::id.eq_any(batch))
-                .select((
-                    schema::images::id,
-                    schema::images::width,
-                    schema::images::height,
-                ))
-                .load(&mut db.get().await?)
-                .await?;
-            Ok::<_, ApiError>(stream::iter(
-                rows.into_iter()
-                    .filter_map(|(id, w, h)| w.zip(h).map(|dims| (id, dims)))
-                    .map(Ok),
-            ))
-        })
-        .try_flatten()
-}
-
 /// One-shot upgrade migration (`--reparse-originals`, owner decision:
 /// manual, no HTTP endpoint): re-run the current parser over every
 /// retained original and replace the stored chapters + toc in one
 /// transaction per file. Sessions are kept; `chapter_idx` is clamped to
 /// the new chapter count. Returns (reparsed, failed).
-pub async fn reparse_originals(db: &DieselDb, files_dir: &Path) -> anyhow::Result<(usize, usize)> {
+pub async fn reparse_originals(
+    db: &DieselDb,
+    files_dir: &Path,
+    images: &DbImageStore,
+) -> anyhow::Result<(usize, usize)> {
     let rows: Vec<(String, String)> = schema::book_files::table
         .filter(schema::book_files::orig_ext.is_not_null())
         .order(schema::book_files::created_at.asc())
@@ -2868,7 +2628,7 @@ pub async fn reparse_originals(db: &DieselDb, files_dir: &Path) -> anyhow::Resul
     let mut ok = 0usize;
     let mut failed = 0usize;
     for (file_id, ext) in rows {
-        let path = original_path(files_dir, &file_id, &ext);
+        let path = files::original_path(files_dir, &file_id, &ext);
         let bytes = match tokio::fs::read(&path).await {
             Ok(bytes) => bytes,
             Err(e) => {
@@ -2885,7 +2645,7 @@ pub async fn reparse_originals(db: &DieselDb, files_dir: &Path) -> anyhow::Resul
                 continue;
             }
         };
-        if let Err(e) = ingest_parsed_book(db, files_dir, &mut parsed).await {
+        if let Err(e) = store_parsed_images(images, &mut parsed).await {
             warn!(file = %file_id, ext = %ext, error = %e, "reparse: image ingest failed");
             failed += 1;
             continue;
@@ -2933,34 +2693,64 @@ pub async fn reparse_originals(db: &DieselDb, files_dir: &Path) -> anyhow::Resul
     Ok((ok, failed))
 }
 
-/// Lowercase hex sha-256 digest, passed to plugins for upload
-/// identification.
-fn sha256_hex(bytes: &[u8]) -> String {
-    use sha2::{Digest, Sha256};
-    Sha256::digest(bytes)
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service::plugins::PluginRegistry;
+    use mandara_core::model::ImageId;
+    use mandara_formats::ParsedBook;
+    use std::sync::Arc;
+
+    struct TestLibrary {
+        db: DieselDb,
+        plugins: Arc<PluginRegistry>,
+        files_dir: std::path::PathBuf,
+        images: Arc<DbImageStore>,
+        downloads: Arc<super::super::downloads::Downloads>,
+    }
+
+    impl TestLibrary {
+        fn new(
+            db: DieselDb,
+            plugins: Arc<PluginRegistry>,
+            files_dir: std::path::PathBuf,
+            images: Arc<DbImageStore>,
+        ) -> Self {
+            Self {
+                db,
+                plugins,
+                files_dir,
+                images,
+                downloads: Arc::default(),
+            }
+        }
+        fn library(&self) -> Library<'_> {
+            Library::new(
+                &self.db,
+                self.plugins.clone(),
+                &self.files_dir,
+                self.images.clone(),
+                self.downloads.clone(),
+            )
+        }
+    }
     use crate::test_support::tempdir;
     use mandara_formats::ParsedImage;
 
     mod collections;
 
-    async fn download_fixture() -> (Library, FileMeta, tempfile::TempDir) {
+    async fn download_fixture() -> (Arc<TestLibrary>, FileMeta, tempfile::TempDir) {
         let dir = tempdir("mandara-download-");
         let path = dir.path().join("library.db");
         crate::db::run_migrations(&path).await.unwrap();
         let db = crate::db::connect_diesel(&path).unwrap();
-        let images =
-            crate::service::images::DbImageStore::new(db.clone(), dir.path().join("files"));
+        let images = DbImageStore::new(db.clone(), dir.path().join("files"));
         let runtime = Arc::new(
-            mandara_plugin::PluginRuntime::new(mandara_plugin::FetchPolicy::default(), images)
-                .unwrap(),
+            mandara_plugin::PluginRuntime::new(
+                mandara_plugin::FetchPolicy::default(),
+                images.clone(),
+            )
+            .unwrap(),
         );
         let wasm = runtime
             .compile(
@@ -2969,16 +2759,27 @@ mod tests {
             )
             .unwrap();
         let plugins = Arc::new(
-            PluginService::new(db.clone(), runtime, vec![wasm])
+            PluginRegistry::load(&db, runtime, vec![wasm])
                 .await
                 .unwrap(),
         );
-        plugins.register("fixture", "fixture.wasm").await.unwrap();
         plugins
+            .service(&db)
+            .register("fixture", "fixture.wasm")
+            .await
+            .unwrap();
+        plugins
+            .service(&db)
             .set_config("fixture", serde_json::json!({"site-name": "示例"}))
             .await
             .unwrap();
-        let library = Library::new(db, plugins, dir.path().join("files"));
+        let resources = Arc::new(TestLibrary::new(
+            db,
+            plugins,
+            dir.path().join("files"),
+            images,
+        ));
+        let library = resources.library();
         let book = SourceBook {
             id: "hello-1".into(),
             title: "示例".into(),
@@ -3004,19 +2805,19 @@ mod tests {
             .await
             .unwrap();
         let content = library
-            .plugins
+            .plugins()
             .get_content("fixture", "hello-content-1", true)
             .await
             .unwrap()
             .unwrap();
         let file = library
-            .materialize_plugin_content(&file, &content)
+            .import_plugin_content(&file, &content)
             .await
             .unwrap();
-        (library, file, dir)
+        (resources, file, dir)
     }
 
-    async fn await_download(library: &Library, id: &str) {
+    async fn await_download(library: &Library<'_>, id: &str) {
         tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
                 let file = library.get_file(id).await.unwrap().unwrap();
@@ -3030,7 +2831,7 @@ mod tests {
         .expect("background downloads populate the persistent cache");
     }
 
-    async fn cached_count(library: &Library, file: &FileMeta) -> i64 {
+    async fn cached_count(library: &Library<'_>, file: &FileMeta) -> i64 {
         schema::chapters::table
             .filter(
                 schema::chapters::file_id
@@ -3047,7 +2848,8 @@ mod tests {
     async fn content_attachment_does_not_require_book_metadata_from_its_provider() {
         use diesel_async::SimpleAsyncConnection as _;
 
-        let (library, fixture, _dir) = download_fixture().await;
+        let (resources, fixture, _dir) = download_fixture().await;
+        let library = resources.library();
         diesel::insert_into(schema::users::table)
             .values((
                 schema::users::created_at.eq(chrono::Utc::now()),
@@ -3113,7 +2915,8 @@ mod tests {
 
     #[tokio::test]
     async fn downloads_use_the_supplied_content_form_without_reloading_metadata() {
-        let (library, mut file, _dir) = download_fixture().await;
+        let (resources, mut file, _dir) = download_fixture().await;
+        let library = resources.library();
         assert_eq!(file.content_mode, ContentMode::Chapters);
         file.content_mode = ContentMode::File;
         // The fixture offers chapters but no book file: no host fallback or requery.
@@ -3135,8 +2938,9 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn uploaded_files_use_the_same_materialization_path() {
-        let (library, fixture, _dir) = download_fixture().await;
+    async fn uploaded_files_use_the_same_content_loading_path() {
+        let (resources, fixture, _dir) = download_fixture().await;
+        let library = resources.library();
         diesel::insert_into(schema::users::table)
             .values((
                 schema::users::created_at.eq(chrono::Utc::now()),
@@ -3175,7 +2979,7 @@ mod tests {
             Err(ApiError::NotFound(_))
         ));
         // Even retained local originals are reparsed only by an explicit refresh.
-        library.rematerialize_file(&file).await.unwrap();
+        library.rebuild_file_content(&file).await.unwrap();
         await_download(&library, &file.id).await;
         assert_eq!(library.get_chapter(&file, 0).await.unwrap().content, "");
         assert!(
@@ -3201,9 +3005,10 @@ mod tests {
 
     #[tokio::test]
     async fn declared_bodies_preserve_presence_through_ingestion() {
-        let (library, file, _dir) = download_fixture().await;
+        let (resources, file, _dir) = download_fixture().await;
+        let library = resources.library();
         let catalog = library
-            .plugins
+            .plugins()
             .declared_catalog("fixture")
             .await
             .unwrap()
@@ -3274,7 +3079,7 @@ mod tests {
             ""
         );
 
-        // Supplied empty, blank and sanitized-away bodies are all materialized.
+        // Supplied empty, blank and sanitized-away bodies are all stored.
         let supplied = vec![
             SourceDeclaredChapter {
                 title: "空章".into(),
@@ -3312,7 +3117,8 @@ mod tests {
     #[tokio::test]
     async fn empty_cached_bodies_are_distinct_from_null_placeholders() {
         use super::super::downloads::{CacheKey, DownloadError};
-        let (library, file, _dir) = download_fixture().await;
+        let (resources, file, _dir) = download_fixture().await;
+        let library = resources.library();
         assert!(library.cached_chapter(&file.id, 0).await.unwrap().is_none());
         assert_eq!(cached_count(&library, &file).await, 0);
         for (idx, body) in [(0_i64, ""), (1_i64, " \n\t")] {
@@ -3386,7 +3192,7 @@ mod tests {
         assert!(start);
         let (_, start) = library.downloads.join(second.clone());
         assert!(start);
-        library.rematerialize_file(&file).await.unwrap();
+        library.rebuild_file_content(&file).await.unwrap();
         assert_eq!(cached_count(&library, &file).await, 0);
         assert!(library.cached_chapter(&file.id, 0).await.unwrap().is_none());
         library
@@ -3396,12 +3202,12 @@ mod tests {
             .downloads
             .complete(&second, Err(DownloadError::NotFound));
         library.delete_file(&file.id).await.unwrap();
-        drop(library);
     }
 
     #[tokio::test]
     async fn cached_reads_bypass_inflight_fetches_and_other_chapters_can_load() {
-        let (library, file, _dir) = download_fixture().await;
+        let (resources, file, _dir) = download_fixture().await;
+        let library = resources.library();
         let key = super::super::downloads::CacheKey::Chapter(file.id.clone(), 0);
         let (pending, start) = library.downloads.join(key.clone());
         assert!(start);
@@ -3412,9 +3218,9 @@ mod tests {
             Err(ApiError::NotFound(_))
         ));
         let mut reader = {
-            let library = library.clone();
+            let resources = resources.clone();
             let file = file.clone();
-            tokio::spawn(async move { library.download_chapter(&file, 0).await })
+            tokio::spawn(async move { resources.library().download_chapter(&file, 0).await })
         };
         assert!(
             tokio::time::timeout(std::time::Duration::from_millis(100), &mut reader)
@@ -3454,12 +3260,12 @@ mod tests {
         assert_eq!(reader.await.unwrap().unwrap().content, "<p>已缓存</p>");
         library.delete_file(&file.id).await.unwrap();
         assert!(library.get_file(&file.id).await.unwrap().is_none());
-        drop(library);
     }
 
     #[tokio::test]
     async fn background_downloads_reuse_cache_and_keep_content_items_independent() {
-        let (library, first, _dir) = download_fixture().await;
+        let (resources, first, _dir) = download_fixture().await;
+        let library = resources.library();
         assert_eq!(first.content_mode, ContentMode::Chapters);
         diesel::update(schema::chapters::table.find((&first.id, 0_i64)))
             .set(schema::chapters::content.eq("<p>保留缓存</p>"))
@@ -3467,12 +3273,12 @@ mod tests {
             .await
             .unwrap();
         library
-            .plugins
+            .plugins()
             .register("second", "fixture.wasm")
             .await
             .unwrap();
         library
-            .plugins
+            .plugins()
             .set_config("second", serde_json::json!({"site-name":"示例", "mode":1}))
             .await
             .unwrap();
@@ -3487,13 +3293,13 @@ mod tests {
             .await
             .unwrap();
         let content = library
-            .plugins
+            .plugins()
             .get_content("second", "hello-content-1", true)
             .await
             .unwrap()
             .unwrap();
         let second = library
-            .materialize_plugin_content(&second, &content)
+            .import_plugin_content(&second, &content)
             .await
             .unwrap();
         assert_ne!(first.id, second.id);
@@ -3511,7 +3317,7 @@ mod tests {
         );
         let alternate = library.get_chapter(&second, 0).await.unwrap().content;
         assert!(alternate.contains("alt"));
-        library.rematerialize_file(&second).await.unwrap();
+        library.rebuild_file_content(&second).await.unwrap();
         await_download(&library, &second.id).await;
         assert_eq!(cached_count(&library, &second).await, 2);
         library.delete_file(&first.id).await.unwrap();
@@ -3520,7 +3326,6 @@ mod tests {
             library.get_chapter(&second, 0).await.unwrap().content,
             alternate
         );
-        drop(library);
     }
 
     #[tokio::test]
@@ -3529,28 +3334,17 @@ mod tests {
         let path = dir.path().join("library.db");
         crate::db::run_migrations(&path).await.unwrap();
         let db = crate::db::connect_diesel(&path).unwrap();
-        let library = Library::new(
-            db.clone(),
-            Arc::new(
-                PluginService::new(
-                    db.clone(),
-                    Arc::new(
-                        mandara_plugin::PluginRuntime::new(
-                            mandara_plugin::FetchPolicy::default(),
-                            crate::service::images::DbImageStore::new(
-                                db.clone(),
-                                dir.path().join("files"),
-                            ),
-                        )
-                        .unwrap(),
-                    ),
-                    vec![],
-                )
-                .await
-                .unwrap(),
-            ),
-            dir.path().join("files"),
+        let images = DbImageStore::new(db.clone(), dir.path().join("files"));
+        let runtime = Arc::new(
+            mandara_plugin::PluginRuntime::new(
+                mandara_plugin::FetchPolicy::default(),
+                images.clone(),
+            )
+            .unwrap(),
         );
+        let plugins = Arc::new(PluginRegistry::load(&db, runtime, vec![]).await.unwrap());
+        let resources = TestLibrary::new(db.clone(), plugins, dir.path().join("files"), images);
+        let library = resources.library();
         let mut book = SourceBook {
             id: "opaque-volume-alpha".into(),
             title: "第一卷".into(),
@@ -3695,9 +3489,8 @@ mod tests {
             }],
             toc: vec![],
         };
-        ingest_parsed_book(&db, dir.path(), &mut parsed)
-            .await
-            .unwrap();
+        let images = DbImageStore::new(db.clone(), dir.path().to_path_buf());
+        store_parsed_images(&images, &mut parsed).await.unwrap();
 
         // Both placeholders rewritten to the canonical reference form.
         let content = &parsed.chapters[0].content;
@@ -3720,35 +3513,20 @@ mod tests {
         assert!(rows.iter().all(|(_, _, size)| *size > 0));
         for row in &rows {
             assert!(dir.path().join("images").join(&row.0).exists());
+            let id = ImageId::from_sha256_hex(row.0.clone()).unwrap();
+            let (bytes, mime) = images.get(&id).await.unwrap().unwrap();
+            assert_eq!(mime, row.1);
+            assert_eq!(i64::try_from(bytes.len()).unwrap(), row.2);
         }
         let id_a = sha256_hex(&img_a);
         assert!(content.contains(&format!("/api/images/{id_a}")));
-    }
 
-    #[test]
-    fn annotates_image_dimensions_on_img_tags() {
-        let dims = HashMap::from([
-            ("aaa".to_string(), (800, 600)),
-            ("bbb".to_string(), (320, 200)),
-        ]);
-        let html = concat!(
-            "<p>前文</p>",
-            "<figure><img src=\"/api/images/aaa\"/></figure>",
-            "<figure><img src=\"https://remote.example/x.jpg\"/></figure>",
-            "<img src=\"/api/images/bbb\" alt=\"插图\">",
-            // already annotated: untouched; unknown id: left alone
-            "<img src=\"/api/images/aaa\" width=\"1\" height=\"1\">",
-            "<img src=\"/api/images/ccc\">"
-        );
-        let out = annotate_image_dimensions(html, &dims);
-        assert!(out.contains("<img src=\"/api/images/aaa\" width=\"800\" height=\"600\"/>"));
-        assert!(
-            out.contains("<img src=\"/api/images/bbb\" alt=\"插图\" width=\"320\" height=\"200\">")
-        );
-        assert!(out.contains("width=\"1\" height=\"1\""));
-        assert!(!out.contains("ccc\" width"));
-        assert!(!out.contains("remote.example/x.jpg\" width"));
-        // empty lookup map → unchanged
-        assert_eq!(annotate_image_dimensions(html, &HashMap::new()), html);
+        // Orphaned bytes are not an image without their stored metadata.
+        diesel::delete(schema::images::table.find(&id_a))
+            .execute(&mut db.get().await.unwrap())
+            .await
+            .unwrap();
+        let id_a = ImageId::from_sha256_hex(id_a).unwrap();
+        assert!(images.get(&id_a).await.unwrap().is_none());
     }
 }

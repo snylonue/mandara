@@ -35,7 +35,7 @@ async fn volume_writes_require_unsigned_integers_and_reject_auto_number_overflow
         assert!(response.status().is_client_error(), "{value}");
         let book = fixture
             .state
-            .library
+            .library()
             .get_book("first")
             .await
             .unwrap()
@@ -53,7 +53,7 @@ async fn volume_writes_require_unsigned_integers_and_reject_auto_number_overflow
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let book = fixture
         .state
-        .library
+        .library()
         .get_book("second")
         .await
         .unwrap()
@@ -63,7 +63,7 @@ async fn volume_writes_require_unsigned_integers_and_reject_auto_number_overflow
     assert_eq!(
         fixture
             .state
-            .library
+            .library()
             .series_volume_count("series")
             .await
             .unwrap(),
@@ -75,6 +75,6 @@ async fn volume_writes_require_unsigned_integers_and_reject_auto_number_overflow
         role: Role::User,
         created_at: Utc::now(),
     };
-    let series = fixture.state.library.list_series(&user).await.unwrap();
+    let series = fixture.state.library().list_series(&user).await.unwrap();
     assert_eq!(series[0].1, 1);
 }

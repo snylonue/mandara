@@ -34,14 +34,12 @@ async fn create(f: &Fixture, body: Value) -> String {
 #[tokio::test]
 async fn selected_versions_are_public_but_unselected_content_never_leaks() {
     let f = fixture().await;
-    let image = crate::service::library::store_image(
-        &f.state.diesel_db,
-        &f.dir.path().join("files"),
-        b"illustration-fixture",
-        "image/png",
-    )
-    .await
-    .unwrap();
+    let image = f
+        .state
+        .images
+        .store(b"illustration-fixture", "image/png")
+        .await
+        .unwrap();
     f.sql(&format!(r#"UPDATE chapters SET content='<p>版本甲</p><img src="/api/images/{image}">' WHERE file_id='a';"#)).await;
     assert_eq!(
         request(f.app(), "GET", &format!("/api/images/{image}"), None, "")

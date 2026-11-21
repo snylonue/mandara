@@ -1,6 +1,7 @@
 //! Business services.
 
-mod downloads;
+pub mod downloads;
+pub mod files;
 pub mod images;
 pub mod library;
 mod plugin_state;

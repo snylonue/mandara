@@ -23,7 +23,7 @@ use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
 use mandara_plugin::{FetchPolicy, PluginRuntime};
-use service::plugins::PluginService;
+use service::plugins::PluginRegistry;
 use state::AppState;
 
 #[tokio::main]
@@ -59,12 +59,15 @@ async fn main() -> anyhow::Result<()> {
     db::run_migrations(&cfg.db).await?;
     let diesel_db = db::connect_diesel(&cfg.db)?;
 
+    let files_dir = data_dir.join("files");
+    let images = service::images::DbImageStore::new(diesel_db.clone(), files_dir.clone());
+
     // One-shot upgrade migration (`--reparse-originals`): re-parse every
     // retained original with the current parser, then exit. Runs before
     // plugin loading — it needs neither wasm nor the HTTP stack.
     if cfg.reparse_originals {
-        let files_dir = data_dir.join("files");
-        let (ok, failed) = service::library::reparse_originals(&diesel_db, &files_dir).await?;
+        let (ok, failed) =
+            service::library::reparse_originals(&diesel_db, &files_dir, &images).await?;
         tracing::info!(reparsed = ok, failed, "reparse-originals finished");
         return Ok(());
     }
@@ -83,32 +86,32 @@ async fn main() -> anyhow::Result<()> {
     // Load wasm plugins (the wasmtime engine needs no async runtime).
     // The files dir backs the content-addressed image store that serves
     // the plugins' `store-image` import.
-    let files_dir = data_dir.join("files");
     tokio::fs::create_dir_all(&files_dir).await?;
-    let image_store = service::images::DbImageStore::new(diesel_db.clone(), files_dir.clone());
-    let runtime = Arc::new(PluginRuntime::new(fetch_policy, image_store)?);
+    let runtime = Arc::new(PluginRuntime::new(fetch_policy, images.clone())?);
     let wasms = runtime.load_dir(&cfg.plugins_dir)?;
     tracing::info!(files = wasms.len(), "loaded wasm plugin files");
 
-    let plugins = Arc::new(PluginService::new(diesel_db.clone(), runtime, wasms).await?);
-    let library = service::Library::new(diesel_db.clone(), plugins, files_dir);
-    // Startup sync materializes the catalog of every enabled
+    let plugins = Arc::new(PluginRegistry::load(&diesel_db, runtime, wasms).await?);
+    let auth = auth::AuthService::new(cfg.allow_register, &jwt_secret, cfg.cookie_secure);
+    let state = Arc::new(AppState {
+        diesel_db,
+        auth,
+        plugins,
+        files_dir,
+        images,
+        downloads: Arc::default(),
+    });
+
+    // Startup sync imports the catalog of every enabled
     // `declare`-capable instance; search/lookup-only instances stay lazy.
-    match library.sync_plugins().await {
+    match state.library().sync_plugins().await {
         Ok(synced) => tracing::info!(synced, "plugin catalog synced"),
         Err(e) => tracing::warn!(error = %e, "startup plugin sync failed"),
     }
 
-    let auth = auth::AuthService::new(cfg.allow_register, &jwt_secret, cfg.cookie_secure);
-    let state = Arc::new(AppState {
-        cfg: cfg.clone(),
-        diesel_db,
-        auth,
-        library,
-    });
-
-    let app = routes::router(state.clone()).context("load frontend files")?;
-    let listener = TcpListener::bind(&cfg.addr)
+    let app = routes::router(state, cfg.max_upload_mb, &cfg.frontend_dir)
+        .context("load frontend files")?;
+    let listener = TcpListener::bind(cfg.addr)
         .await
         .with_context(|| format!("bind {}", cfg.addr))?;
     tracing::info!("listening on http://{}", cfg.addr);

@@ -1,5 +1,6 @@
 //! Server configuration (CLI args + environment variables).
 
+use std::net::SocketAddr;
 use std::path::PathBuf;
 
 use anyhow::Context as _;
@@ -12,9 +13,9 @@ use clap::Parser;
     about = "Mandara: self-hosted light-novel reading server"
 )]
 pub struct Config {
-    /// Address to listen on.
+    /// IP address and port to listen on.
     #[arg(long, env = "MANDARA_ADDR", default_value = "127.0.0.1:8080")]
-    pub addr: String,
+    pub addr: SocketAddr,
 
     /// SQLite database file. Books, metadata and chapters are all stored
     /// here (unified storage).

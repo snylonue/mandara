@@ -42,7 +42,7 @@ impl DownloadedContent {
 pub(super) type DownloadResult = Result<DownloadedContent, DownloadError>;
 type Completion = oneshot::Sender<DownloadResult>;
 
-pub(super) struct Downloads {
+pub(crate) struct Downloads {
     waiters: Mutex<HashMap<CacheKey, Vec<Completion>>>,
     pub permits: Semaphore,
 }
@@ -58,7 +58,7 @@ impl Default for Downloads {
 
 impl Downloads {
     /// Only the first caller starts a writer; all callers receive its result.
-    pub fn join(&self, key: CacheKey) -> (oneshot::Receiver<DownloadResult>, bool) {
+    pub(super) fn join(&self, key: CacheKey) -> (oneshot::Receiver<DownloadResult>, bool) {
         let (sender, receiver) = oneshot::channel();
         let mut waiters = self.waiters.lock().expect("download waiters poisoned");
         let start = match waiters.entry(key) {
@@ -75,7 +75,7 @@ impl Downloads {
     }
 
     /// Deliver content only after its cache write has finished, without holding a lock during I/O.
-    pub fn complete(&self, key: &CacheKey, result: DownloadResult) {
+    pub(super) fn complete(&self, key: &CacheKey, result: DownloadResult) {
         let waiters = self
             .waiters
             .lock()
