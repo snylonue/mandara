@@ -114,7 +114,7 @@ async fn chapter_retry_enforces_auth_visibility_and_stored_directory_bounds() {
 async fn chapter_retry_uses_retained_uploads_and_can_retry_a_failed_download() {
     let fixture = Fixture::new().await;
     let text = "第一章 示例\n修复后的正文。\n";
-    let hash: String = crate::service::blobs::sha256_hex(text.as_bytes());
+    let hash = crate::service::blobs::sha256_digest(text.as_bytes());
     fixture.sql(&format!("INSERT INTO books (id, title) VALUES ('book', '示例');
         INSERT INTO book_files (id, book_id, source, external_id, format, visibility, owner_id, content_mode, chapter_count, orig_ext, orig_size, orig_sha256)
         VALUES ('upload', 'book', 'local', 'upload', 'txt', 'private', 'user', 'file', 1, 'txt', {}, '{hash}');

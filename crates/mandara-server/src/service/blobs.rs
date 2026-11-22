@@ -4,6 +4,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
+use mandara_core::model::Sha256Digest;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt as _;
 
@@ -21,13 +22,13 @@ impl BlobStore {
         &self.root
     }
 
-    fn path(&self, digest: &str) -> anyhow::Result<PathBuf> {
-        anyhow::ensure!(valid_digest(digest), "invalid object digest");
-        Ok(self.root.join(&digest[..2]).join(digest))
+    fn path(&self, digest: &Sha256Digest) -> PathBuf {
+        let hex = digest.as_str();
+        self.root.join(&hex[..2]).join(hex)
     }
 
-    pub async fn get(&self, digest: &str) -> anyhow::Result<Option<Vec<u8>>> {
-        let path = self.path(digest)?;
+    pub async fn get(&self, digest: &Sha256Digest) -> anyhow::Result<Option<Vec<u8>>> {
+        let path = self.path(digest);
         match tokio::fs::read(&path).await {
             Ok(bytes) => Ok(Some(bytes)),
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
@@ -35,19 +36,19 @@ impl BlobStore {
         }
     }
 
-    pub async fn put(&self, bytes: &[u8]) -> anyhow::Result<String> {
-        let digest = sha256_hex(bytes);
+    pub async fn put(&self, bytes: &[u8]) -> anyhow::Result<Sha256Digest> {
+        let digest = sha256_digest(bytes);
         self.publish(&digest, bytes).await?;
         Ok(digest)
     }
 
     /// Copy a legacy file only if it matches the digest already in SQLite.
-    pub(super) async fn import(&self, legacy: &Path, digest: &str) -> anyhow::Result<()> {
+    pub(super) async fn import(&self, legacy: &Path, digest: &Sha256Digest) -> anyhow::Result<()> {
         let bytes = tokio::fs::read(legacy)
             .await
             .with_context(|| format!("read legacy file {}", legacy.display()))?;
         anyhow::ensure!(
-            sha256_hex(&bytes) == digest,
+            &sha256_digest(&bytes) == digest,
             "legacy file {} does not match digest {digest}",
             legacy.display()
         );
@@ -56,18 +57,21 @@ impl BlobStore {
 
     /// Persist verified bytes before removing their legacy copy. Check an
     /// existing object too, so it cannot mask damage during an upgrade.
-    pub(super) async fn import_bytes(&self, digest: &str, bytes: &[u8]) -> anyhow::Result<()> {
+    pub(super) async fn import_bytes(
+        &self,
+        digest: &Sha256Digest,
+        bytes: &[u8],
+    ) -> anyhow::Result<()> {
         if let Some(existing) = self.get(digest).await? {
             anyhow::ensure!(existing == bytes, "object {digest} is corrupt");
-            sync_object_path(&self.path(digest)?).await
+            sync_object_path(&self.path(digest)).await
         } else {
             self.publish(digest, bytes).await
         }
     }
 
-    async fn publish(&self, digest: &str, bytes: &[u8]) -> anyhow::Result<()> {
-        let path = self.path(digest)?;
-        let parent = path.parent().expect("object has a parent directory");
+    async fn publish(&self, digest: &Sha256Digest, bytes: &[u8]) -> anyhow::Result<()> {
+        let path = self.path(digest);
         match tokio::fs::metadata(&path).await {
             Ok(meta) => {
                 anyhow::ensure!(meta.is_file(), "{} is not an object file", path.display());
@@ -76,6 +80,7 @@ impl BlobStore {
             Err(e) if e.kind() == ErrorKind::NotFound => {}
             Err(e) => return Err(e).with_context(|| format!("stat object {}", path.display())),
         }
+        let parent = path.parent().expect("object has a parent directory");
         tokio::fs::create_dir_all(parent).await?;
         // A temporary file in the same directory lets us publish atomically.
         // A competing writer may win, but readers never see a partial object.
@@ -92,7 +97,8 @@ impl BlobStore {
     }
 }
 
-/// Flush the shard, store root, and its parent directory in order.
+/// Persist the object name and any new parent directory entries. Syncing the
+/// file itself does not persist its name after publishing the temporary file.
 async fn sync_object_path(_path: &Path) -> anyhow::Result<()> {
     #[cfg(unix)]
     for dir in _path.ancestors().skip(1).take(3) {
@@ -110,18 +116,8 @@ async fn sync_object_path(_path: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(super) fn valid_digest(digest: &str) -> bool {
-    digest.len() == 64
-        && digest
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-}
-
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    Sha256::digest(bytes)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+pub(crate) fn sha256_digest(bytes: &[u8]) -> Sha256Digest {
+    Sha256Digest::from(<[u8; 32]>::from(Sha256::digest(bytes)))
 }
 
 #[cfg(test)]
@@ -137,11 +133,10 @@ mod tests {
         let digest = a.unwrap();
         assert_eq!(b.unwrap(), digest);
         assert_eq!(store.get(&digest).await.unwrap().unwrap(), bytes);
-        let path = store.path(&digest).unwrap();
+        let path = store.path(&digest);
         assert_eq!(
             std::fs::read_dir(path.parent().unwrap()).unwrap().count(),
             1
         );
-        assert!(store.get("../original.txt").await.is_err());
     }
 }

@@ -134,7 +134,7 @@ async fn share_retries_enforce_membership_directory_and_token_lifetime() {
 async fn share_retries_reparse_retained_uploads_and_allow_retry_after_failure() {
     let f = Fixture::new().await;
     let text = "第一章 示例\n分享补下载的正文。\n";
-    let hash: String = crate::service::blobs::sha256_hex(text.as_bytes());
+    let hash = crate::service::blobs::sha256_digest(text.as_bytes());
     f.sql(&format!("INSERT INTO books (id,title) VALUES ('book','示例');
         INSERT INTO book_files (id,book_id,source,external_id,format,visibility,owner_id,content_mode,chapter_count,orig_ext,orig_size,orig_sha256)
         VALUES ('upload','book','local','upload','txt','private','user','file',1,'txt',{},'{hash}');

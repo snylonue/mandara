@@ -5,7 +5,7 @@ use std::sync::Arc;
 use anyhow::Context as _;
 use diesel::{ExpressionMethods as _, OptionalExtension as _, QueryDsl as _};
 use diesel_async::RunQueryDsl as _;
-use mandara_core::model::ImageId;
+use mandara_core::model::Sha256Digest;
 use mandara_plugin::ImageStoreError;
 
 use super::blobs::BlobStore;
@@ -27,7 +27,7 @@ impl DbImageStore {
         })
     }
 
-    pub async fn get(&self, id: &ImageId) -> Result<Option<(Vec<u8>, String)>, ApiError> {
+    pub async fn get(&self, id: &Sha256Digest) -> Result<Option<(Vec<u8>, String)>, ApiError> {
         // The image row, not mere possession of a digest, makes an object
         // available through the public endpoint. Originals can be private.
         let Some(mime) = schema::images::table
@@ -39,16 +39,12 @@ impl DbImageStore {
         else {
             return Ok(None);
         };
-        Ok(self
-            .blobs
-            .get(id.as_str())
-            .await?
-            .map(|bytes| (bytes, mime)))
+        Ok(self.blobs.get(id).await?.map(|bytes| (bytes, mime)))
     }
 
     /// Publish image bytes in the shared object store and register the digest
     /// for use as `/api/images/{id}`.
-    pub async fn store(&self, bytes: &[u8], mime: &str) -> anyhow::Result<ImageId> {
+    pub async fn store(&self, bytes: &[u8], mime: &str) -> anyhow::Result<Sha256Digest> {
         let id = self.blobs.put(bytes).await?;
         let dims = imagesize::blob_size(bytes).ok().and_then(|size| {
             let width = u32::try_from(size.width).ok()?;
@@ -58,7 +54,7 @@ impl DbImageStore {
         diesel::insert_into(schema::images::table)
             .values((
                 schema::images::created_at.eq(chrono::Utc::now()),
-                schema::images::id.eq(&id),
+                schema::images::id.eq(id.as_str()),
                 schema::images::mime.eq(mime),
                 schema::images::size.eq(i64::try_from(bytes.len())
                     .context("image size exceeds SQLite integer range")?),
@@ -67,7 +63,7 @@ impl DbImageStore {
             .on_conflict_do_nothing()
             .execute(&mut self.db.get().await?)
             .await?;
-        Ok(ImageId::from_sha256_hex(id).expect("sha256 hex is always a valid image id"))
+        Ok(id)
     }
 }
 

@@ -18,6 +18,7 @@ use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Config, Engine, Store};
 
 use crate::error::{BookEntryError, Error, ImageStoreError, Result};
+use mandara_core::model::Sha256Digest;
 use mandara_core::source::{SourceBook, SourceBookFile, SourceChapter, SourceSeries};
 use wasmtime::error::Context as _;
 
@@ -552,10 +553,10 @@ impl PluginRuntime {
         &self,
         instance: &PluginInstance,
         filename: &str,
-        file_hash: &str,
+        file_hash: &Sha256Digest,
     ) -> Result<Option<SourceBook>> {
         let book = self.invoke_with_config(instance, |store, b, config| {
-            b.call_identify_upload(store, config, filename, file_hash)
+            b.call_identify_upload(store, config, filename, file_hash.as_str())
         })?;
         Ok(book.map(SourceBook::try_from).transpose()?)
     }

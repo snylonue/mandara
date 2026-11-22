@@ -23,6 +23,7 @@ use std::sync::Arc;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use serde::Serialize;
 
+use mandara_core::model::Sha256Digest;
 use mandara_core::source::{
     SourceBook, SourceBookFile, SourceChapter, SourceDeclaredContent, SourceSeries,
 };
@@ -769,7 +770,7 @@ impl PluginService<'_> {
     pub async fn identify_upload(
         &self,
         filename: &str,
-        file_hash: &str,
+        file_hash: Sha256Digest,
     ) -> Result<Option<(String, SourceBook)>, ApiError> {
         for row in self.rows().await? {
             if !row.enabled {
@@ -783,7 +784,7 @@ impl PluginService<'_> {
                 continue;
             }
             let filename = filename.to_string();
-            let file_hash = file_hash.to_string();
+            let file_hash = file_hash.clone();
             if let Some(book) = run_instance(
                 self.registry.runtime.clone(),
                 wasm.instance,

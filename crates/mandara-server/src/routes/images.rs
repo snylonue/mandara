@@ -11,35 +11,25 @@ use axum::http::header::CONTENT_TYPE;
 use axum::http::request::Parts;
 use axum::response::IntoResponse;
 
-use mandara_core::model::ImageId;
+use mandara_core::model::Sha256Digest;
 
 use crate::error::ApiError;
 use crate::routes::St;
 
 /// Typed path extractor for image ids: an id that is not valid sha256 hex
 /// can never reach the service layer (it is rejected as unknown, i.e. 404).
-/// A wrapper is required because [`ImageId`] lives in `mandara-core`,
+/// A wrapper is required because [`Sha256Digest`] lives in `mandara-core`,
 /// which knows nothing about axum.
 #[derive(Debug, Clone)]
-pub struct ImagePath(pub ImageId);
-
-impl std::ops::Deref for ImagePath {
-    type Target = ImageId;
-
-    fn deref(&self) -> &ImageId {
-        &self.0
-    }
-}
+pub struct ImagePath(pub Sha256Digest);
 
 impl FromRequestParts<St> for ImagePath {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &St) -> Result<Self, Self::Rejection> {
-        let Path(raw): Path<String> = Path::from_request_parts(parts, state)
+        Path::<Sha256Digest>::from_request_parts(parts, state)
             .await
-            .map_err(|_| ApiError::not_found("image"))?;
-        ImageId::from_sha256_hex(raw)
-            .map(Self)
+            .map(|Path(digest)| Self(digest))
             .map_err(|_| ApiError::not_found("image"))
     }
 }

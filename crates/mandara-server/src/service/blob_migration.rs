@@ -6,7 +6,9 @@ use anyhow::Context as _;
 use diesel::{ExpressionMethods as _, OptionalExtension as _, QueryDsl as _};
 use diesel_async::{AsyncConnection as _, RunQueryDsl as _};
 
-use super::blobs::{BlobStore, sha256_hex, valid_digest};
+use mandara_core::model::Sha256Digest;
+
+use super::blobs::{BlobStore, sha256_digest};
 use crate::{db::DieselDb, schema};
 
 /// Only migrate files referenced by this database. Unrecognized or orphaned
@@ -27,15 +29,15 @@ pub async fn migrate(db: &DieselDb, blobs: &BlobStore) -> anyhow::Result<()> {
                 continue;
             }
             let digest = if images {
-                if !valid_digest(name) {
+                let Ok(digest) = name.parse::<Sha256Digest>() else {
                     continue;
-                }
-                schema::images::table
-                    .find(name)
-                    .select(schema::images::id)
-                    .first::<String>(&mut conn)
-                    .await
-                    .optional()?
+                };
+                diesel::select(diesel::dsl::exists(
+                    schema::images::table.find(name).select(schema::images::id),
+                ))
+                .get_result::<bool>(&mut conn)
+                .await?
+                .then_some(digest)
             } else {
                 let Some((id, ext @ ("epub" | "txt"))) = name.rsplit_once('.') else {
                     continue;
@@ -48,6 +50,9 @@ pub async fn migrate(db: &DieselDb, blobs: &BlobStore) -> anyhow::Result<()> {
                     .await
                     .optional()?
                     .flatten()
+                    .map(Sha256Digest::try_from)
+                    .transpose()
+                    .with_context(|| format!("invalid original digest for {id}"))?
             };
             if let Some(digest) = digest {
                 let legacy = entry.path();
@@ -66,11 +71,11 @@ pub async fn migrate(db: &DieselDb, blobs: &BlobStore) -> anyhow::Result<()> {
         .await
         .optional()?
     {
-        let digest = sha256_hex(&bytes);
+        let digest = sha256_digest(&bytes);
         blobs.import_bytes(&digest, &bytes).await?;
         conn.transaction::<_, diesel::result::Error, _>(async |conn| {
             diesel::update(schema::books::table.find(&id))
-                .set(schema::books::cover_sha256.eq(digest))
+                .set(schema::books::cover_sha256.eq(digest.as_str()))
                 .execute(conn)
                 .await?;
             diesel::delete(schema::legacy_book_covers::table.find(&id))
@@ -93,7 +98,7 @@ mod tests {
         let dir = crate::test_support::tempdir("mandara-legacy-blobs-");
         let db = crate::db::connect_diesel(&dir.path().join("test.db")).unwrap();
         let bytes = b"same object in all three legacy locations";
-        let digest = sha256_hex(bytes);
+        let digest = sha256_digest(bytes);
         let mut conn = db.get().await.unwrap();
         conn.batch_execute(&format!(
             "CREATE TABLE books (id TEXT PRIMARY KEY NOT NULL, cover BLOB, cover_mime TEXT);
@@ -114,7 +119,7 @@ mod tests {
         let images = files.join("images");
         tokio::fs::create_dir_all(&images).await.unwrap();
         let original = files.join("edition.txt");
-        let image = images.join(&digest);
+        let image = images.join(digest.as_str());
         let orphan = files.join("unreferenced.txt");
         tokio::fs::write(&original, bytes).await.unwrap();
         tokio::fs::write(&image, b"wrong contents").await.unwrap();
@@ -138,7 +143,7 @@ mod tests {
             .first::<(Option<String>, Option<String>)>(&mut conn)
             .await
             .unwrap();
-        assert_eq!(cover, (Some(digest.clone()), Some("image/gif".into())));
+        assert_eq!(cover, (Some(digest.to_string()), Some("image/gif".into())));
         assert_eq!(blobs.get(&digest).await.unwrap().unwrap(), bytes);
         assert_eq!(
             schema::legacy_book_covers::table

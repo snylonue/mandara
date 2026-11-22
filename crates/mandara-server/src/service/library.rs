@@ -102,7 +102,7 @@ fn source_ext(ext: Option<&serde_json::Value>) -> Result<BookExt, ApiError> {
 // Diesel translation (docs/sql-refactor-plan.md): module-wide traits so
 // individual functions stay readable; only the async RunQueryDsl is
 // imported (the sync one would be ambiguous on execute/first/load).
-use super::blobs::{BlobStore, sha256_hex};
+use super::blobs::{BlobStore, sha256_digest};
 use super::files::{self, detect_format};
 use super::images::DbImageStore;
 use crate::db::DieselDb;
@@ -937,8 +937,8 @@ impl<'resources> Library<'resources> {
                 AcquireContent::File { bytes, filename } => {
                     let mut parsed = mandara_formats::parse(bytes, filename)?;
                     store_parsed_images(&self.images, &mut parsed).await?;
-                    let hash = sha256_hex(bytes);
-                    let book_id = match self.plugins().identify_upload(filename, &hash).await? {
+                    let hash = sha256_digest(bytes);
+                    let book_id = match self.plugins().identify_upload(filename, hash).await? {
                         Some((source, entry)) => {
                             let book_id = self
                                 .resolve_plugin_metadata(&source, Some(&user.id), &entry)
@@ -1186,7 +1186,7 @@ impl<'resources> Library<'resources> {
                     .cover_url
                     .clone()
                     .or_else(|| parsed.cover_url.clone())),
-                schema::books::cover_sha256.eq(cover_sha256),
+                schema::books::cover_sha256.eq(cover_sha256.as_ref().map(|digest| digest.as_str())),
                 schema::books::cover_mime.eq(parsed.cover.as_ref().map(|c| c.mime.clone())),
                 schema::books::ext.eq(&ext),
                 schema::books::created_by.eq(owner_id),
@@ -1207,7 +1207,7 @@ impl<'resources> Library<'resources> {
         diesel::update(schema::books::table.find(book_id))
             .filter(schema::books::cover_sha256.is_null())
             .set((
-                schema::books::cover_sha256.eq(digest),
+                schema::books::cover_sha256.eq(digest.as_str()),
                 schema::books::cover_mime.eq(cover.mime.clone()),
             ))
             .execute(&mut self.diesel_db.get().await?)
@@ -1225,7 +1225,7 @@ impl<'resources> Library<'resources> {
         let digest = self.blobs.put(bytes).await?;
         let updated = diesel::update(schema::books::table.find(book_id))
             .set((
-                schema::books::cover_sha256.eq(digest),
+                schema::books::cover_sha256.eq(digest.as_str()),
                 schema::books::cover_mime.eq(mime),
             ))
             .execute(&mut self.diesel_db.get().await?)
@@ -1247,6 +1247,7 @@ impl<'resources> Library<'resources> {
         let Some((Some(digest), Some(mime))) = row else {
             return Ok(None);
         };
+        let digest = digest.parse().context("invalid stored cover digest")?;
         Ok(self
             .blobs
             .get(&digest)
@@ -2640,7 +2641,11 @@ pub async fn reparse_originals(
     let mut ok = 0usize;
     let mut failed = 0usize;
     for (file_id, ext, digest) in rows {
-        let bytes = match blobs.get(&digest).await {
+        let result = match digest.parse() {
+            Ok(digest) => blobs.get(&digest).await,
+            Err(error) => Err(anyhow::Error::new(error).context("invalid stored original digest")),
+        };
+        let bytes = match result {
             Ok(Some(bytes)) => bytes,
             result => {
                 warn!(file = %file_id, %digest, error = ?result.err(), "reparse: original unreadable");
@@ -2708,7 +2713,6 @@ pub async fn reparse_originals(
 mod tests {
     use super::*;
     use crate::service::plugins::PluginRegistry;
-    use mandara_core::model::ImageId;
     use mandara_formats::ParsedBook;
     use std::sync::Arc;
 
@@ -3521,15 +3525,15 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|(_, _, size)| *size > 0));
         for row in &rows {
-            let id = ImageId::from_sha256_hex(row.0.clone()).unwrap();
+            let id = row.0.parse().unwrap();
             let (bytes, mime) = images.get(&id).await.unwrap().unwrap();
             assert_eq!(mime, row.1);
             assert_eq!(i64::try_from(bytes.len()).unwrap(), row.2);
         }
-        let id_a = sha256_hex(&img_a);
+        let id_a = sha256_digest(&img_a);
         assert!(content.contains(&format!("/api/images/{id_a}\" width=\"0\" height=\"1\"")));
         let dimensions: (Option<i64>, Option<i64>) = schema::images::table
-            .find(&id_a)
+            .find(id_a.as_str())
             .select((schema::images::width, schema::images::height))
             .first(&mut db.get().await.unwrap())
             .await
@@ -3537,11 +3541,10 @@ mod tests {
         assert_eq!(dimensions, (Some(0), Some(1)));
 
         // Orphaned bytes are not an image without their stored metadata.
-        diesel::delete(schema::images::table.find(&id_a))
+        diesel::delete(schema::images::table.find(id_a.as_str()))
             .execute(&mut db.get().await.unwrap())
             .await
             .unwrap();
-        let id_a = ImageId::from_sha256_hex(id_a).unwrap();
         assert!(images.get(&id_a).await.unwrap().is_none());
     }
 }

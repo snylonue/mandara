@@ -6,6 +6,7 @@
 
 use std::sync::Arc;
 
+use mandara_core::model::Sha256Digest;
 use mandara_plugin::FetchPolicy;
 use mandara_plugin::error::Error;
 use mandara_plugin::host::{
@@ -306,7 +307,7 @@ fn business_exports_receive_explicit_configuration_parameters() {
             .contains("显式、隔离")
     );
     let identified = runtime
-        .identify_upload(&configured, "hello.txt", "hash")
+        .identify_upload(&configured, "hello.txt", &Sha256Digest::from([0; 32]))
         .unwrap()
         .unwrap();
     assert!(identified.title.contains("参数配置"));
@@ -547,12 +548,13 @@ fn upload_identification() {
     let fields = runtime.config_schema(&plugin).unwrap();
     let config = validate_config(&fields, &serde_json::json!({ "site-name": "示例库" })).unwrap();
     let plugin = plugin.with_config(config);
+    let digest = Sha256Digest::from([0; 32]);
     let hit = runtime
-        .identify_upload(&plugin, "hello-novel.txt", "abc")
+        .identify_upload(&plugin, "hello-novel.txt", &digest)
         .unwrap();
     assert_eq!(hit.unwrap().id, "hello-1");
     let miss = runtime
-        .identify_upload(&plugin, "其他书名.epub", "abc")
+        .identify_upload(&plugin, "其他书名.epub", &digest)
         .unwrap();
     assert!(miss.is_none());
 }

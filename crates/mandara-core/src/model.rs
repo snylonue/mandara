@@ -48,8 +48,8 @@ pub enum ModelError {
     ContentMode,
     #[error("unknown share kind")]
     ShareKind,
-    #[error("invalid image id")]
-    ImageId,
+    #[error("invalid SHA-256 digest")]
+    Sha256Digest,
 }
 
 /// User role. Administrators can manage every book and every file.
@@ -252,45 +252,55 @@ pub struct OriginalInfo {
     pub sha256: String,
 }
 
-/// Id of an image in the content-addressed image store: the lowercase hex
-/// sha-256 digest of its bytes (64 chars). The id doubles as a disk
-/// filename and a `/api/images/{id}` URL path segment, so it is validated
-/// at construction — any [`ImageId`] in circulation is guaranteed to be a
-/// plain hex string and safe to embed in paths.
+/// SHA-256 digest encoded as exactly 64 lowercase hex digits, safe to use as
+/// a path component. Text input is validated at construction.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub struct ImageId(String);
+#[serde(try_from = "String")]
+pub struct Sha256Digest(String);
 
-impl ImageId {
-    /// Validate raw sha-256 hex output (exactly 64 lowercase hex chars).
-    pub fn from_sha256_hex(id: impl Into<String>) -> Result<Self, ModelError> {
-        let id = id.into();
-        let is_lower_hex = id.len() == 64
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'));
-        if is_lower_hex {
-            Ok(Self(id))
-        } else {
-            Err(ModelError::ImageId)
-        }
-    }
-
+impl Sha256Digest {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    pub fn into_string(self) -> String {
+        self.0
+    }
 }
 
-impl std::fmt::Display for ImageId {
+impl From<[u8; 32]> for Sha256Digest {
+    fn from(bytes: [u8; 32]) -> Self {
+        Self(hex::encode(bytes))
+    }
+}
+
+impl TryFrom<String> for Sha256Digest {
+    type Error = ModelError;
+
+    fn try_from(hex: String) -> Result<Self, Self::Error> {
+        if hex.len() == 64
+            && hex
+                .bytes()
+                .all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f'))
+        {
+            Ok(Self(hex))
+        } else {
+            Err(ModelError::Sha256Digest)
+        }
+    }
+}
+
+impl std::fmt::Display for Sha256Digest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
     }
 }
 
-impl std::str::FromStr for ImageId {
+impl std::str::FromStr for Sha256Digest {
     type Err = ModelError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        Self::from_sha256_hex(s)
+        Self::try_from(s.to_owned())
     }
 }
 
@@ -299,16 +309,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn image_id_accepts_sha256_hex_only() {
-        let ok = "0123456789abcdef".repeat(4);
-        assert!(ImageId::from_sha256_hex(ok.clone()).is_ok());
-        assert_eq!(ImageId::from_sha256_hex(ok).unwrap().as_str().len(), 64);
+    fn digest_accepts_only_lowercase_sha256_hex() {
+        let hex = "ab".repeat(32);
+        let digest = Sha256Digest::from([0xab; 32]);
+        assert_eq!(digest.as_str(), hex);
+        assert_eq!(hex.parse::<Sha256Digest>().unwrap(), digest);
+        let json = serde_json::to_string(&digest).unwrap();
+        assert_eq!(json, format!("\"{hex}\""));
+        assert_eq!(serde_json::from_str::<Sha256Digest>(&json).unwrap(), digest);
 
-        // uppercase hex, wrong length, path traversal, empty
-        assert!(ImageId::from_sha256_hex("A".repeat(64)).is_err());
-        assert!(ImageId::from_sha256_hex("a".repeat(63)).is_err());
-        assert!(ImageId::from_sha256_hex("../../etc/passwd").is_err());
-        assert!(ImageId::from_sha256_hex("").is_err());
+        for invalid in [&"A".repeat(64), &"a".repeat(63), "../../etc/passwd", ""] {
+            assert!(invalid.parse::<Sha256Digest>().is_err());
+            let json = serde_json::to_string(invalid).unwrap();
+            assert!(serde_json::from_str::<Sha256Digest>(&json).is_err());
+        }
     }
 
     /// The wire format is the documented one (docs/api/openapi.yaml):
