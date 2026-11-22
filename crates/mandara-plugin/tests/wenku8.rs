@@ -58,7 +58,7 @@ fn compiled_guest_fetches_only_referenced_prose_images_and_all_plate_images() {
                     .trim_end_matches(".png")
                     .parse()
                     .unwrap();
-                let mut bytes = b"\x89PNG\r\n\x1a\n".to_vec();
+                let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01".to_vec();
                 bytes.push(number);
                 return (200, vec![], bytes);
             }

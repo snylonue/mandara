@@ -78,7 +78,7 @@ fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
                 return (
                     200,
                     vec![("Content-Type".into(), "image/png".into())],
-                    b"\x89PNG\r\n\x1a\nmock".to_vec(),
+                    b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01".to_vec(),
                 );
             }
             "/api/wenku/series" => json!({

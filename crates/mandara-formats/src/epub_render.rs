@@ -409,10 +409,14 @@ impl<'a, R: Read + Seek> Renderer<'a, R> {
                 .references
                 .is_some_and(|references| references.allows_undeclared_raster_images())
                 && let Some(bytes) = self.container.bytes(Path::new(&reference.path))
-                && let Some(mime) = raster_image_mime(&bytes)
+                && let Some(kind) = infer::get(&bytes)
+                && matches!(
+                    kind.mime_type(),
+                    "image/jpeg" | "image/png" | "image/webp" | "image/gif"
+                )
             {
                 self.note(base, Some(href), "compatibility-undeclared-raster-image");
-                return Some((reference.path, bytes, mime.to_owned()));
+                return Some((reference.path, bytes, kind.mime_type().to_owned()));
             }
             self.note(base, Some(href), "missing-manifest-resource");
             return None;
@@ -673,26 +677,6 @@ impl<'a, R: Read + Seek> Renderer<'a, R> {
             }
         }
         out
-    }
-}
-
-/// Header recognition is intentionally narrower than general MIME sniffing.
-/// These formats stay passive image payloads; XML/HTML must never be inferred.
-fn raster_image_mime(bytes: &[u8]) -> Option<&'static str> {
-    let (width, height) = crate::imgdim::image_dimensions(bytes)?;
-    if width == 0 || height == 0 {
-        return None;
-    }
-    if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("image/png")
-    } else if bytes.starts_with(b"\xff\xd8") {
-        Some("image/jpeg")
-    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-        Some("image/gif")
-    } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-        Some("image/webp")
-    } else {
-        None
     }
 }
 

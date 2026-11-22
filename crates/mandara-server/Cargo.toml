@@ -13,6 +13,8 @@ path = "src/main.rs"
 mandara-core = { path = "../mandara-core" }
 mandara-formats = { path = "../mandara-formats" }
 mandara-plugin = { path = "../mandara-plugin" }
+imagesize.workspace = true
+infer.workspace = true
 anyhow = { workspace = true }
 thiserror = { workspace = true }
 serde = { workspace = true }

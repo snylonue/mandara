@@ -5,18 +5,20 @@ import { ExtMetaTable, type ExtRecord } from "./ExtMetaForm";
 import type { BookMeta } from "../types";
 
 /** Identical book presentation for authenticated and public detail views. */
-export function BookHero({ book, fileCount, series, actions }: {
+export function BookHero({ book, fileCount, series, actions, coverRevision }: {
   book: Pick<BookMeta, "id" | "title" | "authors" | "description" | "cover_url" | "ext">;
   fileCount: number;
   series?: ReactNode;
   actions?: ReactNode;
+  coverRevision?: number;
 }) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   return (
     <div className="detail-hero">
       <div className="detail-cover">
-        <BookCover key={book.id} bookId={book.id} title={book.title} coverUrl={book.cover_url} />
+        <BookCover key={`${book.id}:${coverRevision ?? 0}`} bookId={book.id} title={book.title}
+          coverUrl={book.cover_url} revision={coverRevision} />
       </div>
       <div className="detail-info">
         {series}

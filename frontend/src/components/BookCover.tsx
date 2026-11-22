@@ -16,10 +16,12 @@ export function BookCover({
   bookId,
   title,
   coverUrl,
+  revision,
 }: {
   bookId: string;
   title: string;
   coverUrl?: string | null;
+  revision?: number;
 }) {
   const [stage, setStage] = useState<Stage>("stored");
   const next = () => setStage(stage === "stored" ? (coverUrl ? "remote" : "tile") : "tile");
@@ -27,7 +29,7 @@ export function BookCover({
   if (stage === "stored") {
     return (
       <img
-        src={`/api/books/${bookId}/cover`}
+        src={`/api/books/${bookId}/cover${revision ? `?v=${revision}` : ""}`}
         alt=""
         loading="lazy"
         decoding="async"

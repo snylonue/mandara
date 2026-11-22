@@ -1212,6 +1212,26 @@ impl<'resources> Library<'resources> {
         Ok(())
     }
 
+    /// Replace the cover on the metadata entry without changing its source URL.
+    pub async fn replace_cover(
+        &self,
+        book_id: &str,
+        bytes: Vec<u8>,
+        mime: &str,
+    ) -> Result<(), ApiError> {
+        let updated = diesel::update(schema::books::table.find(book_id))
+            .set((
+                schema::books::cover.eq(bytes),
+                schema::books::cover_mime.eq(mime),
+            ))
+            .execute(&mut self.diesel_db.get().await?)
+            .await?;
+        if updated == 0 {
+            return Err(ApiError::not_found("book"));
+        }
+        Ok(())
+    }
+
     /// The stored cover image of a metadata entry (bytes, mime), if any.
     pub async fn get_cover(&self, book_id: &str) -> Result<Option<(Vec<u8>, String)>, ApiError> {
         let row: Option<(Option<Vec<u8>>, Option<String>)> = schema::books::table
@@ -2591,12 +2611,12 @@ async fn store_parsed_images(
             // width/height attributes reserve layout space before the
             // bytes load (otherwise every image load grows the page and
             // the reader view keeps re-anchoring while scrolling).
-            let reference = match mandara_formats::imgdim::image_dimensions(&parsed.images[n].bytes)
-            {
-                Some((w, h)) => {
-                    format!("src=\"/api/images/{id}\" width=\"{w}\" height=\"{h}\"")
-                }
-                None => format!("src=\"/api/images/{id}\""),
+            let reference = match imagesize::blob_size(&parsed.images[n].bytes) {
+                Ok(size) => format!(
+                    "src=\"/api/images/{id}\" width=\"{}\" height=\"{}\"",
+                    size.width, size.height,
+                ),
+                Err(_) => format!("src=\"/api/images/{id}\""),
             };
             if chapter.content.contains(&placeholder) {
                 chapter.content = chapter.content.replace(&placeholder, &reference);
@@ -3460,8 +3480,9 @@ mod tests {
         crate::db::run_migrations(&path).await.unwrap();
         let db = crate::db::connect_diesel(&path).unwrap();
 
-        // Two distinct images; the first is referenced twice (dedup by id).
-        let img_a = vec![1u8, 2, 3, 4];
+        // The first image has a readable PNG header with width 0 and height 1.
+        // It is referenced twice and deduplicated by id.
+        let img_a = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\0\0\0\0\x01".to_vec();
         let img_b = vec![9u8, 8, 7];
         let mut parsed = ParsedBook {
             title: "t".into(),
@@ -3519,7 +3540,14 @@ mod tests {
             assert_eq!(i64::try_from(bytes.len()).unwrap(), row.2);
         }
         let id_a = sha256_hex(&img_a);
-        assert!(content.contains(&format!("/api/images/{id_a}")));
+        assert!(content.contains(&format!("/api/images/{id_a}\" width=\"0\" height=\"1\"")));
+        let dimensions: (Option<i64>, Option<i64>) = schema::images::table
+            .find(&id_a)
+            .select((schema::images::width, schema::images::height))
+            .first(&mut db.get().await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(dimensions, (Some(0), Some(1)));
 
         // Orphaned bytes are not an image without their stored metadata.
         diesel::delete(schema::images::table.find(&id_a))

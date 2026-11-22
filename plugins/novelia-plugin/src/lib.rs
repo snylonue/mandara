@@ -507,8 +507,8 @@ fn escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-fn figure_html(url: &str, bytes: &[u8]) -> String {
-    let dimensions = imagesize::blob_size(bytes)
+fn figure_html(url: &str, dimensions: Option<imagesize::ImageSize>) -> String {
+    let dimensions = dimensions
         .map(|size| format!(" width=\"{}\" height=\"{}\"", size.width, size.height))
         .unwrap_or_default();
     format!(
@@ -550,29 +550,25 @@ fn stored_image_figure(settings: &Settings, raw: &str) -> Option<String> {
         return Some(html);
     }
     // Credentials are for Novelia's API, never for illustration hosts.
-    if let Some(bytes) = settings.fetch(&url, false) {
-        let mime = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            Some("image/png")
-        } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
-            Some("image/jpeg")
-        } else if bytes.starts_with(b"GIF8") {
-            Some("image/gif")
-        } else if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-            Some("image/webp")
-        } else {
-            None
-        };
-        if let Some(mime) = mime {
-            let id = mandara::plugin::store::store_image(&bytes, mime);
-            let html = figure_html(&format!("/api/images/{id}"), &bytes);
-            // Never cache download failures or remote-URL fallbacks.
-            if mandara::plugin::state::set(&key, html.as_bytes()).is_err() {
-                log("Novelia image cache write failed");
-            }
-            return Some(html);
+    if let Some(bytes) = settings.fetch(&url, false)
+        && let Some(mime) = infer::get(&bytes).map(|kind| kind.mime_type())
+        && matches!(
+            mime,
+            "image/jpeg" | "image/png" | "image/webp" | "image/gif"
+        )
+    {
+        let id = mandara::plugin::store::store_image(&bytes, mime);
+        let html = figure_html(
+            &format!("/api/images/{id}"),
+            imagesize::blob_size(&bytes).ok(),
+        );
+        // Never cache download failures or remote-URL fallbacks.
+        if mandara::plugin::state::set(&key, html.as_bytes()).is_err() {
+            log("Novelia image cache write failed");
         }
+        return Some(html);
     }
-    Some(figure_html(url.as_str(), &[]))
+    Some(figure_html(url.as_str(), None))
 }
 
 fn file_url(settings: &Settings, novel: &str, volume: &WenkuVolume) -> Option<Url> {

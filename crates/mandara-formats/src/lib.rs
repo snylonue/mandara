@@ -11,7 +11,6 @@ mod epub_render;
 mod epub_uri;
 pub mod error;
 pub mod htmlize;
-pub mod imgdim;
 pub mod txt;
 
 use std::path::Path;

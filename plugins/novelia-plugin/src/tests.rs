@@ -265,7 +265,7 @@ fn html_escapes_prose_and_preserves_images_from_original_paragraphs() {
         "".into(),
     ];
     let html = paragraphs_html(&original, &selected, |_| {
-        Some(figure_html("/api/images/abc", &[]))
+        Some(figure_html("/api/images/abc", None))
     });
     assert!(html.contains("&lt;script&gt;&amp;&quot;<br/>下一行"));
     assert!(html.contains("<figure><img src=\"/api/images/abc\"/></figure>"));

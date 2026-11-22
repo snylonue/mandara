@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ChangeEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { ApiError, api, downloadBinary } from "../api";
@@ -233,6 +233,9 @@ export function BookDetailPage() {
   const [attachVisibility, setAttachVisibility] = useState<Visibility>("private");
   const [attaching, setAttaching] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const coverInput = useRef<HTMLInputElement>(null);
+  const [coverUploading, setCoverUploading] = useState(false);
+  const [coverRevision, setCoverRevision] = useState(0);
   const [shareSelection, setShareSelection] = useState<{ bookId: string; initialFileId?: string } | null>(null);
   const [fileCount409, setFileCount409] = useState<number | null>(null);
   // Extended-metadata edit dialog (creator/admin).
@@ -261,6 +264,24 @@ export function BookDetailPage() {
     setShare(null);
     void load();
   }, [load]);
+
+  async function uploadCover(bookId: string, e: ChangeEvent<HTMLInputElement>) {
+    const file = e.currentTarget.files?.[0];
+    e.currentTarget.value = "";
+    if (!file || coverUploading) return;
+    setCoverUploading(true);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      await api<void>(`/books/${bookId}/cover`, { method: "PUT", body: form });
+      setCoverRevision((revision) => revision + 1);
+      toast.push("success", t("book.coverUploaded"));
+    } catch (err) {
+      toast.push("error", err instanceof Error ? err.message : t("book.coverUploadFailed"));
+    } finally {
+      setCoverUploading(false);
+    }
+  }
 
   async function attach(e: ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
@@ -475,7 +496,7 @@ export function BookDetailPage() {
         </Link>
       </div>
 
-      <BookHero key={book.id} book={book} fileCount={files.length}
+      <BookHero key={book.id} book={book} fileCount={files.length} coverRevision={coverRevision}
         series={<>
           {(detail.series || book.volume_no > 0) && (
             <div>
@@ -506,6 +527,16 @@ export function BookDetailPage() {
               <button className="btn ghost" onClick={() => void makeShare(shareableFiles[0].id, "book")}>
                 <IconShare size={14} /> {t("book.shareBookShort")}
               </button>
+            )}
+            {canManage && (
+              <>
+                <button className="btn ghost" disabled={coverUploading || deleting}
+                  onClick={() => coverInput.current?.click()}>
+                  {t(coverUploading ? "book.uploadingCover" : "book.uploadCover")}
+                </button>
+                <input ref={coverInput} type="file" hidden accept="image/jpeg,image/png,image/webp,image/gif"
+                  onChange={(event) => void uploadCover(book.id, event)} />
+              </>
             )}
             {canManage && pluginBacked && (
               <button className="btn ghost" disabled={deleting} onClick={() => void refreshFromSource()}>

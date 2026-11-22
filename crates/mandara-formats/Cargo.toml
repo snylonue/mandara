@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 thiserror.workspace = true
 mandara-core = { path = "../mandara-core" }
+infer.workspace = true
 encoding_rs = { workspace = true }
 epub = { workspace = true }
 scraper = { workspace = true }

@@ -19,6 +19,7 @@ use crate::service::{images::DbImageStore, plugins::PluginRegistry};
 use crate::state::{AppState, St};
 use crate::test_support::tempdir;
 
+mod book_cover;
 mod chapter_retry;
 mod numbers;
 mod plugin_visibility;

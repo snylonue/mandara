@@ -11,7 +11,8 @@ crate-type = ["cdylib"]
 
 [dependencies]
 wit-bindgen = "0.60"
-imagesize = { workspace = true }
+imagesize.workspace = true
+infer.workspace = true
 serde = { workspace = true }
 serde_json = { workspace = true }
 url = { workspace = true }

@@ -828,8 +828,8 @@ paths:
     get:
       tags: [books]
       summary: |
-        Serve the stored cover image bytes (extracted from an uploaded
-        epub). Unauthenticated on purpose: `<img>` elements cannot send
+        Serve the stored cover image bytes (uploaded by a user or extracted
+        from an EPUB). Unauthenticated on purpose: `<img>` elements cannot send
         the Authorization header, and book ids are unguessable uuids
         (same capability-like model as share tokens). Books without a
         stored cover answer 404 so callers fall back to a placeholder.
@@ -837,6 +837,11 @@ paths:
       security: []
       parameters:
         - $ref: "#/components/parameters/BookId"
+        - name: v
+          in: query
+          description: Optional cache-busting revision; does not select a cover version.
+          schema:
+            type: integer
       responses:
         "200":
           description: The cover image bytes
@@ -845,6 +850,50 @@ paths:
               schema:
                 type: string
                 format: binary
+        "404":
+          $ref: "#/components/responses/NotFound"
+
+    put:
+      tags: [books]
+      summary: Upload or replace the book cover (metadata creator or admin)
+      description: |
+        Accepts one JPEG, PNG, WebP, or GIF file, subject to the server's
+        overall request body limit. The server detects the media type from
+        the file bytes without decoding the image. The uploaded image takes
+        precedence over a remote cover URL and is readable like an EPUB cover.
+      operationId: putBookCover
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/BookId"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              additionalProperties: false
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "204":
+          description: Cover saved
+        "400":
+          description: Missing, malformed, oversized, or unsupported image upload
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Error"
+            text/plain:
+              schema:
+                type: string
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
 

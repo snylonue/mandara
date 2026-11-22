@@ -129,7 +129,10 @@ pub fn router(state: St, max_upload_mb: u64, frontend_dir: &Path) -> std::io::Re
         )
         .route("/api/books/{id}/files", post(books::attach_file))
         .route("/api/books/{id}/refresh", post(books::refresh_book))
-        .route("/api/books/{id}/cover", get(books::get_book_cover))
+        .route(
+            "/api/books/{id}/cover",
+            get(books::get_book_cover).put(books::put_book_cover),
+        )
         .route(
             "/api/files/{id}",
             get(files::get_file)

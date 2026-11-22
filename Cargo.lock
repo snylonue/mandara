@@ -1867,6 +1867,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "infer"
+version = "0.22.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f4200d433cbd5178df7797c9c2e75b348b728e39631cf14520d1e2fc424201f4"
+
+[[package]]
 name = "inout"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2095,6 +2101,7 @@ dependencies = [
  "ego-tree",
  "encoding_rs",
  "epub",
+ "infer",
  "mandara-core",
  "percent-encoding",
  "roxmltree",
@@ -2137,6 +2144,8 @@ dependencies = [
  "dotenvy",
  "futures-util",
  "headers",
+ "imagesize",
+ "infer",
  "jsonwebtoken",
  "mandara-core",
  "mandara-formats",
@@ -2273,6 +2282,7 @@ name = "novelia-plugin"
 version = "0.1.0"
 dependencies = [
  "imagesize",
+ "infer",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -4461,6 +4471,7 @@ version = "0.1.0"
 dependencies = [
  "encoding_rs",
  "imagesize",
+ "infer",
  "wit-bindgen 0.60.0",
 ]
 

@@ -52,7 +52,11 @@ impl DbImageStore {
     /// `/api/images/{id}`.
     pub async fn store(&self, bytes: &[u8], mime: &str) -> anyhow::Result<ImageId> {
         let id = sha256_hex(bytes);
-        let dims = mandara_formats::imgdim::image_dimensions(bytes);
+        let dims = imagesize::blob_size(bytes).ok().and_then(|size| {
+            let width = u32::try_from(size.width).ok()?;
+            let height = u32::try_from(size.height).ok()?;
+            Some(ImageDimensions { width, height })
+        });
         let path = self.files_dir.join("images").join(&id);
         if !path.exists() {
             write_file(&path, bytes).await?;
@@ -65,7 +69,7 @@ impl DbImageStore {
                 schema::images::mime.eq(mime),
                 schema::images::size.eq(i64::try_from(bytes.len())
                     .context("image size exceeds SQLite integer range")?),
-                dims.map(|(width, height)| ImageDimensions { width, height }),
+                dims,
             ))
             .on_conflict_do_nothing()
             .execute(&mut self.db.get().await?)

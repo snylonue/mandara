@@ -424,12 +424,62 @@ pub async fn get_book_cover(
     State(st): State<St>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let (bytes, mime) = st
-        .library()
-        .get_cover(&id)
+    let response = match st.library().get_cover(&id).await? {
+        Some((bytes, mime)) => (
+            [(header::CONTENT_TYPE, mime)],
+            [
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                (
+                    header::CONTENT_SECURITY_POLICY,
+                    "sandbox; default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:",
+                ),
+            ],
+            bytes,
+        )
+            .into_response(),
+        None => ApiError::not_found("cover").into_response(),
+    };
+    // The same URL can gain a cover or serve a replacement at any time.
+    Ok(([(header::CACHE_CONTROL, "no-store")], response))
+}
+
+// PUT /api/books/{id}/cover --------------------------------------------------
+
+pub async fn put_book_cover(
+    AuthenticatedUser(user): AuthenticatedUser,
+    State(st): State<St>,
+    Path(id): Path<String>,
+    mut form: Multipart,
+) -> Result<StatusCode, ApiError> {
+    let library = st.library();
+    let book = library
+        .get_book(&id)
         .await?
-        .ok_or_else(|| ApiError::not_found("cover"))?;
-    Ok(([(header::CONTENT_TYPE, mime)], bytes))
+        .ok_or_else(|| ApiError::not_found("book"))?;
+    if !can_manage_metadata(&user, &book) {
+        return Err(ApiError::Forbidden);
+    }
+
+    let invalid_form = || ApiError::bad_request("expected one file field named `file`");
+    let field = form.next_field().await?.ok_or_else(invalid_form)?;
+    if field.name() != Some("file") || field.file_name().is_none() {
+        return Err(invalid_form());
+    }
+    let bytes = field.bytes().await?;
+    if form.next_field().await?.is_some() {
+        return Err(invalid_form());
+    }
+    let mime = infer::get(&bytes)
+        .map(|kind| kind.mime_type())
+        .filter(|mime| {
+            matches!(
+                *mime,
+                "image/jpeg" | "image/png" | "image/webp" | "image/gif"
+            )
+        })
+        .ok_or_else(|| ApiError::bad_request("cover must be a JPEG, PNG, WebP, or GIF image"))?;
+    library.replace_cover(&id, bytes.to_vec(), mime).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 // PATCH /api/books/{id} ------------------------------------------------------

@@ -1845,14 +1845,28 @@ mod tests {
             ("OEBPS/font.woff", b"wOFF font data"),
         ]);
         let (book, issues) = parse_with_diagnostics(&bytes).unwrap();
-        assert!(book.images.is_empty());
-        assert!(!book.chapters[0].content.contains("src="));
+        assert_eq!(book.images.len(), 2);
+        for (idx, (reference, data)) in [
+            ("truncated.png", b"\x89PNG\r\n\x1a\n".as_slice()),
+            ("zero.png", zero_size_png.as_slice()),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(book.images[idx].bytes, data);
+            assert_eq!(book.images[idx].mime, "image/png");
+            assert!(
+                book.chapters[0]
+                    .content
+                    .contains(&format!("src=\"image:{idx}\""))
+            );
+            assert!(issues.iter().any(|d| {
+                d.reason == "compatibility-undeclared-raster-image"
+                    && d.reference.as_deref() == Some(reference)
+            }));
+        }
+        assert_eq!(book.chapters[0].content.matches("src=").count(), 2);
         assert!(!book.chapters[0].content.contains("color: red"));
-        assert!(
-            !issues
-                .iter()
-                .any(|d| d.reason == "compatibility-undeclared-raster-image")
-        );
         assert!(
             issues
                 .iter()
@@ -1862,8 +1876,6 @@ mod tests {
             "absent.png",
             "active.jpg",
             "vector.jpg",
-            "truncated.png",
-            "zero.png",
             "undeclared.css",
             "font.woff",
         ] {

@@ -14,7 +14,7 @@ newtype can make the "this is already-escaped/sanitized HTML" invariant explicit
 | image `src` surgery | `library.rs::image_ids_in_html` / `annotate_image_dimensions` | **hand-rolled string scanning** |
 | wenku8 guest plugin | `plugins/wenku8-plugin/src/lib.rs` | **hand-rolled scanning** (`content_div`, `strip_contentdp`, `html_to_text`, `decode_entities`, `parse_toc`, …) |
 | reader/wiki/bangumi/hello guest plugins | — | JSON API only, no HTML |
-| imgdim | `mandara-formats/src/imgdim.rs` | binary header sniffing, out of scope |
+| raster image inspection | EPUB import, image storage, and image-source plugins | uses `infer` and `imagesize`, out of scope |
 
 So the "hand-rolled HTML" surface is three places: `htmlize.rs` (text→HTML
 construction), the host-side `annotate_*` string surgery, and the wenku8 guest.

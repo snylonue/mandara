@@ -71,5 +71,6 @@ scraper = "0.27"
 wasmtime = "48"
 mime = "0.3"
 imagesize = { version = "0.15", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+infer = { version = "0.22", default-features = false }
 url = "2.5"
 zip = "3.0"

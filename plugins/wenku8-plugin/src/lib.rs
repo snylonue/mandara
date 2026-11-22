@@ -611,22 +611,6 @@ fn collect_image_urls(inner: &str) -> Vec<String> {
 // Image storage
 // ---------------------------------------------------------------------------
 
-/// Sniff the mime type of image bytes (the store wants a stable value;
-/// the CDN's content-type is not always present).
-fn sniff_mime(b: &[u8]) -> Option<&'static str> {
-    if b.starts_with(&[0xFF, 0xD8]) {
-        Some("image/jpeg")
-    } else if b.starts_with(&[0x89, b'P', b'N', b'G']) {
-        Some("image/png")
-    } else if b.starts_with(b"GIF8") {
-        Some("image/gif")
-    } else if b.len() > 12 && &b[0..4] == b"RIFF" && &b[8..12] == b"WEBP" {
-        Some("image/webp")
-    } else {
-        None
-    }
-}
-
 /// Download one remote image and hand the bytes to the host's
 /// content-addressed image store; returns a figure with its local URL and
 /// intrinsic dimensions. `None` on any failure — callers fall back to the
@@ -641,12 +625,18 @@ fn store_image_figure(config: &[ConfigValue], url: &str) -> Option<String> {
         return Some(html);
     }
     let (_, body) = http_get(config, url, "").ok()?;
-    if body.is_empty() {
+    let mime = infer::get(&body)?.mime_type();
+    if !matches!(
+        mime,
+        "image/jpeg" | "image/png" | "image/webp" | "image/gif"
+    ) {
         return None;
     }
-    let mime = sniff_mime(&body)?;
     let id = mandara::plugin::store::store_image(&body, mime);
-    let html = figure_html(&format!("/api/images/{id}"), &body);
+    let html = figure_html(
+        &format!("/api/images/{id}"),
+        imagesize::blob_size(&body).ok(),
+    );
     // Cache only successfully stored images; quota/backend errors are non-fatal.
     if mandara::plugin::state::set(&key, html.as_bytes()).is_err() {
         mandara::plugin::store::log("Wenku8 image cache write failed");
@@ -657,7 +647,7 @@ fn store_image_figure(config: &[ConfigValue], url: &str) -> Option<String> {
 /// Render stored plate images, retaining remote URLs when downloads fail.
 fn stored_image_list(config: &[ConfigValue], urls: &[String]) -> String {
     urls.iter()
-        .map(|url| store_image_figure(config, url).unwrap_or_else(|| figure_html(url, &[])))
+        .map(|url| store_image_figure(config, url).unwrap_or_else(|| figure_html(url, None)))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -747,9 +737,9 @@ fn escape_html(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
-/// Render image markup with dimensions from the already downloaded bytes.
-fn figure_html(url: &str, bytes: &[u8]) -> String {
-    let dimensions = imagesize::blob_size(bytes)
+/// Render image markup, with dimensions when the image was downloaded.
+fn figure_html(url: &str, dimensions: Option<imagesize::ImageSize>) -> String {
+    let dimensions = dimensions
         .map(|size| format!(" width=\"{}\" height=\"{}\"", size.width, size.height))
         .unwrap_or_default();
     format!(
@@ -810,7 +800,7 @@ fn prose_to_html_with_images(
                         };
                         if let Some(url) = urls.get(idx) {
                             let local = stored.entry(url.clone()).or_insert_with(|| {
-                                render_image(url).unwrap_or_else(|| figure_html(url, &[]))
+                                render_image(url).unwrap_or_else(|| figure_html(url, None))
                             });
                             out.push_str(local);
                             out.push('\n');
@@ -1209,7 +1199,7 @@ mod tests {
     use super::*;
 
     fn prose_to_html(text: &str, urls: &[String]) -> String {
-        prose_to_html_with_images(text, || urls.to_vec(), |url| Some(figure_html(url, &[])))
+        prose_to_html_with_images(text, || urls.to_vec(), |url| Some(figure_html(url, None)))
     }
 
     #[test]
@@ -1243,7 +1233,7 @@ mod tests {
                 downloads.push(url.to_string());
                 Some(figure_html(
                     &format!("/api/images/{}", downloads.len()),
-                    &[],
+                    None,
                 ))
             },
         );
@@ -1263,7 +1253,7 @@ mod tests {
             || vec!["https://a/shared.jpg".into(); 2],
             |_| {
                 downloads += 1;
-                Some(figure_html("/api/images/shared", &[]))
+                Some(figure_html("/api/images/shared", None))
             },
         );
         assert_eq!(downloads, 1);
@@ -1308,20 +1298,11 @@ mod tests {
             || vec!["https://a/1.jpg".into(), "https://a/2.jpg".into()],
             |url| {
                 downloads.push(url.to_string());
-                Some(figure_html(url, &[]))
+                Some(figure_html(url, None))
             },
         );
         assert_eq!(downloads, ["https://a/1.jpg", "https://a/2.jpg"]);
         assert!(out.contains("（插图007）"));
-    }
-
-    #[test]
-    fn sniffs_image_mimes() {
-        assert_eq!(sniff_mime(&[0xFF, 0xD8, 1, 2]), Some("image/jpeg"));
-        assert_eq!(sniff_mime(&[0x89, b'P', b'N', b'G']), Some("image/png"));
-        assert_eq!(sniff_mime(b"GIF89a"), Some("image/gif"));
-        assert_eq!(sniff_mime(b"<html>"), None);
-        assert_eq!(sniff_mime(&[]), None);
     }
 
     #[test]

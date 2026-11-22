@@ -460,14 +460,21 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Serve the stored cover image bytes (extracted from an uploaded
-         *     epub). Unauthenticated on purpose: `<img>` elements cannot send
+         * Serve the stored cover image bytes (uploaded by a user or extracted
+         *     from an EPUB). Unauthenticated on purpose: `<img>` elements cannot send
          *     the Authorization header, and book ids are unguessable uuids
          *     (same capability-like model as share tokens). Books without a
          *     stored cover answer 404 so callers fall back to a placeholder.
          */
         get: operations["getBookCover"];
-        put?: never;
+        /**
+         * Upload or replace the book cover (metadata creator or admin)
+         * @description Accepts one JPEG, PNG, WebP, or GIF file, subject to the server's
+         *     overall request body limit. The server detects the media type from
+         *     the file bytes without decoding the image. The uploaded image takes
+         *     precedence over a remote cover URL and is readable like an EPUB cover.
+         */
+        put: operations["putBookCover"];
         post?: never;
         delete?: never;
         options?: never;
@@ -2273,7 +2280,10 @@ export interface operations {
     };
     getBookCover: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Optional cache-busting revision; does not select a cover version. */
+                v?: number;
+            };
             header?: never;
             path: {
                 /** @description Book (metadata) id */
@@ -2292,6 +2302,47 @@ export interface operations {
                     "image/*": string;
                 };
             };
+            404: components["responses"]["NotFound"];
+        };
+    };
+    putBookCover: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Book (metadata) id */
+                id: components["parameters"]["BookId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /** Format: binary */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Cover saved */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Missing, malformed, oversized, or unsupported image upload */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Error"];
+                    "text/plain": string;
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
         };
     };
