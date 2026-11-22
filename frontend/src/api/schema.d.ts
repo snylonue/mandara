@@ -1116,8 +1116,8 @@ export interface components {
              */
             content_mode: "chapters" | "file";
             /**
-             * @description Retained original file bytes (`data/files/`, served by
-             *     `GET /api/files/{id}/download`). null = plugin chapter-mode
+             * @description Metadata for the retained original bytes served by
+             *     `GET /api/files/{id}/download`. null = plugin chapter-mode
              *     files and uploads made before original retention.
              */
             original?: {

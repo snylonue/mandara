@@ -3,7 +3,7 @@ use diesel::QueryDsl as _;
 
 async fn fixture() -> Fixture {
     let f = Fixture::new().await;
-    f.sql("INSERT INTO books (id,title,cover_url,cover,cover_mime) VALUES ('book','示例','https://example.test/cover.png',X'89504E47','image/png'),('other-book','其他书',NULL,NULL,NULL);
+    f.sql("INSERT INTO books (id,title,cover_url) VALUES ('book','示例','https://example.test/cover.png'),('other-book','其他书',NULL);
         INSERT INTO book_files (id,book_id,source,external_id,format,visibility,owner_id,chapter_count,label) VALUES
         ('a','book','local','a','epub','private','user',1,'精校版'),
         ('b','book','书源乙','b','plugin','public',NULL,1,'在线版'),
@@ -12,6 +12,11 @@ async fn fixture() -> Fixture {
         ('unselected','book','local','unselected','txt','public','user',1,''),
         ('different','other-book','local','different','txt','public','user',1,'');
         INSERT INTO chapters (file_id,idx,title,content) VALUES ('a',0,'插图','<p>版本甲</p>'),('b',0,'序章','<p>版本乙</p>');").await;
+    f.state
+        .library()
+        .replace_cover("book", b"\x89PNG", "image/png")
+        .await
+        .unwrap();
     f
 }
 

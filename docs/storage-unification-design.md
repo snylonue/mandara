@@ -1,5 +1,8 @@
 # Unified book storage format design
 
+This is the original design. The filesystem layout below has since been
+replaced by the [shared object store](../README.md#binary-storage-and-upgrades).
+
 Status: **approved 2026-08-24** — owner decisions recorded in §7:
 (1) originals on disk (`data/files/`); (2) reparse is an upgrade-time
 **manual migration command** (no HTTP endpoint); (3) converted text

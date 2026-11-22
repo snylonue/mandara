@@ -17,7 +17,6 @@
 //! visible to every logged-in user. Plugin content is always public.
 
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context as _;
@@ -103,7 +102,8 @@ fn source_ext(ext: Option<&serde_json::Value>) -> Result<BookExt, ApiError> {
 // Diesel translation (docs/sql-refactor-plan.md): module-wide traits so
 // individual functions stay readable; only the async RunQueryDsl is
 // imported (the sync one would be ambiguous on execute/first/load).
-use super::files::{self, detect_format, sha256_hex};
+use super::blobs::{BlobStore, sha256_hex};
+use super::files::{self, detect_format};
 use super::images::DbImageStore;
 use crate::db::DieselDb;
 use crate::schema;
@@ -220,7 +220,7 @@ enum PlannedFill {
 pub struct Library<'a> {
     diesel_db: &'a DieselDb,
     plugins: Arc<PluginRegistry>,
-    files_dir: &'a Path,
+    blobs: &'a BlobStore,
     images: Arc<DbImageStore>,
     downloads: Arc<super::downloads::Downloads>,
 }
@@ -229,14 +229,14 @@ impl<'resources> Library<'resources> {
     pub fn new(
         diesel_db: &'resources DieselDb,
         plugins: Arc<PluginRegistry>,
-        files_dir: &'resources Path,
+        blobs: &'resources BlobStore,
         images: Arc<DbImageStore>,
         downloads: Arc<super::downloads::Downloads>,
     ) -> Self {
         Self {
             diesel_db,
             plugins,
-            files_dir,
+            blobs,
             images,
             downloads,
         }
@@ -250,12 +250,12 @@ impl<'resources> Library<'resources> {
     fn queue_download(&self, file: &FileMeta) {
         let db = self.diesel_db.clone();
         let plugins = Arc::clone(&self.plugins);
-        let files_dir = self.files_dir.to_path_buf();
+        let blobs = self.blobs.clone();
         let images = Arc::clone(&self.images);
         let downloads = Arc::clone(&self.downloads);
         let file = file.clone();
         tokio::spawn(async move {
-            let library = Library::new(&db, plugins, &files_dir, images, downloads);
+            let library = Library::new(&db, plugins, &blobs, images, downloads);
             if let Err(error) = library.download_chapters(&file).await {
                 warn!(file = %file.id, %error, "background chapter download failed");
             }
@@ -448,9 +448,7 @@ impl<'resources> Library<'resources> {
         let label = format!("{source} 下载");
         // Cache the fetched bytes as the file's original: the source may
         // disappear later; download/reparse should not depend on it.
-        let original =
-            files::store_original(self.files_dir, file_id, format.as_ref(), &book_file.bytes)
-                .await?;
+        let original = files::store_original(self.blobs, format.as_ref(), &book_file.bytes).await?;
 
         // Rewrite the virtual row into a stored file: self-contained
         // (no content indirection), real format/toc/chapter count.
@@ -1167,6 +1165,10 @@ impl<'resources> Library<'resources> {
             ext.apply_override(o);
         }
         ext.sanitize()?;
+        let cover_sha256 = match &parsed.cover {
+            Some(cover) => Some(self.blobs.put(&cover.bytes).await?),
+            None => None,
+        };
         diesel::insert_into(schema::books::table)
             .values((
                 schema::books::created_at.eq(chrono::Utc::now()),
@@ -1184,7 +1186,7 @@ impl<'resources> Library<'resources> {
                     .cover_url
                     .clone()
                     .or_else(|| parsed.cover_url.clone())),
-                schema::books::cover.eq(parsed.cover.as_ref().map(|c| c.bytes.clone())),
+                schema::books::cover_sha256.eq(cover_sha256),
                 schema::books::cover_mime.eq(parsed.cover.as_ref().map(|c| c.mime.clone())),
                 schema::books::ext.eq(&ext),
                 schema::books::created_by.eq(owner_id),
@@ -1201,10 +1203,11 @@ impl<'resources> Library<'resources> {
         book_id: &str,
         cover: &mandara_formats::CoverImage,
     ) -> Result<(), ApiError> {
+        let digest = self.blobs.put(&cover.bytes).await?;
         diesel::update(schema::books::table.find(book_id))
-            .filter(schema::books::cover.is_null())
+            .filter(schema::books::cover_sha256.is_null())
             .set((
-                schema::books::cover.eq(cover.bytes.clone()),
+                schema::books::cover_sha256.eq(digest),
                 schema::books::cover_mime.eq(cover.mime.clone()),
             ))
             .execute(&mut self.diesel_db.get().await?)
@@ -1216,12 +1219,13 @@ impl<'resources> Library<'resources> {
     pub async fn replace_cover(
         &self,
         book_id: &str,
-        bytes: Vec<u8>,
+        bytes: &[u8],
         mime: &str,
     ) -> Result<(), ApiError> {
+        let digest = self.blobs.put(bytes).await?;
         let updated = diesel::update(schema::books::table.find(book_id))
             .set((
-                schema::books::cover.eq(bytes),
+                schema::books::cover_sha256.eq(digest),
                 schema::books::cover_mime.eq(mime),
             ))
             .execute(&mut self.diesel_db.get().await?)
@@ -1234,23 +1238,28 @@ impl<'resources> Library<'resources> {
 
     /// The stored cover image of a metadata entry (bytes, mime), if any.
     pub async fn get_cover(&self, book_id: &str) -> Result<Option<(Vec<u8>, String)>, ApiError> {
-        let row: Option<(Option<Vec<u8>>, Option<String>)> = schema::books::table
+        let row: Option<(Option<String>, Option<String>)> = schema::books::table
             .find(book_id)
-            .select((schema::books::cover, schema::books::cover_mime))
+            .select((schema::books::cover_sha256, schema::books::cover_mime))
             .first(&mut self.diesel_db.get().await?)
             .await
             .optional()?;
-        Ok(row.and_then(|(bytes, mime)| match (bytes, mime) {
-            (Some(bytes), Some(mime)) if !bytes.is_empty() => Some((bytes, mime)),
-            _ => None,
-        }))
+        let Some((Some(digest), Some(mime))) = row else {
+            return Ok(None);
+        };
+        Ok(self
+            .blobs
+            .get(&digest)
+            .await?
+            .filter(|bytes| !bytes.is_empty())
+            .map(|bytes| (bytes, mime)))
     }
 
     pub async fn get_original(
         &self,
         file: &FileMeta,
     ) -> Result<Option<(Vec<u8>, String)>, ApiError> {
-        files::get_original(self.files_dir, file).await
+        files::get_original(self.blobs, file).await
     }
 
     /// Store an uploaded file (chapters + TOC) under the given metadata
@@ -1272,8 +1281,7 @@ impl<'resources> Library<'resources> {
         let file_id = uuid::Uuid::new_v4().simple().to_string();
         let format = detect_format(filename);
         let toc_json = serde_json::to_string(&parsed.toc).unwrap_or_else(|_| "[]".into());
-        let original =
-            files::store_original(self.files_dir, &file_id, format.as_ref(), bytes).await?;
+        let original = files::store_original(self.blobs, format.as_ref(), bytes).await?;
 
         let mut tx = self.diesel_db.get().await?;
         diesel::insert_into(schema::book_files::table)
@@ -2224,30 +2232,13 @@ impl<'resources> Library<'resources> {
     }
 
     pub async fn delete_file(&self, id: &str) -> Result<(), ApiError> {
-        // Delete the row first: if that fails (e.g. 404), the retained
-        // original is untouched. Only after the row is gone is the disk
-        // file removed — a leftover disk file without a row is harmless
-        // garbage, whereas a row without its bytes breaks the file.
-        // Read the retained-original extension before deleting the row: the
-        // disk cleanup needs it ringside, and the row is gone afterwards.
-        let orig_ext: Option<Option<String>> = schema::book_files::table
-            .find(id)
-            .select(schema::book_files::orig_ext)
-            .first(&mut self.diesel_db.get().await?)
-            .await
-            .optional()?;
+        // A blob may still be referenced by another edition or an image.
+        // Only unlink the logical file; object reclamation is separate.
         let deleted = diesel::delete(schema::book_files::table.find(id))
             .execute(&mut self.diesel_db.get().await?)
             .await?;
         if deleted == 0 {
             return Err(ApiError::not_found("file"));
-        }
-        if let Some(Some(ext)) = orig_ext
-            && let Err(e) =
-                tokio::fs::remove_file(files::original_path(self.files_dir, id, &ext)).await
-            && e.kind() != std::io::ErrorKind::NotFound
-        {
-            warn!(file = %id, ext = %ext, error = %e, "failed to remove original");
         }
         Ok(())
     }
@@ -2364,14 +2355,14 @@ impl<'resources> Library<'resources> {
         if start {
             let db = self.diesel_db.clone();
             let plugins = Arc::clone(&self.plugins);
-            let files_dir = self.files_dir.to_path_buf();
+            let blobs = self.blobs.clone();
             let images = Arc::clone(&self.images);
             let downloads = Arc::clone(&self.downloads);
             let writer_downloads = Arc::clone(&downloads);
             tokio::spawn(async move {
                 // Joining also releases waiters when the writer panics.
                 let result = tokio::spawn(async move {
-                    let library = Library::new(&db, plugins, &files_dir, images, writer_downloads);
+                    let library = Library::new(&db, plugins, &blobs, images, writer_downloads);
                     if book_file {
                         library.load_book_file(&file).await
                     } else {
@@ -2633,26 +2624,26 @@ async fn store_parsed_images(
 /// the new chapter count. Returns (reparsed, failed).
 pub async fn reparse_originals(
     db: &DieselDb,
-    files_dir: &Path,
+    blobs: &BlobStore,
     images: &DbImageStore,
 ) -> anyhow::Result<(usize, usize)> {
-    let rows: Vec<(String, String)> = schema::book_files::table
+    let rows: Vec<(String, String, String)> = schema::book_files::table
         .filter(schema::book_files::orig_ext.is_not_null())
         .order(schema::book_files::created_at.asc())
-        .select((schema::book_files::id, schema::book_files::orig_ext))
-        .load::<(String, Option<String>)>(&mut db.get().await?)
-        .await?
-        .into_iter()
-        .map(|(id, ext)| (id, ext.unwrap_or_default()))
-        .collect::<Vec<_>>();
+        .select((
+            schema::book_files::id,
+            schema::book_files::orig_ext.assume_not_null(),
+            schema::book_files::orig_sha256.assume_not_null(),
+        ))
+        .load(&mut db.get().await?)
+        .await?;
     let mut ok = 0usize;
     let mut failed = 0usize;
-    for (file_id, ext) in rows {
-        let path = files::original_path(files_dir, &file_id, &ext);
-        let bytes = match tokio::fs::read(&path).await {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                warn!(file = %file_id, path = %path.display(), error = %e, "reparse: original unreadable");
+    for (file_id, ext, digest) in rows {
+        let bytes = match blobs.get(&digest).await {
+            Ok(Some(bytes)) => bytes,
+            result => {
+                warn!(file = %file_id, %digest, error = ?result.err(), "reparse: original unreadable");
                 failed += 1;
                 continue;
             }
@@ -2724,7 +2715,7 @@ mod tests {
     struct TestLibrary {
         db: DieselDb,
         plugins: Arc<PluginRegistry>,
-        files_dir: std::path::PathBuf,
+        blobs: BlobStore,
         images: Arc<DbImageStore>,
         downloads: Arc<super::super::downloads::Downloads>,
     }
@@ -2733,13 +2724,13 @@ mod tests {
         fn new(
             db: DieselDb,
             plugins: Arc<PluginRegistry>,
-            files_dir: std::path::PathBuf,
+            blobs: BlobStore,
             images: Arc<DbImageStore>,
         ) -> Self {
             Self {
                 db,
                 plugins,
-                files_dir,
+                blobs,
                 images,
                 downloads: Arc::default(),
             }
@@ -2748,7 +2739,7 @@ mod tests {
             Library::new(
                 &self.db,
                 self.plugins.clone(),
-                &self.files_dir,
+                &self.blobs,
                 self.images.clone(),
                 self.downloads.clone(),
             )
@@ -2764,7 +2755,8 @@ mod tests {
         let path = dir.path().join("library.db");
         crate::db::run_migrations(&path).await.unwrap();
         let db = crate::db::connect_diesel(&path).unwrap();
-        let images = DbImageStore::new(db.clone(), dir.path().join("files"));
+        let blobs = BlobStore::new(dir.path().join("files"));
+        let images = DbImageStore::new(db.clone(), blobs.clone());
         let runtime = Arc::new(
             mandara_plugin::PluginRuntime::new(
                 mandara_plugin::FetchPolicy::default(),
@@ -2793,12 +2785,7 @@ mod tests {
             .set_config("fixture", serde_json::json!({"site-name": "示例"}))
             .await
             .unwrap();
-        let resources = Arc::new(TestLibrary::new(
-            db,
-            plugins,
-            dir.path().join("files"),
-            images,
-        ));
+        let resources = Arc::new(TestLibrary::new(db, plugins, blobs, images));
         let library = resources.library();
         let book = SourceBook {
             id: "hello-1".into(),
@@ -3354,7 +3341,8 @@ mod tests {
         let path = dir.path().join("library.db");
         crate::db::run_migrations(&path).await.unwrap();
         let db = crate::db::connect_diesel(&path).unwrap();
-        let images = DbImageStore::new(db.clone(), dir.path().join("files"));
+        let blobs = BlobStore::new(dir.path().join("files"));
+        let images = DbImageStore::new(db.clone(), blobs.clone());
         let runtime = Arc::new(
             mandara_plugin::PluginRuntime::new(
                 mandara_plugin::FetchPolicy::default(),
@@ -3363,7 +3351,7 @@ mod tests {
             .unwrap(),
         );
         let plugins = Arc::new(PluginRegistry::load(&db, runtime, vec![]).await.unwrap());
-        let resources = TestLibrary::new(db.clone(), plugins, dir.path().join("files"), images);
+        let resources = TestLibrary::new(db.clone(), plugins, blobs, images);
         let library = resources.library();
         let mut book = SourceBook {
             id: "opaque-volume-alpha".into(),
@@ -3510,7 +3498,7 @@ mod tests {
             }],
             toc: vec![],
         };
-        let images = DbImageStore::new(db.clone(), dir.path().to_path_buf());
+        let images = DbImageStore::new(db.clone(), BlobStore::new(dir.path().join("files")));
         store_parsed_images(&images, &mut parsed).await.unwrap();
 
         // Both placeholders rewritten to the canonical reference form.
@@ -3533,7 +3521,6 @@ mod tests {
         assert_eq!(rows.len(), 2);
         assert!(rows.iter().all(|(_, _, size)| *size > 0));
         for row in &rows {
-            assert!(dir.path().join("images").join(&row.0).exists());
             let id = ImageId::from_sha256_hex(row.0.clone()).unwrap();
             let (bytes, mime) = images.get(&id).await.unwrap().unwrap();
             assert_eq!(mime, row.1);

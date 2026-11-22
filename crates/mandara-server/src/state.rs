@@ -2,19 +2,19 @@
 
 use crate::service::{
     Library,
+    blobs::BlobStore,
     downloads::Downloads,
     images::DbImageStore,
     plugins::{PluginRegistry, PluginService},
 };
 use crate::{auth::AuthService, db::DieselDb};
-use std::path::PathBuf;
 use std::sync::Arc;
 
 pub struct AppState {
     pub diesel_db: DieselDb,
     pub auth: AuthService,
     pub plugins: Arc<PluginRegistry>,
-    pub files_dir: PathBuf,
+    pub blobs: BlobStore,
     pub images: Arc<DbImageStore>,
     pub downloads: Arc<Downloads>,
 }
@@ -27,7 +27,7 @@ impl AppState {
         Library::new(
             &self.diesel_db,
             self.plugins.clone(),
-            &self.files_dir,
+            &self.blobs,
             self.images.clone(),
             self.downloads.clone(),
         )

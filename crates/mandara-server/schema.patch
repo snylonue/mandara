@@ -34,13 +34,12 @@
      }
  }
  
-@@ -28,11 +34,11 @@
+@@ -28,10 +34,10 @@
          description -> Nullable<Text>,
          cover_url -> Nullable<Text>,
          created_by -> Nullable<Text>,
 -        created_at -> Text,
 +        created_at -> diesel::sql_types::TimestamptzSqlite,
-         cover -> Nullable<Binary>,
          cover_mime -> Nullable<Text>,
          series_id -> Nullable<Text>,
 -        volume_no -> Integer,
@@ -48,7 +47,7 @@
          ext -> Text,
          meta_source -> Nullable<Text>,
          meta_external_id -> Nullable<Text>,
-@@ -42,10 +48,10 @@
+@@ -41,10 +47,10 @@
  diesel::table! {
      chapters (file_id, idx) {
          file_id -> Text,
@@ -61,7 +60,7 @@
      }
  }
  
-@@ -53,10 +59,10 @@
+@@ -52,10 +58,10 @@
      images (id) {
          id -> Text,
          mime -> Text,
@@ -76,7 +75,7 @@
      }
  }
  
-@@ -65,8 +71,8 @@
+@@ -71,8 +77,8 @@
          id -> Text,
          wasm_file -> Text,
          config -> Text,
@@ -87,7 +86,7 @@
      }
  }
  
-@@ -83,7 +89,7 @@
+@@ -89,7 +95,7 @@
          id -> Text,
          user_id -> Text,
          label -> Text,
@@ -96,7 +95,7 @@
      }
  }
  
-@@ -95,7 +101,7 @@
+@@ -101,7 +107,7 @@
          description -> Nullable<Text>,
          cover_url -> Nullable<Text>,
          created_by -> Nullable<Text>,
@@ -105,7 +104,7 @@
          ext -> Text,
          meta_source -> Nullable<Text>,
          meta_external_id -> Nullable<Text>,
-@@ -108,11 +114,13 @@
+@@ -114,11 +120,13 @@
          user_id -> Text,
          file_id -> Text,
          label -> Text,
@@ -124,7 +123,7 @@
 +        position_kind -> mandara_core::model::PositionKindMapping,
      }
  }
-@@ -120,12 +128,12 @@
+@@ -126,12 +134,12 @@
  diesel::table! {
      shares (token) {
          token -> Text,
@@ -140,7 +139,7 @@
      }
  }
  
-@@ -134,8 +142,8 @@
+@@ -140,8 +148,8 @@
          id -> Text,
          username -> Text,
          password_hash -> Text,

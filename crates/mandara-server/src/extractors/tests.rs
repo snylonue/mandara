@@ -15,12 +15,13 @@ use tower::ServiceExt as _;
 
 use super::{AdminUser, AuthenticatedUser};
 use crate::auth::AuthService;
-use crate::service::{images::DbImageStore, plugins::PluginRegistry};
+use crate::service::{blobs::BlobStore, images::DbImageStore, plugins::PluginRegistry};
 use crate::state::{AppState, St};
 use crate::test_support::tempdir;
 
 mod book_cover;
 mod chapter_retry;
+mod content_store;
 mod numbers;
 mod plugin_visibility;
 mod sessions;
@@ -55,8 +56,8 @@ impl Fixture {
             )
             .await
             .unwrap();
-        let files_dir = dir.path().join("files");
-        let images = DbImageStore::new(diesel_db.clone(), files_dir.clone());
+        let blobs = BlobStore::new(dir.path().join("files"));
+        let images = DbImageStore::new(diesel_db.clone(), blobs.clone());
         let runtime = Arc::new(
             mandara_plugin::PluginRuntime::new(
                 mandara_plugin::FetchPolicy::default(),
@@ -92,7 +93,7 @@ impl Fixture {
             diesel_db,
             auth: AuthService::new(true, SECRET, false),
             plugins,
-            files_dir,
+            blobs,
             images,
             downloads: Arc::default(),
         });

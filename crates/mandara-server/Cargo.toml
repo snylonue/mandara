@@ -41,6 +41,7 @@ percent-encoding = "2"
 diesel = { workspace = true }
 diesel-async = { workspace = true }
 
-[dev-dependencies]
 tempfile = "3"
+
+[dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

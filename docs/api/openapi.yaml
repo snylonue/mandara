@@ -2091,8 +2091,8 @@ components:
           enum: [chapters, file]
         original:
           description: |
-            Retained original file bytes (`data/files/`, served by
-            `GET /api/files/{id}/download`). null = plugin chapter-mode
+            Metadata for the retained original bytes served by
+            `GET /api/files/{id}/download`. null = plugin chapter-mode
             files and uploads made before original retention.
           type: object
           nullable: true

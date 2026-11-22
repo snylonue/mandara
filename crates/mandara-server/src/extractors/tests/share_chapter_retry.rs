@@ -134,10 +134,7 @@ async fn share_retries_enforce_membership_directory_and_token_lifetime() {
 async fn share_retries_reparse_retained_uploads_and_allow_retry_after_failure() {
     let f = Fixture::new().await;
     let text = "第一章 示例\n分享补下载的正文。\n";
-    let hash: String = <sha2::Sha256 as sha2::Digest>::digest(text.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let hash: String = crate::service::blobs::sha256_hex(text.as_bytes());
     f.sql(&format!("INSERT INTO books (id,title) VALUES ('book','示例');
         INSERT INTO book_files (id,book_id,source,external_id,format,visibility,owner_id,content_mode,chapter_count,orig_ext,orig_size,orig_sha256)
         VALUES ('upload','book','local','upload','txt','private','user','file',1,'txt',{},'{hash}');
@@ -148,11 +145,7 @@ async fn share_retries_reparse_retained_uploads_and_allow_retry_after_failure() 
         request(f.app(), "POST", retry, None, "").await.status(),
         StatusCode::INTERNAL_SERVER_ERROR
     );
-    let files = f.dir.path().join("files");
-    tokio::fs::create_dir_all(&files).await.unwrap();
-    tokio::fs::write(files.join("upload.txt"), text)
-        .await
-        .unwrap();
+    assert_eq!(f.state.blobs.put(text.as_bytes()).await.unwrap(), hash);
     // Making an original available must not turn a GET into implicit recovery.
     let read = "/api/shares/share/chapters/0";
     assert_eq!(

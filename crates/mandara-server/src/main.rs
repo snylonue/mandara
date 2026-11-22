@@ -23,7 +23,7 @@ use tokio::net::TcpListener;
 use tracing_subscriber::EnvFilter;
 
 use mandara_plugin::{FetchPolicy, PluginRuntime};
-use service::plugins::PluginRegistry;
+use service::{blobs::BlobStore, plugins::PluginRegistry};
 use state::AppState;
 
 #[tokio::main]
@@ -59,15 +59,17 @@ async fn main() -> anyhow::Result<()> {
     db::run_migrations(&cfg.db).await?;
     let diesel_db = db::connect_diesel(&cfg.db)?;
 
-    let files_dir = data_dir.join("files");
-    let images = service::images::DbImageStore::new(diesel_db.clone(), files_dir.clone());
+    let blobs = BlobStore::new(data_dir.join("files"));
+    service::blob_migration::migrate(&diesel_db, &blobs)
+        .await
+        .context("migrate legacy binary content")?;
+    let images = service::images::DbImageStore::new(diesel_db.clone(), blobs.clone());
 
     // One-shot upgrade migration (`--reparse-originals`): re-parse every
     // retained original with the current parser, then exit. Runs before
     // plugin loading — it needs neither wasm nor the HTTP stack.
     if cfg.reparse_originals {
-        let (ok, failed) =
-            service::library::reparse_originals(&diesel_db, &files_dir, &images).await?;
+        let (ok, failed) = service::library::reparse_originals(&diesel_db, &blobs, &images).await?;
         tracing::info!(reparsed = ok, failed, "reparse-originals finished");
         return Ok(());
     }
@@ -84,9 +86,6 @@ async fn main() -> anyhow::Result<()> {
     );
 
     // Load wasm plugins (the wasmtime engine needs no async runtime).
-    // The files dir backs the content-addressed image store that serves
-    // the plugins' `store-image` import.
-    tokio::fs::create_dir_all(&files_dir).await?;
     let runtime = Arc::new(PluginRuntime::new(fetch_policy, images.clone())?);
     let wasms = runtime.load_dir(&cfg.plugins_dir)?;
     tracing::info!(files = wasms.len(), "loaded wasm plugin files");
@@ -97,7 +96,7 @@ async fn main() -> anyhow::Result<()> {
         diesel_db,
         auth,
         plugins,
-        files_dir,
+        blobs,
         images,
         downloads: Arc::default(),
     });

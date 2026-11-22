@@ -114,10 +114,7 @@ async fn chapter_retry_enforces_auth_visibility_and_stored_directory_bounds() {
 async fn chapter_retry_uses_retained_uploads_and_can_retry_a_failed_download() {
     let fixture = Fixture::new().await;
     let text = "第一章 示例\n修复后的正文。\n";
-    let hash: String = <sha2::Sha256 as sha2::Digest>::digest(text.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect();
+    let hash: String = crate::service::blobs::sha256_hex(text.as_bytes());
     fixture.sql(&format!("INSERT INTO books (id, title) VALUES ('book', '示例');
         INSERT INTO book_files (id, book_id, source, external_id, format, visibility, owner_id, content_mode, chapter_count, orig_ext, orig_size, orig_sha256)
         VALUES ('upload', 'book', 'local', 'upload', 'txt', 'private', 'user', 'file', 1, 'txt', {}, '{hash}');
@@ -131,11 +128,10 @@ async fn chapter_retry_uses_retained_uploads_and_can_retry_a_failed_download() {
             .status(),
         StatusCode::INTERNAL_SERVER_ERROR
     );
-    let files = fixture.dir.path().join("files");
-    tokio::fs::create_dir_all(&files).await.unwrap();
-    tokio::fs::write(files.join("upload.txt"), text)
-        .await
-        .unwrap();
+    assert_eq!(
+        fixture.state.blobs.put(text.as_bytes()).await.unwrap(),
+        hash
+    );
     let response = request(fixture.app(), "POST", uri, Some(&token), "").await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = response_json(response).await;

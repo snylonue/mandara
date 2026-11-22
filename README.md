@@ -223,6 +223,21 @@ plugin loading, registration and the upload/read path.
 
 Copy `.env.example` to `.env` to override defaults.
 
+## Binary storage and upgrades
+
+Retained book files, local covers, and chapter images share one immutable
+SHA-256 object store at `files/<first-two-hex>/<sha256>` under
+`MANDARA_DATA_DIR`. SQLite keeps their references and metadata, including
+per-edition visibility. Back up the database and the `files/` directory together.
+
+Before upgrading, stop the old server and back up both. On startup the new
+server imports referenced originals and chapter images from their old paths
+and imports covers previously stored in SQLite. A verified object is published
+before the legacy copy is removed. If the migration reports a hash mismatch,
+restore the affected legacy file from backup and restart to resume. Unreferenced
+legacy files are left alone. Deleting an edition removes its reference, not the
+shared object; unreferenced objects are not automatically reclaimed.
+
 ## Data model & progress/share semantics
 
 ```

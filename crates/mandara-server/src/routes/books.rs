@@ -478,7 +478,7 @@ pub async fn put_book_cover(
             )
         })
         .ok_or_else(|| ApiError::bad_request("cover must be a JPEG, PNG, WebP, or GIF image"))?;
-    library.replace_cover(&id, bytes.to_vec(), mime).await?;
+    library.replace_cover(&id, &bytes, mime).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

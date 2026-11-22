@@ -235,8 +235,8 @@ pub struct FileMeta {
     pub created_at: DateTime<Utc>,
     /// Immutable loading operations selected at acquisition.
     pub content_mode: ContentMode,
-    /// Retained original file bytes (`data/files/{id}.{ext}`), when the
-    /// content came with one (uploads, plugin file-mode pulls). Enables
+    /// Reference to retained original bytes, when the content came with one
+    /// (uploads, plugin file-mode pulls). Enables
     /// `GET /api/files/{id}/download` and `--reparse-originals`.
     /// `None` = plugin chapter-mode files and pre-retention uploads.
     pub original: Option<OriginalInfo>,

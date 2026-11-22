@@ -35,13 +35,13 @@ diesel::table! {
         cover_url -> Nullable<Text>,
         created_by -> Nullable<Text>,
         created_at -> diesel::sql_types::TimestamptzSqlite,
-        cover -> Nullable<Binary>,
         cover_mime -> Nullable<Text>,
         series_id -> Nullable<Text>,
         volume_no -> BigInt,
         ext -> Text,
         meta_source -> Nullable<Text>,
         meta_external_id -> Nullable<Text>,
+        cover_sha256 -> Nullable<Text>,
     }
 }
 
@@ -63,6 +63,13 @@ diesel::table! {
         created_at -> diesel::sql_types::TimestamptzSqlite,
         width -> Nullable<BigInt>,
         height -> Nullable<BigInt>,
+    }
+}
+
+diesel::table! {
+    legacy_book_covers (book_id) {
+        book_id -> Text,
+        bytes -> Binary,
     }
 }
 
@@ -159,6 +166,7 @@ diesel::joinable!(book_files -> users (owner_id));
 diesel::joinable!(books -> series (series_id));
 diesel::joinable!(books -> users (created_by));
 diesel::joinable!(chapters -> book_files (file_id));
+diesel::joinable!(legacy_book_covers -> books (book_id));
 diesel::joinable!(plugin_state -> plugin_instances (instance_id));
 diesel::joinable!(reading_sessions -> users (user_id));
 diesel::joinable!(series -> users (created_by));
@@ -176,6 +184,7 @@ diesel::allow_tables_to_appear_in_same_query!(
     books,
     chapters,
     images,
+    legacy_book_covers,
     plugin_instances,
     plugin_state,
     reading_sessions,
