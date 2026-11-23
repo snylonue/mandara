@@ -166,9 +166,14 @@ async fn invalid_method_tokens_are_rejected() {
         let err = request(method, &server.url("/echo"), &[], None)
             .await
             .expect_err("invalid method must not be sent");
-        assert!(
-            matches!(err, FetchError::InvalidUrl(source) if source.to_string() == "invalid HTTP method")
-        );
+        assert!(matches!(err, FetchError::InvalidUrl));
+    }
+}
+
+#[tokio::test]
+async fn malformed_and_unsupported_urls_are_rejected() {
+    for url in ["not a URL", "file:///example"] {
+        assert!(matches!(get(url).await, Err(FetchError::InvalidUrl)));
     }
 }
 

@@ -7,7 +7,6 @@
 
 use std::time::Duration;
 
-use anyhow::Context as _;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Method, Url};
 use tracing::{info, warn};
@@ -82,9 +81,9 @@ pub struct FetchResponse {
 /// Transport-level outcome (the WIT `fetch-error` variant).
 #[derive(Debug, thiserror::Error)]
 pub enum FetchError {
-    /// Permanent: URL parse/protocol problem.
-    #[error("invalid URL or request: {0}")]
-    InvalidUrl(#[source] anyhow::Error),
+    /// Permanent: invalid HTTP method or URL.
+    #[error("invalid URL or request")]
+    InvalidUrl,
     /// Permanent: host policy rejected the URL. Never produced today —
     /// kept for WIT compat.
     #[error("request denied: {0}")]
@@ -100,7 +99,7 @@ pub enum FetchError {
     SizeLimit(u64),
     /// Transient-if-connect: DNS/TLS/connection problem.
     #[error("transport error: {0}")]
-    Transport(#[source] anyhow::Error),
+    Transport(#[source] reqwest::Error),
 }
 
 /// Headers the host manages itself; forwarding the plugin's own copies
@@ -135,13 +134,10 @@ impl HttpFetcher {
         let method = request
             .method
             .parse::<Method>()
-            .context("invalid HTTP method")
-            .map_err(FetchError::InvalidUrl)?;
-        let url = Url::parse(&request.url).map_err(|e| FetchError::InvalidUrl(e.into()))?;
+            .map_err(|_| FetchError::InvalidUrl)?;
+        let url = Url::parse(&request.url).map_err(|_| FetchError::InvalidUrl)?;
         if !matches!(url.scheme(), "http" | "https") {
-            return Err(FetchError::InvalidUrl(anyhow::anyhow!(
-                "expected an HTTP(S) URL"
-            )));
+            return Err(FetchError::InvalidUrl);
         }
         let log_url = format!("{}{}", url.origin().ascii_serialization(), url.path());
         let mut headers = HeaderMap::new();
@@ -191,7 +187,7 @@ impl HttpFetcher {
             } else if e.is_redirect() {
                 FetchError::RedirectLimit(MAX_REDIRECTS)
             } else {
-                FetchError::Transport(e.without_url().into())
+                FetchError::Transport(e.without_url())
             }
         };
         let mut response = request.send().await.map_err(transport_error)?;
