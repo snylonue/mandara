@@ -2178,6 +2178,18 @@ impl<'resources> Library<'resources> {
         Ok(row)
     }
 
+    /// Load a file the user is allowed to see.
+    pub async fn load_visible_file(&self, user: &User, id: &str) -> Result<FileMeta, ApiError> {
+        let file = self
+            .get_file(id)
+            .await?
+            .ok_or_else(|| ApiError::not_found("file"))?;
+        if !user.can_view_file(&file) {
+            return Err(ApiError::Forbidden);
+        }
+        Ok(file)
+    }
+
     pub async fn update_file(
         &self,
         id: &str,

@@ -11,7 +11,7 @@ use mandara_core::model::{BookMeta, ChapterMeta, FileMeta, TocNode, Visibility};
 
 use crate::error::ApiError;
 use crate::extractors::AuthenticatedUser;
-use crate::routes::{St, can_manage_file, load_visible_file};
+use crate::routes::St;
 
 #[derive(Serialize)]
 pub struct FileDetail {
@@ -28,14 +28,14 @@ pub async fn get_file(
     State(st): State<St>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let file = load_visible_file(&st, &user, &id).await?;
-    let chapters = st.library().chapter_titles(&file.id).await?;
-    let book = st
-        .library()
+    let library = st.library();
+    let file = library.load_visible_file(&user, &id).await?;
+    let chapters = library.chapter_titles(&file.id).await?;
+    let book = library
         .get_book(&file.book_id)
         .await?
         .ok_or_else(|| ApiError::not_found("book"))?;
-    let toc = st.library().file_toc(&file.id).await?;
+    let toc = library.file_toc(&file.id).await?;
     Ok(Json(FileDetail {
         file,
         book,
@@ -57,8 +57,9 @@ pub async fn get_chapter(
     State(st): State<St>,
     Path(path): Path<ChapterPath>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let file = load_visible_file(&st, &user, &path.id).await?;
-    Ok(Json(st.library().get_chapter(&file, path.idx).await?))
+    let library = st.library();
+    let file = library.load_visible_file(&user, &path.id).await?;
+    Ok(Json(library.get_chapter(&file, path.idx).await?))
 }
 
 // POST /api/files/{id}/chapters/{idx}/retry -------------------------------------
@@ -68,8 +69,9 @@ pub async fn retry_chapter(
     State(st): State<St>,
     Path(path): Path<ChapterPath>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let file = load_visible_file(&st, &user, &path.id).await?;
-    Ok(Json(st.library().retry_chapter(&file, path.idx).await?))
+    let library = st.library();
+    let file = library.load_visible_file(&user, &path.id).await?;
+    Ok(Json(library.retry_chapter(&file, path.idx).await?))
 }
 
 // GET /api/files/{id}/download ------------------------------------------------
@@ -83,9 +85,9 @@ pub async fn download_file(
     State(st): State<St>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let file = load_visible_file(&st, &user, &id).await?;
-    let (bytes, ext) = st
-        .library()
+    let library = st.library();
+    let file = library.load_visible_file(&user, &id).await?;
+    let (bytes, ext) = library
         .get_original(&file)
         .await?
         .ok_or_else(|| ApiError::not_found("original"))?;
@@ -97,8 +99,7 @@ pub async fn download_file(
     // Non-ASCII titles cannot round-trip through the ASCII `filename=`
     // parameter, so it is percent-encoded in `filename*` (RFC 5987) and
     // the ASCII fallback keeps only the extension-safe part.
-    let book = st
-        .library()
+    let book = library
         .get_book(&file.book_id)
         .await?
         .ok_or_else(|| ApiError::not_found("book"))?;
@@ -153,12 +154,12 @@ pub async fn patch_file(
     Path(id): Path<String>,
     Json(req): Json<PatchFile>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let file = load_visible_file(&st, &user, &id).await?;
-    if !can_manage_file(&user, &file) {
+    let library = st.library();
+    let file = library.load_visible_file(&user, &id).await?;
+    if !user.can_manage_file(&file) {
         return Err(ApiError::Forbidden);
     }
-    let updated = st
-        .library()
+    let updated = library
         .update_file(&id, req.visibility, req.label.as_deref())
         .await?;
     Ok(Json(updated))
@@ -176,11 +177,12 @@ pub async fn rebuild_file_content(
     State(st): State<St>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let file = load_visible_file(&st, &user, &id).await?;
-    if !can_manage_file(&user, &file) {
+    let library = st.library();
+    let file = library.load_visible_file(&user, &id).await?;
+    if !user.can_manage_file(&file) {
         return Err(ApiError::Forbidden);
     }
-    let updated = st.library().rebuild_file_content(&file).await?;
+    let updated = library.rebuild_file_content(&file).await?;
     Ok(Json(updated))
 }
 
@@ -191,10 +193,11 @@ pub async fn delete_file(
     State(st): State<St>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let file = load_visible_file(&st, &user, &id).await?;
-    if !can_manage_file(&user, &file) {
+    let library = st.library();
+    let file = library.load_visible_file(&user, &id).await?;
+    if !user.can_manage_file(&file) {
         return Err(ApiError::Forbidden);
     }
-    st.library().delete_file(&id).await?;
+    library.delete_file(&id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

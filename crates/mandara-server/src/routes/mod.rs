@@ -18,36 +18,8 @@ use std::path::Path;
 use tower_http::cors::CorsLayer;
 use tower_http::trace::TraceLayer;
 
-use mandara_core::model::{FileMeta, User, Visibility};
-
-use crate::error::ApiError;
-
 /// Re-exported so submodules can write `use crate::routes::St`.
 pub use crate::state::St;
-
-pub fn can_view_file(user: &User, file: &FileMeta) -> bool {
-    user.role == mandara_core::model::Role::Admin
-        || file.visibility == Visibility::Public
-        || file.owner_id.as_deref() == Some(user.id.as_str())
-}
-
-pub fn can_manage_file(user: &User, file: &FileMeta) -> bool {
-    user.role == mandara_core::model::Role::Admin
-        || file.owner_id.as_deref() == Some(user.id.as_str())
-}
-
-/// Load a file the user is allowed to see.
-pub async fn load_visible_file(st: &St, user: &User, id: &str) -> Result<FileMeta, ApiError> {
-    let file = st
-        .library()
-        .get_file(id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("file"))?;
-    if !can_view_file(user, &file) {
-        return Err(ApiError::Forbidden);
-    }
-    Ok(file)
-}
 
 // Router -------------------------------------------------------------------
 

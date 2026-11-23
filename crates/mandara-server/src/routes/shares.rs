@@ -22,7 +22,7 @@ use mandara_core::model::{
 
 use crate::error::ApiError;
 use crate::extractors::AuthenticatedUser;
-use crate::routes::{St, can_manage_file, load_visible_file};
+use crate::routes::St;
 use crate::rows::SHARE_COLUMNS;
 use crate::schema::{book_files, sessions, share_files, shares, users};
 
@@ -91,11 +91,12 @@ pub async fn create_share(
     Path(file_id): Path<String>,
     Json(req): Json<CreateShare>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let file = load_visible_file(&st, &user, &file_id).await?;
+    let library = st.library();
+    let file = library.load_visible_file(&user, &file_id).await?;
     // Private files are shareable by their owner (or admins) only; public
     // files (e.g. plugin catalogs) may be shared by any viewer.
     let shareable_by_viewer = file.visibility == Visibility::Public && file.owner_id.is_none();
-    if !can_manage_file(&user, &file) && !shareable_by_viewer {
+    if !user.can_manage_file(&file) && !shareable_by_viewer {
         return Err(ApiError::Forbidden);
     }
 
@@ -113,13 +114,13 @@ pub async fn create_share(
         ));
     }
     for id in &file_ids {
-        let selected = load_visible_file(&st, &user, id).await?;
+        let selected = library.load_visible_file(&user, id).await?;
         if selected.book_id != file.book_id {
             return Err(ApiError::bad_request(
                 "selected files must belong to the same book",
             ));
         }
-        if !can_manage_file(&user, &selected)
+        if !user.can_manage_file(&selected)
             && !(selected.visibility == Visibility::Public && selected.owner_id.is_none())
         {
             return Err(ApiError::Forbidden);

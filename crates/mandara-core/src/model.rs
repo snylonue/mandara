@@ -140,6 +140,16 @@ impl User {
     pub fn can_manage_book_metadata(&self, book: &BookMeta) -> bool {
         self.role == Role::Admin || book.created_by.as_deref() == Some(self.id.as_str())
     }
+
+    /// Public files are visible to any user; private files require management access.
+    pub fn can_view_file(&self, file: &FileMeta) -> bool {
+        file.visibility == Visibility::Public || self.can_manage_file(file)
+    }
+
+    /// Only the file's owner or an administrator can manage it.
+    pub fn can_manage_file(&self, file: &FileMeta) -> bool {
+        self.role == Role::Admin || file.owner_id.as_deref() == Some(self.id.as_str())
+    }
 }
 
 /// A series: metadata grouping for the volumes of one publication family

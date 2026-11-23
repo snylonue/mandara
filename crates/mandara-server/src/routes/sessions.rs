@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use crate::{
     error::ApiError,
     extractors::AuthenticatedUser,
-    routes::{St, load_visible_file},
+    routes::St,
     rows::{READING_SESSION_COLUMNS, SessionRow},
     schema::{reading_sessions, sessions},
 };
@@ -100,7 +100,7 @@ pub async fn list_file_sessions(
     State(st): State<St>,
     Path(file_id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
-    load_visible_file(&st, &user, &file_id).await?;
+    st.library().load_visible_file(&user, &file_id).await?;
     let rows = sessions::table
         .filter(sessions::user_id.eq(&user.id))
         .filter(sessions::file_id.eq(&file_id))
@@ -210,7 +210,7 @@ pub async fn update_progress(
     Json(req): Json<UpdatePosition>,
 ) -> Result<impl IntoResponse, ApiError> {
     let context = owned_session(&st, &user, &id).await?;
-    let file = load_visible_file(&st, &user, &file_id).await?;
+    let file = st.library().load_visible_file(&user, &file_id).await?;
     let old = load_progress(&st, &id, &file_id)
         .await?
         .map(ReadingProgress::try_from)
@@ -244,7 +244,7 @@ pub async fn sync_progress(
     if id == req.source_session_id {
         return Err(ApiError::bad_request("source and target must differ"));
     }
-    let file = load_visible_file(&st, &user, &file_id).await?;
+    let file = st.library().load_visible_file(&user, &file_id).await?;
     let source = load_progress(&st, &req.source_session_id, &file_id)
         .await?
         .ok_or_else(|| ApiError::not_found("source progress"))?;
