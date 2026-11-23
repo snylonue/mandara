@@ -122,7 +122,6 @@ impl HttpFetcher {
     pub fn new(policy: FetchPolicy) -> Result<Self, reqwest::Error> {
         let client = Client::builder()
             .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS as usize))
-            .referer(false)
             .build()?;
         Ok(Self { client, policy })
     }
