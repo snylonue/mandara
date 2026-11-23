@@ -152,6 +152,34 @@ async fn response_json(response: Response) -> Value {
 }
 
 #[tokio::test]
+async fn plugin_list_distinguishes_missing_wasm_from_loaded_metadata() {
+    let fixture = Fixture::with_plugin(true).await;
+    fixture
+        .sql("INSERT INTO plugin_instances (id, wasm_file, enabled) VALUES ('missing', 'missing.wasm', 1);")
+        .await;
+    let token = fixture.token("user", Role::User);
+    let response = request(fixture.app(), "GET", "/api/plugins", Some(&token), "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response_json(response).await;
+    let instances = body.as_array().unwrap();
+    assert_eq!(instances.len(), 2);
+    let by_id = |id: &str| instances.iter().find(|item| item["id"] == id).unwrap();
+    assert_eq!(by_id("fixture")["metadata_status"], "loaded");
+    assert_eq!(
+        by_id("missing"),
+        &json!({
+            "id": "missing",
+            "wasm_file": "missing.wasm",
+            "name": "missing.wasm",
+            "enabled": true,
+            "metadata_status": "failed",
+            "capabilities": [],
+            "source_info": {"kind": "", "id_kind": "", "id_hint": null, "search_hint": null},
+        })
+    );
+}
+
+#[tokio::test]
 async fn plugin_search_returns_the_catalog_envelope_for_an_empty_result() {
     let fixture = Fixture::with_plugin(true).await;
     fixture

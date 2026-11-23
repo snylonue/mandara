@@ -330,6 +330,11 @@ export function PluginsPage() {
                 <span className={`tag ${instance.enabled ? "tag-public" : ""}`}>
                   {instance.enabled ? t("plugin.enabled") : t("plugin.disabled")}
                 </span>
+                <span className={`tag ${instance.metadata_status === "failed" ? "tag-danger" : ""}`}>
+                  {instance.metadata_status === "loaded"
+                    ? t("plugin.metadataLoaded")
+                    : t("plugin.metadataFailed")}
+                </span>
               </div>
               <div className="row-actions">
                 <button

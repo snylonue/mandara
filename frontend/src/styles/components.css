@@ -308,6 +308,12 @@
   white-space: nowrap;
 }
 
+.tag.tag-danger {
+  background: var(--danger-dim);
+  border-color: var(--danger-line);
+  color: var(--danger);
+}
+
 a.tag:hover {
   border-color: var(--accent);
 }

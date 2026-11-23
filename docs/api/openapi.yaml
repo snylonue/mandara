@@ -2574,7 +2574,7 @@ components:
     PluginInstance:
       description: One registered plugin instance (source id = `id`)
       type: object
-      required: [id, wasm_file, name, enabled, capabilities, source_info]
+      required: [id, wasm_file, name, enabled, metadata_status, capabilities, source_info]
       properties:
         id:
           description: Source id used in `book_files.source`
@@ -2583,10 +2583,18 @@ components:
           description: Basename of the wasm component backing this instance
           type: string
         name:
-          description: Human-readable plugin name (from the plugin itself)
+          description: Human-readable plugin name, or `wasm_file` if metadata could not be read
           type: string
         enabled:
+          description: Persisted enable setting, independent of metadata status
           type: boolean
+        metadata_status:
+          description: >-
+            Whether the display name, capabilities, and interaction hints were
+            read successfully. On failure, the registration remains visible with
+            empty capabilities and interaction hints.
+          type: string
+          enum: [loaded, failed]
         capabilities:
           description: >-
             Subset of [declare, search, lookup, identify, content, book-file].

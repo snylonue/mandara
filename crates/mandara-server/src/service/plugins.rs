@@ -28,8 +28,8 @@ use mandara_core::source::{
     SourceBook, SourceBookFile, SourceChapter, SourceDeclaredContent, SourceSeries,
 };
 use mandara_plugin::{
-    BookEntry, CompiledPlugin, ConfigErrors, ConfigField, ConfigKind, PluginInstance,
-    PluginRuntime, SourceInfo, validate_config,
+    BookEntry, CompiledPlugin, ConfigErrors, ConfigKind, PluginInstance, PluginRuntime, SourceInfo,
+    validate_config,
 };
 
 use crate::error::ApiError;
@@ -122,16 +122,10 @@ impl TryFrom<mandara_plugin::SearchResult> for SearchResponse {
     }
 }
 
-/// Plugin information read in a registered instance context.
-struct PluginInfo {
-    instance: PluginInstance,
-    /// Human-readable plugin name.
+/// Guest metadata needed to display a registered instance.
+struct InstanceMetadata {
     name: String,
-    /// Declared capabilities (policy keyed off this list).
     capabilities: Vec<String>,
-    /// Configuration schema (validation + value conversion).
-    schema: Vec<ConfigField>,
-    /// Interaction hints for the frontend (`source-info` export).
     source_info: SourceInfo,
 }
 
@@ -152,13 +146,21 @@ pub struct InstanceInfo {
     pub wasm_file: String,
     pub name: String,
     pub enabled: bool,
+    pub metadata_status: MetadataStatus,
     pub capabilities: Vec<String>,
     /// Frontend interaction hints (`source-info`), serialized for the UI.
     pub source_info: SourceInfoView,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MetadataStatus {
+    Loaded,
+    Failed,
+}
+
 /// A serializable view of the WIT `source-info` record.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Default, Serialize)]
 pub struct SourceInfoView {
     /// `"search"` | `"manual-id"` | `"browse"` | `""` = capability default.
     pub kind: String,
@@ -341,68 +343,58 @@ impl PluginService<'_> {
         self.registry.wasm_by_file.get(wasm_file).cloned()
     }
 
-    async fn plugin_info(&self, row: &InstanceRow) -> Result<PluginInfo, ApiError> {
+    async fn instance_metadata(&self, row: &InstanceRow) -> Result<InstanceMetadata, ApiError> {
         let instance = self.instance(row).await?;
         let runtime = &self.registry.runtime;
-        Ok(PluginInfo {
+        Ok(InstanceMetadata {
             name: runtime.name(&instance).await?,
             capabilities: runtime.capabilities(&instance).await?,
-            schema: runtime.config_schema(&instance).await?,
             source_info: runtime.source_info(&instance).await?,
-            instance,
         })
     }
 
-    async fn info(&self, row: &InstanceRow) -> InstanceInfo {
-        let wasm = match self.plugin_info(row).await {
-            Ok(info) => Some(info),
+    async fn instance_info(&self, row: &InstanceRow) -> InstanceInfo {
+        let (name, metadata_status, capabilities, source_info) = match self
+            .instance_metadata(row)
+            .await
+        {
+            Ok(metadata) => (
+                metadata.name,
+                MetadataStatus::Loaded,
+                metadata.capabilities,
+                SourceInfoView::from(&metadata.source_info),
+            ),
             Err(error) => {
-                tracing::warn!(instance = %row.id, %error, "could not read plugin information");
-                None
+                tracing::warn!(instance = %row.id, %error, "could not read plugin display metadata");
+                (
+                    row.wasm_file.clone(),
+                    MetadataStatus::Failed,
+                    Vec::new(),
+                    SourceInfoView::default(),
+                )
             }
         };
         InstanceInfo {
             id: row.id.clone(),
             wasm_file: row.wasm_file.clone(),
-            name: wasm
-                .as_ref()
-                .map(|w| w.name.clone())
-                .unwrap_or_else(|| row.wasm_file.clone()),
+            name,
             enabled: row.enabled,
-            capabilities: wasm
-                .as_ref()
-                .map(|w| w.capabilities.clone())
-                .unwrap_or_default(),
-            source_info: wasm
-                .as_ref()
-                .map(|w| SourceInfoView::from(&w.source_info))
-                .unwrap_or_else(|| SourceInfoView {
-                    kind: String::new(),
-                    id_kind: String::new(),
-                    id_hint: None,
-                    search_hint: None,
-                }),
+            metadata_status,
+            capabilities,
+            source_info,
         }
     }
 
     /// All instances in creation order.
     pub async fn infos(&self) -> Result<Vec<InstanceInfo>, ApiError> {
         Ok(stream::iter(self.rows().await?)
-            .map(|row| async move { self.info(&row).await })
+            .map(|row| async move { self.instance_info(&row).await })
             .buffered(8)
             .collect()
             .await)
     }
 
     // ---- instance management (admin) -------------------------------------
-
-    fn validate(
-        &self,
-        wasm: &PluginInfo,
-        input: &serde_json::Value,
-    ) -> Result<serde_json::Value, ApiError> {
-        Ok(validate_config(&wasm.schema, input)?)
-    }
 
     /// Register an instance before executing plugin code. Configuration is
     /// empty until saved through the configuration endpoint.
@@ -449,7 +441,7 @@ impl PluginService<'_> {
         let instance = self.bind_instance(&row)?;
         instances.insert(row.id.clone(), instance);
         drop(instances);
-        Ok(self.info(&row).await)
+        Ok(self.instance_info(&row).await)
     }
 
     /// Delete an instance only after removing its content items (409 otherwise).
@@ -496,7 +488,7 @@ impl PluginService<'_> {
             .row(id)
             .await?
             .ok_or_else(|| ApiError::not_found("plugin instance"))?;
-        Ok(self.info(&row).await)
+        Ok(self.instance_info(&row).await)
     }
 
     /// Validate and store an instance's configuration.
@@ -509,8 +501,9 @@ impl PluginService<'_> {
             .row(id)
             .await?
             .ok_or_else(|| ApiError::not_found("plugin instance"))?;
-        let wasm = self.plugin_info(&row).await?;
-        let config = self.validate(&wasm, &config)?;
+        let instance = self.instance(&row).await?;
+        let schema = self.registry.runtime.config_schema(&instance).await?;
+        let config = validate_config(&schema, &config)?;
         use diesel::ExpressionMethods as _;
         use diesel::QueryDsl as _;
         use diesel_async::RunQueryDsl as _;
@@ -519,7 +512,7 @@ impl PluginService<'_> {
             .get(id)
             .cloned()
             .ok_or_else(|| ApiError::not_found("plugin instance"))?;
-        if !wasm.instance.same_registration(&current) {
+        if !instance.same_registration(&current) {
             return Err(ApiError::bad_request(
                 "plugin instance changed while saving configuration",
             ));
@@ -534,7 +527,7 @@ impl PluginService<'_> {
             .row(id)
             .await?
             .ok_or_else(|| ApiError::not_found("plugin instance"))?;
-        Ok(self.info(&row).await)
+        Ok(self.instance_info(&row).await)
     }
 
     /// The config schema plus the current values, for the admin form.
@@ -546,9 +539,9 @@ impl PluginService<'_> {
             .row(id)
             .await?
             .ok_or_else(|| ApiError::not_found("plugin instance"))?;
-        let wasm = self.plugin_info(&row).await?;
-        let fields = wasm
-            .schema
+        let instance = self.instance(&row).await?;
+        let schema = self.registry.runtime.config_schema(&instance).await?;
+        let fields = schema
             .iter()
             .map(|f| ConfigFieldView {
                 key: f.key.clone(),
@@ -575,15 +568,18 @@ impl PluginService<'_> {
 
     // ---- capability-gated calls ------------------------------------------
 
-    fn requires_cap(&self, wasm: &PluginInfo, cap: &str) -> Result<(), ApiError> {
-        if wasm.capabilities.iter().any(|c| c == cap) {
-            Ok(())
-        } else {
-            Err(ApiError::bad_request(format!(
-                "plugin `{}` does not support `{cap}`",
-                wasm.name
-            )))
-        }
+    async fn supports(
+        &self,
+        instance: &PluginInstance,
+        capability: &str,
+    ) -> Result<bool, ApiError> {
+        Ok(self
+            .registry
+            .runtime
+            .capabilities(instance)
+            .await?
+            .iter()
+            .any(|declared| declared == capability))
     }
 
     /// `require_enabled` gates sync/browse/import/identify; reading content
@@ -628,15 +624,14 @@ impl PluginService<'_> {
         if !row.enabled || self.wasm(&row.wasm_file).is_none() {
             return Ok(None);
         }
-        let wasm = self.plugin_info(&row).await?;
-        if !wasm.capabilities.iter().any(|c| c == "declare") {
+        let instance = self.instance(&row).await?;
+        if !self.supports(&instance, "declare").await? {
             return Ok(None);
         }
-        self.requires_cap(&wasm, "declare")?;
         let declared = self
             .registry
             .runtime
-            .declare(&wasm.instance)
+            .declare(&instance)
             .await?
             .unwrap_or_default();
         Ok(Some(DeclaredCatalog {
@@ -711,12 +706,12 @@ impl PluginService<'_> {
         id: &str,
         reference: &str,
     ) -> Result<Option<Vec<mandara_plugin::host::ContentOption>>, ApiError> {
-        let row = self
-            .row(id)
-            .await?
-            .ok_or_else(|| ApiError::not_found("plugin instance"))?;
-        self.requires_cap(&self.plugin_info(&row).await?, "content-list")?;
         let instance = self.instance_for_call(id, true).await?;
+        if !self.supports(&instance, "content-list").await? {
+            return Err(ApiError::bad_request(format!(
+                "plugin instance `{id}` does not support `content-list`"
+            )));
+        }
         Ok(self
             .registry
             .runtime
@@ -761,20 +756,17 @@ impl PluginService<'_> {
         file_hash: Sha256Digest,
     ) -> Result<Option<(String, SourceBook)>, ApiError> {
         for row in self.rows().await? {
-            if !row.enabled {
+            if !row.enabled || self.wasm(&row.wasm_file).is_none() {
                 continue;
             }
-            let Some(_) = self.wasm(&row.wasm_file) else {
-                continue;
-            };
-            let wasm = self.plugin_info(&row).await?;
-            if !wasm.capabilities.iter().any(|c| c == "identify") {
+            let instance = self.instance(&row).await?;
+            if !self.supports(&instance, "identify").await? {
                 continue;
             }
             if let Some(book) = self
                 .registry
                 .runtime
-                .identify_upload(&wasm.instance, filename, &file_hash)
+                .identify_upload(&instance, filename, &file_hash)
                 .await?
             {
                 return Ok(Some((row.id, book)));

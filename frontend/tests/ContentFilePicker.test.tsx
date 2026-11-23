@@ -9,7 +9,8 @@ import type { PluginContentOption, PluginInstance } from "../src/types";
 
 vi.mock("../src/api", async (original) => ({ ...await original<typeof import("../src/api")>(), api: vi.fn() }));
 const source: PluginInstance = { id: "novelia", wasm_file: "novelia.wasm", name: "Novelia", enabled: true,
-  capabilities: ["search", "lookup", "content", "book-file", "content-list"] };
+  metadata_status: "loaded", capabilities: ["search", "lookup", "content", "book-file", "content-list"],
+  source_info: { kind: "", id_kind: "" } };
 const options: PluginContentOption[] = [
   { id: "wenku-volume:series:encoded-file", title: "第一卷 100%.epub", available: true },
   { id: "wenku-volume:series:other-file", title: "第二卷.txt", available: true },

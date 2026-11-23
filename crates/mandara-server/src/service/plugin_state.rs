@@ -324,6 +324,38 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn configuration_and_catalog_do_not_require_display_metadata() {
+        let (_dir, db) = fixture().await;
+        let registry = service(&db).await;
+        let plugins = registry.service(&db);
+        // The fixture's name export traps if this write fails; config-schema and declare do not write it.
+        db.get()
+            .await
+            .unwrap()
+            .batch_execute(
+                "CREATE TRIGGER reject_plugin_name_probe BEFORE INSERT ON plugin_state
+                 WHEN NEW.instance_id = 'first' AND NEW.key = 'demo:metadata-called'
+                 BEGIN SELECT RAISE(ABORT, 'reject metadata probe'); END;",
+            )
+            .await
+            .unwrap();
+
+        let (fields, config) = plugins.config_schema("first").await.unwrap();
+        assert!(fields.iter().any(|field| field.key == "site-name"));
+        assert_eq!(config, serde_json::json!({}));
+        let info = plugins
+            .set_config("first", serde_json::json!({"site-name": "测试站点"}))
+            .await
+            .unwrap();
+        assert!(matches!(
+            info.metadata_status,
+            super::super::plugins::MetadataStatus::Failed
+        ));
+        let catalog = plugins.declared_catalog("first").await.unwrap().unwrap();
+        assert!(catalog.books[0].book.title.contains("测试站点"));
+    }
+
+    #[tokio::test]
     async fn service_binds_instance_state_and_unregister_cascades() {
         let (_dir, db) = fixture().await;
         let registry = service(&db).await;

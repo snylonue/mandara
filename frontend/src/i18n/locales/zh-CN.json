@@ -304,6 +304,8 @@
     "noInstances": "还没有注册任何实例。",
     "enabled": "已启用",
     "disabled": "已停用",
+    "metadataLoaded": "插件信息已读取",
+    "metadataFailed": "插件信息读取失败",
     "enable": "启用",
     "disable": "停用",
     "resync": "重新同步",

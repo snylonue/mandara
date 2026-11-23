@@ -6,7 +6,8 @@ import { SourceSearchPane } from "../src/components/SourceSearch";
 import type { PluginInstance } from "../src/types";
 
 vi.mock("../src/api", async (original) => ({ ...await original<typeof import("../src/api")>(), api: vi.fn() }));
-const source: PluginInstance = { id: "bangumi", name: "bangumi", wasm_file: "test.wasm", enabled: true, capabilities: ["search", "lookup"] };
+const source: PluginInstance = { id: "bangumi", name: "bangumi", wasm_file: "test.wasm", enabled: true,
+  metadata_status: "loaded", capabilities: ["search", "lookup"], source_info: { kind: "", id_kind: "" } };
 const item = { kind: "book", id: "123", title: "示例书籍", authors: ["作者"], description: "一段很长的简介", book_id: null };
 beforeEach(() => { vi.clearAllMocks(); vi.mocked(api).mockResolvedValue({ total: 1, items: [item] }); });
 function pane(instances = [source]) {
