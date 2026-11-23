@@ -87,7 +87,7 @@ interface http {
     /// Transport-level outcome. Application-level statuses (404, ...)
     /// are *not* errors — the plugin inspects `response.status`.
     variant fetch-error {
-        invalid-url(string),      // permanent: URL parse/protocol problem
+        invalid-url,              // permanent: invalid HTTP method or URL
         denied(string),           // permanent: host policy rejected the URL
         redirect-limit(u32),      // permanent: too many redirects
         timeout(u64),             // transient: took longer than the cap

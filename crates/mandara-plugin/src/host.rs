@@ -222,9 +222,7 @@ impl mandara::plugin::http::Host for HostState {
                 final_url: resp.final_url,
             }),
             Err(e) => Err(match e {
-                e @ http_fetch::FetchError::InvalidUrl => {
-                    mandara::plugin::http::FetchError::InvalidUrl(e.to_string())
-                }
+                http_fetch::FetchError::InvalidUrl => mandara::plugin::http::FetchError::InvalidUrl,
                 http_fetch::FetchError::Denied(m) => mandara::plugin::http::FetchError::Denied(m),
                 http_fetch::FetchError::RedirectLimit(n) => {
                     mandara::plugin::http::FetchError::RedirectLimit(n)

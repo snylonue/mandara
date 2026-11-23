@@ -1,8 +1,8 @@
-// Plugin protocol v14: book-scoped content choices for explicit file selection.
+// Plugin protocol v15: invalid HTTP requests no longer carry error details.
 // Plugins adapt upstream data and define opaque, stable IDs.
 // Metadata/content source selection belongs exclusively to the host.
 
-package mandara:plugin@0.14.0;
+package mandara:plugin@0.15.0;
 
 /// Shared types between mandara and plugins.
 interface types {
@@ -248,8 +248,8 @@ interface http {
     /// Transport-level outcome. Application-level statuses (404, ...) are
     /// *not* errors — the plugin inspects `response.status`.
     variant fetch-error {
-        /// Permanent: URL parse/protocol problem.
-        invalid-url(string),
+        /// Permanent: invalid HTTP method or URL.
+        invalid-url,
         /// Permanent: host policy rejected the URL/scheme/address.
         denied(string),
         /// Permanent: too many redirect hops (host cap).

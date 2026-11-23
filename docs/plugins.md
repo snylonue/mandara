@@ -128,9 +128,9 @@ fn cached_index(key: &str, fetch: impl FnOnce() -> Result<Vec<u8>, String>)
 // state::delete("chapter-index:123")?;
 ```
 
-Protocol v0.14.0 adds the required `list-content` export. Rebuild all guests
-with `./scripts/build-plugins.sh`; unsupported sources return `none`. Rebuilding
-does not deploy components to `data/plugins/` automatically.
+Protocol v0.15.0 removes the string payload from `http.fetch`'s `invalid-url`
+error. Rebuild all guests with `./scripts/build-plugins.sh` and redeploy the
+components to `data/plugins/`; older builds are not compatible.
 
 ## Lifecycle
 
@@ -188,7 +188,7 @@ does not deploy components to `data/plugins/` automatically.
 ## Interface (WIT)
 
 Interface file: `crates/mandara-plugin/wit/mandara.wit`, world
-`mandara:plugin/mandara-plugin@0.14.0`. Every export is **required**
+`mandara:plugin/mandara-plugin@0.15.0`. Every export is **required**
 (the WIT parser has no optional exports) — unsupported features return
 `none`/empty and are declared via `capabilities()`:
 
@@ -234,7 +234,7 @@ interface http {
     }
     record response { status: u16, headers: list<header>, body: list<u8>, final-url: string }
     variant fetch-error {
-        invalid-url(string), denied(string), redirect-limit(u32),
+        invalid-url, denied(string), redirect-limit(u32),
         timeout(u64), size-limit(u64), transport(string),
     }
     fetch: func(request: request) -> result<response, fetch-error>;
@@ -350,8 +350,8 @@ I/O does not consume fuel, and calls have **no aggregate wall-clock
 deadline**. `MANDARA_PLUGIN_FETCH_TIMEOUT_MS` (default 30 s) caps each
 individual HTTP request, not the sum of requests in an export. Wasmtime
 suspends guest execution while host I/O waits, and periodically yields during
-fuel-metered computation. The WIT functions stay synchronous from the guest's
-point of view; existing components do not need to be rebuilt.
+fuel-metered computation. Host-side scheduling does not change the guest
+calling convention: WIT functions still look synchronous to the guest.
 
 ### Chapter content: `text` vs `html`
 
