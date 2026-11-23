@@ -1596,8 +1596,7 @@ impl<'resources> Library<'resources> {
             .get_book(book_id)
             .await?
             .ok_or_else(|| ApiError::not_found("book"))?;
-        let owned = book.created_by.as_deref() == Some(user.id.as_str());
-        if !owned && user.role != mandara_core::model::Role::Admin {
+        if !user.can_manage_book_metadata(&book) {
             return Err(ApiError::Forbidden);
         }
 

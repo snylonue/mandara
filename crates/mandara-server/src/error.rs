@@ -189,17 +189,6 @@ impl From<crate::routes::auth::UsernameError> for ApiError {
         Self::invalid_input(e)
     }
 }
-impl From<axum::extract::multipart::MultipartError> for ApiError {
-    fn from(e: axum::extract::multipart::MultipartError) -> Self {
-        crate::routes::books::UploadError::from(e).into()
-    }
-}
-
-impl From<crate::routes::books::UploadError> for ApiError {
-    fn from(e: crate::routes::books::UploadError) -> Self {
-        Self::invalid_input(e)
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;

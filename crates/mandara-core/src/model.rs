@@ -40,8 +40,6 @@ impl std::ops::Deref for Authors {
 pub enum ModelError {
     #[error("unknown role")]
     Role,
-    #[error("unknown visibility")]
-    Visibility,
     #[error("unknown file format")]
     FileFormat,
     #[error("unknown content mode")]
@@ -113,14 +111,18 @@ impl std::fmt::Display for Visibility {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("visibility must be 'public' or 'private'")]
+pub struct VisibilityParseError;
+
 impl std::str::FromStr for Visibility {
-    type Err = ModelError;
+    type Err = VisibilityParseError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
         match s {
-            "private" => Ok(Visibility::Private),
-            "public" => Ok(Visibility::Public),
-            _ => Err(ModelError::Visibility),
+            "private" => Ok(Self::Private),
+            "public" => Ok(Self::Public),
+            _ => Err(VisibilityParseError),
         }
     }
 }
@@ -131,6 +133,13 @@ pub struct User {
     pub username: String,
     pub role: Role,
     pub created_at: DateTime<Utc>,
+}
+
+impl User {
+    /// Only the book's metadata creator or an administrator can manage it.
+    pub fn can_manage_book_metadata(&self, book: &BookMeta) -> bool {
+        self.role == Role::Admin || book.created_by.as_deref() == Some(self.id.as_str())
+    }
 }
 
 /// A series: metadata grouping for the volumes of one publication family

@@ -9,6 +9,16 @@ async fn acquire(
     fields: &[(&str, &str)],
     upload: bool,
 ) -> Response {
+    post_multipart(fixture, "/api/books", token, fields, upload).await
+}
+
+async fn post_multipart(
+    fixture: &Fixture,
+    uri: &str,
+    token: &str,
+    fields: &[(&str, &str)],
+    upload: bool,
+) -> Response {
     let boundary = "mandara-visibility-test";
     let mut body = String::new();
     for (name, value) in fields {
@@ -25,7 +35,7 @@ async fn acquire(
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/api/books")
+                .uri(uri)
                 .header(header::AUTHORIZATION, format!("Bearer {token}"))
                 .header(
                     header::CONTENT_TYPE,
@@ -36,6 +46,36 @@ async fn acquire(
         )
         .await
         .unwrap()
+}
+
+#[tokio::test]
+async fn file_attachment_uses_the_shared_multipart_extractor() {
+    let f = Fixture::new().await;
+    f.sql("INSERT INTO books(id,title,created_by) VALUES('book','书籍','user');")
+        .await;
+    let token = f.token("user", Role::User);
+    let uri = "/api/books/book/files";
+    for (field, value, error) in [
+        (
+            "visibility",
+            "invalid",
+            "visibility must be 'public' or 'private'",
+        ),
+        ("ext", "[]", "invalid JSON"),
+        ("ext", "{", "invalid JSON"),
+        ("authors", "{}", "invalid JSON"),
+    ] {
+        let response = post_multipart(&f, uri, &token, &[(field, value)], true).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response_json(response).await["error"], error);
+    }
+
+    let response = post_multipart(&f, uri, &token, &[("label", "  另一版本  ")], true).await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let file = response_json(response).await;
+    assert_eq!(file["book_id"], "book");
+    assert_eq!(file["visibility"], "private");
+    assert_eq!(file["label"], "另一版本");
 }
 
 #[tokio::test]

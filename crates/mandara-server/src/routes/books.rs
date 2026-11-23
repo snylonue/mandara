@@ -3,16 +3,16 @@
 //! files to an existing metadata entry.
 
 use axum::Json;
-use axum::extract::{Multipart, Path, Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use serde::{Deserialize, Serialize};
 
 use mandara_core::BookExt;
-use mandara_core::model::{BookMeta, Visibility};
+use mandara_core::model::Visibility;
 
 use crate::error::ApiError;
-use crate::extractors::AuthenticatedUser;
+use crate::extractors::{AuthenticatedUser, BookUpload, CoverUpload, ManageableBook, UploadFields};
 use crate::routes::series::SeriesBrief;
 use crate::routes::{ListParams, St};
 use crate::service::library::{AcquireContent, AcquireMetadata, BookEntry, MetadataOverrides};
@@ -23,53 +23,6 @@ use crate::service::library::{AcquireContent, AcquireMetadata, BookEntry, Metada
 pub struct AcquireResult {
     pub series: Option<SeriesBrief>,
     pub books: Vec<BookEntry>,
-}
-
-fn parse_visibility(value: Option<&str>, default: Visibility) -> Result<Visibility, ApiError> {
-    match value {
-        None => Ok(default),
-        Some("public") => Ok(Visibility::Public),
-        Some("private") => Ok(Visibility::Private),
-        Some(other) => Err(ApiError::bad_request(format!(
-            "visibility must be 'public' or 'private', got `{other}`"
-        ))),
-    }
-}
-
-/// Metadata fields of an addition form, besides the content itself.
-///
-/// The unified acquisition model (获取书籍 → 添加元数据): the *content*
-/// comes either from an uploaded `file` or from a plugin source
-/// (`plugin_source` + `plugin_book_id`); the *metadata* is attached via
-/// `book_id` (existing entry), taken from a plugin catalog
-/// (`meta_plugin_source` + `meta_plugin_book_id`, or the bare
-/// `plugin_source` when no plugin content was named), or generated
-/// automatically (parsed/identified). The two sources are independent:
-/// metadata may come from plugin A while the content comes from plugin
-/// B. `title`/`authors`/`description`/`cover_url` override the produced
-/// metadata (never applied when attaching).
-#[derive(Default)]
-struct UploadFields {
-    book_id: Option<String>,
-    plugin_source: Option<String>,
-    plugin_book_id: Option<String>,
-    /// Metadata source (a different plugin than the content source is
-    /// fine). When absent, the metadata resolves automatically unless
-    /// `plugin_source` named no content either (then it *is* the
-    /// metadata source — the self-describing single-plugin form).
-    meta_plugin_source: Option<String>,
-    meta_plugin_book_id: Option<String>,
-    title: Option<String>,
-    authors: Option<Vec<String>>,
-    description: Option<String>,
-    cover_url: Option<String>,
-    /// Extended metadata (JSON object; ISBN/publisher/…, see
-    /// `BookExt`). Overrides the parsed/plugin value per-key.
-    ext: Option<serde_json::Value>,
-    /// Metadata-only addition: create the entry without any content
-    /// (`AcquireContent::None`); `plugin_source` + `plugin_book_id` then
-    /// name the metadata source, manual fields describe it directly.
-    metadata_only: bool,
 }
 
 /// The fully resolved acquisition request: content source and metadata
@@ -170,116 +123,6 @@ impl<'a> AcquisitionRequest<'a> {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-pub enum UploadError {
-    #[error("multipart: {0}")]
-    Multipart(#[from] axum::extract::multipart::MultipartError),
-    #[error("authors must be a JSON string array: {0}")]
-    Authors(#[source] serde_json::Error),
-    #[error("`ext` must be a JSON object: {0}")]
-    Ext(#[source] serde_json::Error),
-}
-
-async fn field_text(field: axum::extract::multipart::Field<'_>) -> Result<String, UploadError> {
-    Ok(field.text().await?.trim().to_string())
-}
-
-/// Read a multipart addition form: `file` (optional — plugin sources
-/// supply the content without one), `visibility`, `label` and the
-/// optional metadata fields. Returns the raw parsed fields; the caller
-/// resolves them into an [`AcquisitionRequest`] in its own scope (where
-/// the borrowed buffers live). `None` as the file when the form has no
-/// `file` field (the content then comes from a plugin source).
-async fn read_upload(
-    mut multipart: Multipart,
-) -> Result<
-    (
-        UploadFields,
-        Option<(Vec<u8>, String)>,
-        Option<Visibility>,
-        String,
-    ),
-    ApiError,
-> {
-    let mut bytes: Option<Vec<u8>> = None;
-    let mut filename: Option<String> = None;
-    let mut visibility = None;
-    let mut label = String::new();
-    let mut fields = UploadFields::default();
-
-    while let Some(mut field) = multipart.next_field().await? {
-        match field.name() {
-            Some("file") => {
-                filename = field.file_name().map(|s| s.to_string());
-                let mut buf: Vec<u8> = Vec::new();
-                while let Some(chunk) = field.chunk().await? {
-                    buf.extend_from_slice(&chunk);
-                }
-                bytes = Some(buf);
-            }
-            Some("visibility") => {
-                let v = field_text(field).await?;
-                visibility = Some(parse_visibility(Some(&v), Visibility::Private)?);
-            }
-            Some("label") => label = field_text(field).await?,
-            Some("book_id") => fields.book_id = Some(field_text(field).await?),
-            Some("plugin_source") => fields.plugin_source = Some(field_text(field).await?),
-            Some("plugin_book_id") => fields.plugin_book_id = Some(field_text(field).await?),
-            Some("meta_plugin_source") => {
-                fields.meta_plugin_source = Some(field_text(field).await?)
-            }
-            Some("meta_plugin_book_id") => {
-                fields.meta_plugin_book_id = Some(field_text(field).await?)
-            }
-            Some("metadata_only") => fields.metadata_only = true,
-            Some("title") => fields.title = Some(field_text(field).await?),
-            Some("authors") => {
-                let raw = field_text(field).await?;
-                if !raw.is_empty() {
-                    fields.authors =
-                        Some(serde_json::from_str(&raw).map_err(UploadError::Authors)?);
-                }
-            }
-            Some("description") => {
-                let v = field_text(field).await?;
-                if !v.is_empty() {
-                    fields.description = Some(v);
-                }
-            }
-            Some("cover_url") => {
-                let v = field_text(field).await?;
-                if !v.is_empty() {
-                    fields.cover_url = Some(v);
-                }
-            }
-            Some("ext") => {
-                let raw = field_text(field).await?;
-                if !raw.is_empty() {
-                    let value: serde_json::Value =
-                        serde_json::from_str(&raw).map_err(UploadError::Ext)?;
-                    if !value.is_object() {
-                        return Err(ApiError::bad_request("`ext` must be a JSON object"));
-                    }
-                    fields.ext = Some(value);
-                }
-            }
-            Some(other) => {
-                // Unknown fields are ignored per the HTTP contract; log them
-                // so a typo'd field name (e.g. `visibilty`) is not silently
-                // dropped without trace.
-                tracing::debug!(field = other, "ignoring unknown upload field");
-            }
-            None => {}
-        }
-    }
-
-    let file = match (bytes, filename) {
-        (Some(bytes), filename) => Some((bytes, filename.unwrap_or_else(|| "book.unknown".into()))),
-        (None, _) => None,
-    };
-    Ok((fields, file, visibility, label))
-}
-
 /// Build the user-supplied metadata overrides from the parsed fields.
 /// Kept tiny on purpose: the mode resolution itself lives in
 /// [`AcquisitionRequest::resolve`].
@@ -322,9 +165,13 @@ pub async fn list_books(
 pub async fn upload_book(
     AuthenticatedUser(user): AuthenticatedUser,
     State(st): State<St>,
-    multipart: Multipart,
+    BookUpload {
+        fields,
+        file,
+        visibility,
+        label,
+    }: BookUpload,
 ) -> Result<impl IntoResponse, ApiError> {
-    let (fields, file, visibility, label) = read_upload(multipart).await?;
     let overrides = overrides(&fields)?;
     let request = AcquisitionRequest::resolve(&fields, &file, &overrides, visibility, label)?;
     let outcome = st
@@ -361,10 +208,14 @@ pub async fn attach_file(
     AuthenticatedUser(user): AuthenticatedUser,
     State(st): State<St>,
     Path(book_id): Path<String>,
-    multipart: Multipart,
+    BookUpload {
+        fields,
+        file,
+        visibility,
+        label,
+    }: BookUpload,
 ) -> Result<impl IntoResponse, ApiError> {
-    // The book itself must exist. Visibility of the new file follows the
-    // global upload rule: private unless the caller explicitly picks
+    // Visibility of the new file follows the global upload rule: private unless the caller explicitly picks
     // public (the old "most visible existing file" default could silently
     // publish a private library when attaching to a public book).
     st.library().files_of_book(&book_id, &user).await?;
@@ -372,7 +223,6 @@ pub async fn attach_file(
     // Only file content here — the target metadata is the URL's book. The
     // parsed request is still resolved (so a malformed combination fails
     // loudly), but its metadata mode is ignored in favour of `Attach`.
-    let (fields, file, visibility, label) = read_upload(multipart).await?;
     let overrides = overrides(&fields)?;
     let request = AcquisitionRequest::resolve(&fields, &file, &overrides, visibility, label)?;
     let some_file = match request.content {
@@ -408,12 +258,6 @@ pub async fn get_book(
     Ok(Json(st.library().get_book_entry(&id, &user).await?))
 }
 
-/// Check the caller may manage the book's metadata (its creator or admin).
-fn can_manage_metadata(user: &mandara_core::model::User, book: &BookMeta) -> bool {
-    user.role == mandara_core::model::Role::Admin
-        || book.created_by.as_deref() == Some(user.id.as_str())
-}
-
 // GET /api/books/{id}/cover --------------------------------------------------
 //
 // Serves the stored cover image bytes. Deliberately unauthenticated:
@@ -446,39 +290,11 @@ pub async fn get_book_cover(
 // PUT /api/books/{id}/cover --------------------------------------------------
 
 pub async fn put_book_cover(
-    AuthenticatedUser(user): AuthenticatedUser,
+    ManageableBook { id, .. }: ManageableBook,
     State(st): State<St>,
-    Path(id): Path<String>,
-    mut form: Multipart,
+    CoverUpload { bytes, mime }: CoverUpload,
 ) -> Result<StatusCode, ApiError> {
-    let library = st.library();
-    let book = library
-        .get_book(&id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("book"))?;
-    if !can_manage_metadata(&user, &book) {
-        return Err(ApiError::Forbidden);
-    }
-
-    let invalid_form = || ApiError::bad_request("expected one file field named `file`");
-    let field = form.next_field().await?.ok_or_else(invalid_form)?;
-    if field.name() != Some("file") || field.file_name().is_none() {
-        return Err(invalid_form());
-    }
-    let bytes = field.bytes().await?;
-    if form.next_field().await?.is_some() {
-        return Err(invalid_form());
-    }
-    let mime = infer::get(&bytes)
-        .map(|kind| kind.mime_type())
-        .filter(|mime| {
-            matches!(
-                *mime,
-                "image/jpeg" | "image/png" | "image/webp" | "image/gif"
-            )
-        })
-        .ok_or_else(|| ApiError::bad_request("cover must be a JPEG, PNG, WebP, or GIF image"))?;
-    library.replace_cover(&id, &bytes, mime).await?;
+    st.library().replace_cover(&id, &bytes, mime).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -502,19 +318,10 @@ pub struct PatchBook {
 }
 
 pub async fn patch_book(
-    AuthenticatedUser(user): AuthenticatedUser,
+    ManageableBook { id, user }: ManageableBook,
     State(st): State<St>,
-    Path(id): Path<String>,
     Json(req): Json<PatchBook>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let book = st
-        .library()
-        .get_book(&id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("book"))?;
-    if !can_manage_metadata(&user, &book) {
-        return Err(ApiError::Forbidden);
-    }
     // Series membership (assign / move / unassign) is orthogonal to the
     // metadata fields; both may be sent in one request.
     if req.series_id.is_some() || req.volume_no.is_some() {
@@ -559,18 +366,9 @@ pub async fn refresh_book(
 // every file of the book has been deleted explicitly (409 otherwise).
 
 pub async fn delete_book(
-    AuthenticatedUser(user): AuthenticatedUser,
+    ManageableBook { id, .. }: ManageableBook,
     State(st): State<St>,
-    Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let book = st
-        .library()
-        .get_book(&id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("book"))?;
-    if !can_manage_metadata(&user, &book) {
-        return Err(ApiError::Forbidden);
-    }
     st.library().delete_book(&id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

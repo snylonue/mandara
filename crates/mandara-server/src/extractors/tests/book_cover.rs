@@ -98,6 +98,45 @@ async fn only_metadata_owner_or_admin_can_upload_or_replace_a_cover() {
 }
 
 #[tokio::test]
+async fn book_mutations_reject_before_reading_the_body() {
+    async fn unexpected_body() -> Result<axum::body::Bytes, std::io::Error> {
+        panic!("book mutation polled the body before authorization");
+    }
+
+    let fixture = Fixture::new().await;
+    fixture
+        .sql("INSERT INTO books (id, title, created_by) VALUES ('book', 'Title', 'user');")
+        .await;
+    let owner = fixture.token("user", Role::User);
+    let other = fixture.token("other", Role::User);
+    for (method, suffix, content_type) in [
+        ("PUT", "/cover", "multipart/form-data; boundary=unused"),
+        ("PATCH", "", "application/json"),
+    ] {
+        for (id, token, expected) in [
+            ("book", None, StatusCode::UNAUTHORIZED),
+            ("book", Some(&other), StatusCode::FORBIDDEN),
+            ("missing", Some(&owner), StatusCode::NOT_FOUND),
+        ] {
+            let mut req = Request::builder()
+                .method(method)
+                .uri(format!("/api/books/{id}{suffix}"))
+                .header(header::CONTENT_TYPE, content_type);
+            if let Some(token) = token {
+                req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
+            }
+            let body = Body::from_stream(futures_util::stream::once(unexpected_body()));
+            let response = fixture
+                .app()
+                .oneshot(req.body(body).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), expected, "{method} {id}{suffix}");
+        }
+    }
+}
+
+#[tokio::test]
 async fn recognizes_all_supported_cover_formats_without_decoding() {
     let fixture = Fixture::new().await;
     fixture
@@ -138,18 +177,17 @@ async fn invalid_upload_leaves_existing_cover_unchanged() {
             .status(),
         StatusCode::NO_CONTENT
     );
-    for files in [
-        &[][..],
-        &[b"".as_slice()][..],
-        &[b"<svg/>".as_slice()][..],
-        &[GIF, GIF][..],
+    let invalid_form = "expected one file field named `file`";
+    let unsupported = "cover must be a JPEG, PNG, WebP, or GIF image";
+    for (files, error) in [
+        (&[][..], invalid_form),
+        (&[b"".as_slice()][..], unsupported),
+        (&[b"<svg/>".as_slice()][..], unsupported),
+        (&[GIF, GIF][..], invalid_form),
     ] {
-        assert_eq!(
-            put(fixture.app(), COVER, Some(&token), files)
-                .await
-                .status(),
-            StatusCode::BAD_REQUEST
-        );
+        let response = put(fixture.app(), COVER, Some(&token), files).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        assert_eq!(response_json(response).await["error"], error);
     }
     assert_cover(&fixture, GIF).await;
 }
