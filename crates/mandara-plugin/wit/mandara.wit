@@ -222,7 +222,7 @@ interface http {
 
     /// A request the plugin wants the host to perform.
     record request {
-        /// "GET", "POST", ... (host normalizes case).
+        /// A non-empty, case-sensitive HTTP method token, e.g. "GET" or "POST".
         method: string,
         /// Absolute http(s) URL.
         url: string,

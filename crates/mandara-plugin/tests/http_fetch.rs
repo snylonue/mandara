@@ -150,6 +150,29 @@ async fn post_body_and_method_are_sent() {
 }
 
 #[tokio::test]
+async fn method_tokens_keep_their_case() {
+    let server = common::MockServer::start(router());
+    let response = request("Custom-Method", &server.url("/echo"), &[], None)
+        .await
+        .unwrap();
+    let echoed: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+    assert_eq!(echoed["method"], "Custom-Method");
+}
+
+#[tokio::test]
+async fn invalid_method_tokens_are_rejected() {
+    let server = common::MockServer::start(router());
+    for method in ["", " GET ", "BAD METHOD"] {
+        let err = request(method, &server.url("/echo"), &[], None)
+            .await
+            .expect_err("invalid method must not be sent");
+        assert!(
+            matches!(err, FetchError::InvalidUrl(source) if source.to_string() == "invalid HTTP method")
+        );
+    }
+}
+
+#[tokio::test]
 async fn slow_source_hits_the_timeout_cap() {
     let server = common::MockServer::start(router());
     let p = FetchPolicy {

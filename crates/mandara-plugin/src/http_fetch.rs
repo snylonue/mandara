@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use anyhow::Context as _;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Method, Url};
 use tracing::{info, warn};
@@ -131,13 +132,11 @@ impl HttpFetcher {
             .timeout_ms
             .unwrap_or(self.policy.timeout_ms)
             .min(self.policy.timeout_ms);
-        let method = match request.method.trim() {
-            "" => Method::GET,
-            method => method
-                .to_ascii_uppercase()
-                .parse::<Method>()
-                .map_err(|e| FetchError::InvalidUrl(e.into()))?,
-        };
+        let method = request
+            .method
+            .parse::<Method>()
+            .context("invalid HTTP method")
+            .map_err(FetchError::InvalidUrl)?;
         let url = Url::parse(&request.url).map_err(|e| FetchError::InvalidUrl(e.into()))?;
         if !matches!(url.scheme(), "http" | "https") {
             return Err(FetchError::InvalidUrl(anyhow::anyhow!(
