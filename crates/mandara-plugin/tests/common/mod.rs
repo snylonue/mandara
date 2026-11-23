@@ -123,17 +123,30 @@ fn status_text(status: u16) -> &'static str {
 }
 
 #[derive(Default)]
-struct MemoryState(std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>);
+pub struct MemoryState(std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>);
+
+#[allow(dead_code)]
+impl MemoryState {
+    pub fn get_sync(&self, key: &str) -> Option<Vec<u8>> {
+        self.0.lock().unwrap().get(key).cloned()
+    }
+
+    pub fn set_sync(&self, key: &str, value: &[u8]) {
+        self.0.lock().unwrap().insert(key.into(), value.to_vec());
+    }
+}
+
+#[async_trait::async_trait]
 
 impl mandara_plugin::StateStore for MemoryState {
-    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, mandara_plugin::StateStoreError> {
-        Ok(self.0.lock().unwrap().get(key).cloned())
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, mandara_plugin::StateStoreError> {
+        Ok(self.get_sync(key))
     }
-    fn set(&self, key: &str, value: &[u8]) -> Result<(), mandara_plugin::StateStoreError> {
-        self.0.lock().unwrap().insert(key.into(), value.to_vec());
+    async fn set(&self, key: &str, value: &[u8]) -> Result<(), mandara_plugin::StateStoreError> {
+        self.set_sync(key, value);
         Ok(())
     }
-    fn delete(&self, key: &str) -> Result<bool, mandara_plugin::StateStoreError> {
+    async fn delete(&self, key: &str) -> Result<bool, mandara_plugin::StateStoreError> {
         Ok(self.0.lock().unwrap().remove(key).is_some())
     }
 }

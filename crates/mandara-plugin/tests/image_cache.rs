@@ -9,15 +9,16 @@ mod common;
 
 #[derive(Default)]
 struct Images(Mutex<usize>);
+#[async_trait::async_trait]
 impl ImageStore for Images {
-    fn store_image(&self, _: &[u8], mime: &str) -> Result<String, ImageStoreError> {
+    async fn store_image(&self, _: Vec<u8>, mime: String) -> Result<String, ImageStoreError> {
         assert_eq!(mime, "image/png");
         *self.0.lock().unwrap() += 1;
         Ok("a".repeat(64))
     }
 }
 
-fn check_cache(name: &str, id: &str) {
+async fn check_cache(name: &str, id: &str) {
     let requests = Arc::new(AtomicUsize::new(0));
     let invalid = Arc::new(AtomicBool::new(true));
     let hits = requests.clone();
@@ -61,13 +62,13 @@ fn check_cache(name: &str, id: &str) {
     let plugin = runtime
         .instance(name, compiled, config.clone(), state.clone())
         .unwrap();
-    let failed = runtime.get_chapter(&plugin, id, 0).unwrap().unwrap();
+    let failed = runtime.get_chapter(&plugin, id, 0).await.unwrap().unwrap();
     assert!(failed.content.contains(&server.url("/image.png")));
     assert!(!failed.content.contains("width="));
     assert_eq!(*images.0.lock().unwrap(), 0);
     invalid.store(false, Ordering::SeqCst);
     let before = requests.load(Ordering::SeqCst);
-    let first = runtime.get_chapter(&plugin, id, 0).unwrap().unwrap();
+    let first = runtime.get_chapter(&plugin, id, 0).await.unwrap().unwrap();
     assert!(
         first
             .content
@@ -80,7 +81,7 @@ fn check_cache(name: &str, id: &str) {
             .count(),
         2
     );
-    let cached = runtime.get_chapter(&plugin, id, 1).unwrap().unwrap();
+    let cached = runtime.get_chapter(&plugin, id, 1).await.unwrap().unwrap();
     assert_eq!(cached.content, first.content);
     assert_eq!(requests.load(Ordering::SeqCst) - before, 1);
     assert_eq!(*images.0.lock().unwrap(), 1);
@@ -90,24 +91,32 @@ fn check_cache(name: &str, id: &str) {
     let restored = runtime
         .instance(name, compiled.clone(), config.clone(), state)
         .unwrap();
-    let cached = runtime.get_chapter(&restored, id, 0).unwrap().unwrap();
+    let cached = runtime
+        .get_chapter(&restored, id, 0)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(cached.content, first.content);
     assert_eq!(requests.load(Ordering::SeqCst) - before, 1);
     let isolated = runtime
         .instance("other", compiled, config, common::state())
         .unwrap();
-    runtime.get_chapter(&isolated, id, 0).unwrap().unwrap();
+    runtime
+        .get_chapter(&isolated, id, 0)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(requests.load(Ordering::SeqCst) - before, 2);
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "requires built Wenku8 component"]
-fn compiled_guest_wenku8_image_cache() {
-    check_cache("wenku8", "wenku8:volume:1:1");
+async fn compiled_guest_wenku8_image_cache() {
+    check_cache("wenku8", "wenku8:volume:1:1").await;
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "requires built Novelia component"]
-fn compiled_guest_novelia_image_cache() {
-    check_cache("novelia", "web:syosetu:n1");
+async fn compiled_guest_novelia_image_cache() {
+    check_cache("novelia", "web:syosetu:n1").await;
 }

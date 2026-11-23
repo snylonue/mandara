@@ -75,9 +75,8 @@ async fn main() -> anyhow::Result<()> {
     }
 
     // Operational caps of every plugin's `fetch` import
-    // (MANDARA_PLUGIN_FETCH_* env vars). Plugins get plain network
-    // access; calls run on blocking threads, so a slow source never
-    // stalls a worker.
+    // (MANDARA_PLUGIN_FETCH_* env vars). Plugins get plain network access;
+    // Wasmtime suspends their execution while the async client waits.
     let fetch_policy = FetchPolicy::from_env();
     tracing::info!(
         timeout_ms = fetch_policy.timeout_ms,

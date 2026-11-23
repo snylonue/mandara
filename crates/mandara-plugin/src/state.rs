@@ -13,8 +13,9 @@ pub enum StateStoreError {
 
 /// A handle already bound to one instance. The guest cannot choose a namespace.
 /// Implementations make each operation atomic, with no multi-operation lock.
+#[async_trait::async_trait]
 pub trait StateStore: Send + Sync {
-    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, StateStoreError>;
-    fn set(&self, key: &str, value: &[u8]) -> Result<(), StateStoreError>;
-    fn delete(&self, key: &str) -> Result<bool, StateStoreError>;
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, StateStoreError>;
+    async fn set(&self, key: &str, value: &[u8]) -> Result<(), StateStoreError>;
+    async fn delete(&self, key: &str) -> Result<bool, StateStoreError>;
 }

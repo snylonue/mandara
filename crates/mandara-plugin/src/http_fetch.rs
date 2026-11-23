@@ -1,31 +1,15 @@
 //! Outbound HTTP for plugins.
 //!
-//! One import (`http.fetch`) backed by a synchronous ureq 3 client — the
-//! host provides plain network access (every host is reachable, no
-//! destination policy; outbound requests honor the standard proxy
-//! environment variables):
-//!
-//! - **Timeout**: overall deadline = `min(requested,
-//!   MANDARA_PLUGIN_FETCH_TIMEOUT_MS)` (default 30 s).
-//! - **Size**: response bodies are capped
-//!   (`MANDARA_PLUGIN_FETCH_MAX_BYTES`, default 64 MiB); oversized
-//!   responses abort with `size-limit` and no partial data.
-//! - **Redirects**: at most 5 hops, curl-style method downgrade on
-//!   301–303 (handled by ureq).
-//! - **Proxy**: outbound requests honor the standard environment
-//!   variables (`ALL_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY`; `NO_PROXY`
-//!   exempts hosts) — ureq 3's default `proxy-from-env` behavior. Useful
-//!   where the server has no direct internet route.
-//! - **Logging**: URLs are logged `scheme://host/path` only — query and
-//!   fragment may carry secrets and must not reach the logs.
-//!
-//! 4xx/5xx are responses, not errors (the plugin decides what they
-//! mean; status-as-error is disabled on the agent).
+//! The shared async client honors proxy environment variables and follows at
+//! most five redirects. A per-request deadline covers redirects and the body;
+//! the body is streamed into a size-capped buffer. HTTP error statuses are
+//! returned unchanged. Logs omit URL credentials, query strings and fragments.
 
 use std::time::Duration;
 
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::{Client, Method, Url};
 use tracing::{info, warn};
-use ureq::http::{HeaderName, HeaderValue};
 
 /// Maximum number of redirect hops per `fetch` call.
 pub const MAX_REDIRECTS: u32 = 5;
@@ -127,164 +111,125 @@ fn is_host_managed_header(name: &str) -> bool {
     )
 }
 
-fn map_error(e: ureq::Error, policy_timeout_ms: u64) -> FetchError {
-    match e {
-        ureq::Error::Timeout(_) => FetchError::Timeout(policy_timeout_ms),
-        e @ ureq::Error::BadUri(_) => FetchError::InvalidUrl(e.into()),
-        ureq::Error::TooManyRedirects => FetchError::RedirectLimit(MAX_REDIRECTS),
-        ureq::Error::RedirectFailed => FetchError::RedirectLimit(MAX_REDIRECTS),
-        ureq::Error::BodyExceedsLimit(limit) => FetchError::SizeLimit(limit),
-        ureq::Error::InvalidProxyUrl => {
-            FetchError::Denied("invalid proxy URL in environment".into())
-        }
-        // ureq does not expose these inner errors through Error::source().
-        ureq::Error::Http(e) => FetchError::Transport(e.into()),
-        ureq::Error::Protocol(e) => FetchError::Transport(e.into()),
-        ureq::Error::Io(e) => FetchError::Transport(e.into()),
-        other => FetchError::Transport(other.into()),
-    }
+/// Shared async client and operational limits for the `http.fetch` import.
+#[derive(Clone)]
+pub struct HttpFetcher {
+    client: Client,
+    policy: FetchPolicy,
 }
 
-fn log_url(url: &str) -> String {
-    url.split(['?', '#']).next().unwrap_or(url).to_string()
-}
-
-/// Blocking `fetch`. Runs inline on the calling thread; the server calls
-/// plugins inside `spawn_blocking`, so a slow source never stalls a tokio
-/// worker.
-pub fn fetch(policy: &FetchPolicy, request: FetchRequest) -> Result<FetchResponse, FetchError> {
-    let capped_timeout = request
-        .timeout_ms
-        .unwrap_or(policy.timeout_ms)
-        .min(policy.timeout_ms);
-
-    let mut method = request.method.trim().to_uppercase();
-    if method.is_empty() {
-        method = "GET".into();
+impl HttpFetcher {
+    pub fn new(policy: FetchPolicy) -> Result<Self, reqwest::Error> {
+        // Keep the ring provider and bundled roots used by the old client.
+        let roots =
+            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let tls = rustls::ClientConfig::builder_with_provider(
+            rustls::crypto::ring::default_provider().into(),
+        )
+        .with_safe_default_protocol_versions()
+        .expect("ring supports the default TLS versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        let client = Client::builder()
+            .tls_backend_preconfigured(tls)
+            .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS as usize))
+            .referer(false)
+            .build()?;
+        Ok(Self { client, policy })
     }
 
-    // Proxy selection from the environment (ALL_PROXY/HTTPS_PROXY/
-    // HTTP_PROXY + NO_PROXY) is ureq 3's default agent behavior.
-    let agent = ureq::Agent::new_with_config(
-        ureq::Agent::config_builder()
-            .max_redirects(MAX_REDIRECTS)
-            // Exceeding the hop cap is an error, not "last response".
-            .max_redirects_will_error(true)
-            .timeout_global(Some(Duration::from_millis(capped_timeout)))
-            // 4xx/5xx are plain responses for plugins, never errors.
-            .http_status_as_error(false)
-            .build(),
-    );
-
-    // Plugin-controlled headers, host-managed ones dropped, invalid
-    // ones skipped (they would fail the whole request).
-    let headers: Vec<(String, String)> = request
-        .headers
-        .iter()
-        .filter(|(name, _)| !is_host_managed_header(name))
-        .filter(|(name, value)| {
-            name.parse::<HeaderName>().is_ok() && value.parse::<HeaderValue>().is_ok()
-        })
-        .cloned()
-        .collect();
-    if headers.len()
-        < request.headers.len()
-            - request
-                .headers
-                .iter()
-                .filter(|(n, _)| is_host_managed_header(n))
-                .count()
-    {
-        warn!(fetch = %log_url(&request.url), "plugin fetch: dropping invalid header(s)");
-    }
-
-    let send = |with_bytes: bool| -> Result<FetchResponse, FetchError> {
-        let mut builder = ureq::http::Request::builder()
-            .method(method.as_str())
-            .uri(&request.url);
-        for (name, value) in &headers {
-            builder = builder.header(name, value);
-        }
-        // Each branch keeps its own concrete body type (`()` vs `&[u8]`).
-        let result = if with_bytes {
-            let bytes = request.body.as_deref().unwrap_or_default();
-            agent.run(builder.body(bytes)?)
-        } else {
-            agent.run(builder.body(())?)
+    pub async fn fetch(&self, request: FetchRequest) -> Result<FetchResponse, FetchError> {
+        let timeout_ms = request
+            .timeout_ms
+            .unwrap_or(self.policy.timeout_ms)
+            .min(self.policy.timeout_ms);
+        let method = match request.method.trim() {
+            "" => Method::GET,
+            method => method
+                .to_ascii_uppercase()
+                .parse::<Method>()
+                .map_err(|e| FetchError::InvalidUrl(e.into()))?,
         };
-        finish(result, policy, &request.url)
-    };
-
-    match &request.body {
-        Some(bytes) if !bytes.is_empty() => send(true),
-        _ => send(false),
-    }
-}
-
-impl From<ureq::http::Error> for FetchError {
-    fn from(e: ureq::http::Error) -> Self {
-        Self::InvalidUrl(e.into())
-    }
-}
-
-fn finish(
-    result: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
-    policy: &FetchPolicy,
-    url: &str,
-) -> Result<FetchResponse, FetchError> {
-    match result {
-        Ok(resp) => {
-            let status = resp.status().as_u16();
-            use ureq::ResponseExt;
-            let final_url = resp.get_uri().to_string();
-            let response_headers: Vec<(String, String)> = resp
-                .headers()
-                .iter()
-                .map(|(k, v)| {
-                    (
-                        k.as_str().to_string(),
-                        v.to_str().unwrap_or_default().to_string(),
-                    )
-                })
-                .collect();
-            let bytes = read_body(resp, policy.max_bytes)?;
-            info!(
-                fetch = %log_url(url),
-                status,
-                bytes = bytes.len(),
-                "plugin fetch ok"
-            );
-            Ok(FetchResponse {
-                status,
-                headers: response_headers,
-                body: bytes,
-                final_url,
-            })
+        let url = Url::parse(&request.url).map_err(|e| FetchError::InvalidUrl(e.into()))?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Err(FetchError::InvalidUrl(anyhow::anyhow!(
+                "expected an HTTP(S) URL"
+            )));
         }
-        Err(e) => {
-            let fetched = log_url(url);
-            match map_error(e, policy.timeout_ms) {
-                FetchError::Timeout(_) => {
-                    warn!(fetch = %fetched, "plugin fetch timed out");
-                    Err(FetchError::Timeout(policy.timeout_ms))
+        let log_url = format!("{}{}", url.origin().ascii_serialization(), url.path());
+        let mut headers = HeaderMap::new();
+        let mut invalid_header = false;
+        for (name, value) in request.headers {
+            if is_host_managed_header(&name) {
+                continue;
+            }
+            match (name.parse::<HeaderName>(), value.parse::<HeaderValue>()) {
+                (Ok(name), Ok(value)) => {
+                    headers.append(name, value);
                 }
-                e => {
-                    warn!(fetch = %fetched, "plugin fetch failed: {e:?}");
-                    Err(e)
-                }
+                _ => invalid_header = true,
             }
         }
+        if invalid_header {
+            warn!(fetch = %log_url, "plugin fetch: dropping invalid header(s)");
+        }
+        let mut req = self
+            .client
+            .request(method, url)
+            .headers(headers)
+            .timeout(Duration::from_millis(timeout_ms));
+        if let Some(bytes) = request.body.filter(|bytes| !bytes.is_empty()) {
+            req = req.body(bytes);
+        }
+        let result = self.receive(req, timeout_ms).await;
+        match &result {
+            Ok(resp) => {
+                info!(fetch = %log_url, status = resp.status, bytes = resp.body.len(), "plugin fetch ok")
+            }
+            Err(FetchError::Timeout(_)) => warn!(fetch = %log_url, "plugin fetch timed out"),
+            // Do not log the error chain: it can include unsanitized redirect URLs.
+            Err(_) => warn!(fetch = %log_url, "plugin fetch failed"),
+        }
+        result
     }
-}
 
-fn read_body(
-    resp: ureq::http::Response<ureq::Body>,
-    max_bytes: u64,
-) -> Result<Vec<u8>, FetchError> {
-    let mut body = resp.into_body();
-    match body.with_config().limit(max_bytes).read_to_vec() {
-        Ok(bytes) => Ok(bytes),
-        Err(ureq::Error::BodyExceedsLimit(_)) => Err(FetchError::SizeLimit(max_bytes)),
-        Err(e) => Err(map_error(e, u64::MAX)),
+    async fn receive(
+        &self,
+        request: reqwest::RequestBuilder,
+        timeout_ms: u64,
+    ) -> Result<FetchResponse, FetchError> {
+        let transport_error = |e: reqwest::Error| {
+            if e.is_timeout() {
+                FetchError::Timeout(timeout_ms)
+            } else if e.is_redirect() {
+                FetchError::RedirectLimit(MAX_REDIRECTS)
+            } else {
+                FetchError::Transport(e.without_url().into())
+            }
+        };
+        let mut response = request.send().await.map_err(transport_error)?;
+        let max_bytes = self.policy.max_bytes;
+        let mut body = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
+            if chunk.len() as u64 > max_bytes.saturating_sub(body.len() as u64) {
+                return Err(FetchError::SizeLimit(max_bytes));
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(FetchResponse {
+            status: response.status().as_u16(),
+            headers: response
+                .headers()
+                .iter()
+                .map(|(name, value)| {
+                    (
+                        name.to_string(),
+                        value.to_str().unwrap_or_default().to_string(),
+                    )
+                })
+                .collect(),
+            body,
+            final_url: response.url().to_string(),
+        })
     }
 }

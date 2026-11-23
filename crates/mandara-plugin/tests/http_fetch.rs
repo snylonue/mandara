@@ -4,17 +4,24 @@
 
 use std::time::Duration;
 
-use mandara_plugin::http_fetch::{FetchError, FetchPolicy, FetchRequest, FetchResponse, fetch};
+use mandara_plugin::http_fetch::{
+    FetchError, FetchPolicy, FetchRequest, FetchResponse, HttpFetcher,
+};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpListener;
 
 mod common;
 
-fn policy() -> FetchPolicy {
-    FetchPolicy::default()
+async fn fetch(policy: FetchPolicy, request: FetchRequest) -> Result<FetchResponse, FetchError> {
+    HttpFetcher::new(policy)
+        .expect("create client")
+        .fetch(request)
+        .await
 }
 
-fn get(url: &str) -> Result<FetchResponse, FetchError> {
+async fn get(url: &str) -> Result<FetchResponse, FetchError> {
     fetch(
-        &policy(),
+        FetchPolicy::default(),
         FetchRequest {
             method: "GET".into(),
             url: url.into(),
@@ -23,16 +30,17 @@ fn get(url: &str) -> Result<FetchResponse, FetchError> {
             timeout_ms: None,
         },
     )
+    .await
 }
 
-fn request(
+async fn request(
     method: &str,
     url: &str,
     headers: &[(&str, &str)],
     body: Option<Vec<u8>>,
 ) -> Result<FetchResponse, FetchError> {
     fetch(
-        &policy(),
+        FetchPolicy::default(),
         FetchRequest {
             method: method.into(),
             url: url.into(),
@@ -44,6 +52,7 @@ fn request(
             timeout_ms: None,
         },
     )
+    .await
 }
 
 fn router() -> Box<common::HttpHandler> {
@@ -101,21 +110,25 @@ fn router() -> Box<common::HttpHandler> {
     )
 }
 
-#[test]
-fn application_level_statuses_are_not_errors() {
+#[tokio::test]
+async fn application_level_statuses_are_not_errors() {
     let server = common::MockServer::start(router());
-    let resp = get(&server.url("/status/404")).expect("404 is a response, not an error");
+    let resp = get(&server.url("/status/404"))
+        .await
+        .expect("404 is a response, not an error");
     assert_eq!(resp.status, 404);
     assert_eq!(resp.body, b"not found");
 
-    let resp = get(&server.url("/status/500")).expect("500 is a response, not an error");
+    let resp = get(&server.url("/status/500"))
+        .await
+        .expect("500 is a response, not an error");
     assert_eq!(resp.status, 500);
 }
 
-#[test]
-fn response_headers_and_body_are_returned() {
+#[tokio::test]
+async fn response_headers_and_body_are_returned() {
     let server = common::MockServer::start(router());
-    let resp = get(&server.url("/hello")).expect("ok");
+    let resp = get(&server.url("/hello")).await.expect("ok");
     assert_eq!(resp.status, 200);
     assert_eq!(resp.body, b"hello world");
     assert!(
@@ -125,25 +138,26 @@ fn response_headers_and_body_are_returned() {
     );
 }
 
-#[test]
-fn post_body_and_method_are_sent() {
+#[tokio::test]
+async fn post_body_and_method_are_sent() {
     let server = common::MockServer::start(router());
     let resp = request("POST", &server.url("/echo"), &[], Some(b"data".to_vec()))
+        .await
         .expect("POST reaches the server");
     let echoed = String::from_utf8_lossy(&resp.body);
     assert!(echoed.contains("\"method\": \"POST\""), "{echoed}");
     assert!(echoed.contains("\"body\": \"data\""), "{echoed}");
 }
 
-#[test]
-fn slow_source_hits_the_timeout_cap() {
+#[tokio::test]
+async fn slow_source_hits_the_timeout_cap() {
     let server = common::MockServer::start(router());
     let p = FetchPolicy {
         timeout_ms: 300,
         max_bytes: 64 * 1024 * 1024,
     };
     let err = fetch(
-        &p,
+        p,
         FetchRequest {
             method: "GET".into(),
             url: server.url("/slow?ms=2000"),
@@ -152,19 +166,52 @@ fn slow_source_hits_the_timeout_cap() {
             timeout_ms: None,
         },
     )
+    .await
     .expect_err("must time out");
     assert!(matches!(err, FetchError::Timeout(300)));
 }
 
-#[test]
-fn oversized_response_aborts_with_size_limit() {
+#[tokio::test]
+async fn requested_timeout_covers_a_stalled_response_body() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut conn, _) = listener.accept().await.unwrap();
+        let mut request = Vec::new();
+        while !request.ends_with(b"\r\n\r\n") {
+            request.push(conn.read_u8().await.unwrap());
+        }
+        conn.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\na")
+            .await
+            .unwrap();
+        // Keep the connection open without completing the body.
+        std::future::pending::<()>().await;
+    });
+    let err = fetch(
+        FetchPolicy::default(),
+        FetchRequest {
+            method: "GET".into(),
+            url,
+            headers: vec![],
+            body: None,
+            timeout_ms: Some(300),
+        },
+    )
+    .await
+    .expect_err("the deadline must apply to the body");
+    server.abort();
+    assert!(matches!(err, FetchError::Timeout(300)));
+}
+
+#[tokio::test]
+async fn oversized_response_aborts_with_size_limit() {
     let server = common::MockServer::start(router());
     let p = FetchPolicy {
         timeout_ms: 5_000,
         max_bytes: 10,
     };
     let err = fetch(
-        &p,
+        p,
         FetchRequest {
             method: "GET".into(),
             url: server.url("/big?n=100"),
@@ -173,21 +220,52 @@ fn oversized_response_aborts_with_size_limit() {
             timeout_ms: None,
         },
     )
+    .await
     .expect_err("must hit the size cap");
     assert!(matches!(err, FetchError::SizeLimit(10)));
 }
 
-#[test]
-fn redirect_chains_are_followed_and_reported() {
+#[tokio::test]
+async fn redirect_chains_are_followed_and_reported() {
     let server = common::MockServer::start(router());
-    let resp = get(&server.url("/redirect")).expect("redirects followed");
+    let resp = get(&server.url("/redirect"))
+        .await
+        .expect("redirects followed");
     assert_eq!(resp.body, b"hello world");
     assert!(resp.final_url.ends_with("/hello"));
 }
 
-#[test]
-fn redirect_loops_hit_the_hop_limit() {
+#[tokio::test]
+async fn cross_origin_redirects_do_not_forward_credentials() {
+    let destination = common::MockServer::start(router());
+    let location = destination.url("/echo");
+    let source = common::MockServer::start(move |_, _, _, _| {
+        (302, vec![("Location".into(), location.clone())], vec![])
+    });
+    let response = request(
+        "POST",
+        &source.url("/redirect?token=secret"),
+        &[
+            ("Authorization", "Bearer secret"),
+            ("Cookie", "token=secret"),
+        ],
+        Some(b"private-body".to_vec()),
+    )
+    .await
+    .unwrap();
+    let echoed: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
+    assert_eq!(echoed["method"], "GET");
+    assert_eq!(echoed["body"], "");
+    for header in ["authorization", "cookie", "referer"] {
+        assert!(echoed.get(header).is_none(), "{header} was forwarded");
+    }
+}
+
+#[tokio::test]
+async fn redirect_loops_hit_the_hop_limit() {
     let server = common::MockServer::start(router());
-    let err = get(&server.url("/loop")).expect_err("redirect loop must hit the limit");
+    let err = get(&server.url("/loop"))
+        .await
+        .expect_err("redirect loop must hit the limit");
     assert!(matches!(err, FetchError::RedirectLimit(5)));
 }

@@ -145,7 +145,7 @@ Capabilities gain one entry: `"book-file"`.
 | Timeout | Hard cap `MANDARA_PLUGIN_FETCH_TIMEOUT_MS` (default 30 000). |
 | Size | `MANDARA_PLUGIN_FETCH_MAX_BYTES` (default 64 MiB, aligned with `max_upload_mb`). Oversized responses abort with `size-limit` — no partial data. |
 | Secrets | Host logs never include full URLs (only `scheme://host/path`, query/fragment stripped). Plugins should put credentials in config, not URLs. |
-| State | `fetch` is a synchronous import; the host runs it on a blocking thread (`tokio::task::spawn_blocking`), so a slow source never stalls a worker. |
+| Execution | `fetch` is synchronous in WIT; Wasmtime suspends the guest while the host awaits the asynchronous HTTP client. |
 
 ## 4. Convenience: how the pieces fit
 
@@ -208,7 +208,7 @@ Each HTTP request has its own timeout; exports have no aggregate
 wall-clock deadline, and network waits do not consume guest fuel. When
 retries are exhausted, return `none`/empty and let the user retry via
 refresh/materialize. Permanent errors should surface as `none`/empty
-results (the host logs the underlying error).
+results (the host logs a sanitized request location).
 
 ## 5. Security review (summary)
 
@@ -218,7 +218,7 @@ results (the host logs the underlying error).
    plugin requests (only the headers the plugin sets are sent).
 3. Response size caps bound fetched payloads; fuel metering bounds guest
    computation without charging network waits. Per-request timeouts bound
-   individual HTTP waits, and `spawn_blocking` keeps them off tokio workers.
+   individual HTTP waits, which yield to other tasks.
 4. Logs are query-stripped; API keys live in plugin config (already
    admin-only in `GET /api/plugins/{id}/config-schema`).
 
@@ -226,7 +226,7 @@ results (the host logs the underlying error).
 
 | Phase | Scope | Acceptance |
 |---|---|---|
-| P1 | WIT 0.3.0 (`http` interface + `book-file`), host `fetch` import (`ureq` or `reqwest::blocking` inside `spawn_blocking`; timeout/size caps, redirect policy, stripped logging), config knobs; a tiny local test source (e.g. `python3 -m http.server`-style fixture or a mock endpoint in `mandara-server`) | unit tests: timeout, size-limit, redirect-limit, header-strip-on-cross-host; chapter-mode e2e against the mock source |
+| P1 | WIT 0.3.0 (`http` interface + `book-file`), host `fetch` import (async reqwest; timeout/size caps, redirect policy, stripped logging), config knobs; a tiny local test source (e.g. `python3 -m http.server`-style fixture or a mock endpoint in `mandara-server`) | unit tests: timeout, size-limit, redirect-limit, header-strip-on-cross-host; chapter-mode e2e against the mock source |
 | P2 | Rewrite `wiki-plugin` against a real public API (e.g. Chinese Wikipedia REST/Action API) and `reader-plugin` chapter-mode against it (or a documented mock); config-driven base-url | e2e: search → materialize → lazy chapters all served from the network source; refresh pulls metadata only |
 | P3 | `get-book-file` export + host file-mode materialization through `mandara-formats::parse` + capability plumbing; `reader-plugin` gains file mode returning a generated epub | e2e: file-mode book materializes with real TOC + sanitized chapters like an upload |
 | P4 | Guard hardening (per-instance QPS token bucket if needed), `docs/plugins.md` rewrite, AGENTS.md progress log | `just` checks green; both patterns documented |
@@ -239,10 +239,9 @@ pipeline (`wasm-tools component new`, no adapter) stays untouched.
 - Q1 **Rate limiting**: per-instance QPS token bucket? (Self-hosted single
   user: probably unnecessary; a global
   `MANDARA_PLUGIN_FETCH_CONCURRENCY` semaphore is a cheap middle ground.)
-- Q2 **HTTPS proxy**: RESOLVED (2026-08-26) — the host upgraded to ureq 3,
-  whose default agent honors the standard `ALL_PROXY`/`HTTPS_PROXY`/
-  `HTTP_PROXY`/`NO_PROXY` environment variables. No mandara-specific
-  flag; deployments behind a proxy just export the usual vars.
+- Q2 **HTTPS proxy**: resolved — the host HTTP client honors the standard
+  `ALL_PROXY`/`HTTPS_PROXY`/`HTTP_PROXY`/`NO_PROXY` environment variables.
+  No Mandara-specific flag is needed.
 - Q3 **HTTP scheme default**: allow http by default (self-hosted sources).
 - Q4 **Chapter HTML**: **resolved** — `chapter.format` landed (WIT v7):
   plugins return `"text"` (host escapes + paragraph-wraps, the default)

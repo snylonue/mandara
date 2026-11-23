@@ -10,17 +10,18 @@ mod common;
 
 #[derive(Default)]
 struct Images(Mutex<Vec<Vec<u8>>>);
+#[async_trait::async_trait]
 impl ImageStore for Images {
-    fn store_image(&self, bytes: &[u8], mime: &str) -> Result<String, ImageStoreError> {
+    async fn store_image(&self, bytes: Vec<u8>, mime: String) -> Result<String, ImageStoreError> {
         assert_eq!(mime, "image/png");
-        self.0.lock().unwrap().push(bytes.to_vec());
+        self.0.lock().unwrap().push(bytes);
         Ok("a".repeat(64))
     }
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "requires scripts/build-plugins.sh novelia"]
-fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
+async fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let recorded = requests.clone();
     let anonymous_requests = requests.clone();
@@ -119,11 +120,11 @@ fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
         .instance("novelia", compiled, json!({}), common::state())
         .unwrap();
     assert_eq!(
-        runtime.capabilities(&plugin).unwrap(),
+        runtime.capabilities(&plugin).await.unwrap(),
         ["search", "lookup", "content", "book-file", "content-list"]
     );
-    assert_eq!(runtime.source_info(&plugin).unwrap().kind, "search");
-    let schema = runtime.config_schema(&plugin).unwrap();
+    assert_eq!(runtime.source_info(&plugin).await.unwrap().kind, "search");
+    let schema = runtime.config_schema(&plugin).await.unwrap();
     assert!(
         !schema
             .iter()
@@ -133,7 +134,11 @@ fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
     let config = normalized;
     let plugin = plugin.with_config(config.clone());
     for reference in ["series", "wenku:series", &server.url("/wenku/series")] {
-        let options = runtime.list_content(&plugin, reference).unwrap().unwrap();
+        let options = runtime
+            .list_content(&plugin, reference)
+            .await
+            .unwrap()
+            .unwrap();
         assert_eq!(options.len(), 3);
         assert_eq!(options[0].title, "第二卷.epub");
         assert!(options[0].available);
@@ -142,6 +147,7 @@ fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
         assert!(
             runtime
                 .get_content(&plugin, &options[0].id)
+                .await
                 .unwrap()
                 .is_some()
         );
@@ -153,12 +159,13 @@ fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
             .iter()
             .any(|(target, _)| target.starts_with("/download") || target.contains("/file/"))
     );
-    let result = runtime.search_books(&plugin, "测试", 0, 10).unwrap();
+    let result = runtime.search_books(&plugin, "测试", 0, 10).await.unwrap();
     assert_eq!(result.total, 1);
     assert!(matches!(&result.items[0], CatalogEntry::Single(b) if b.id == "web:syosetu:n1"));
     assert_eq!(
         runtime
             .get_book(&plugin, "web:syosetu:n1")
+            .await
             .unwrap()
             .unwrap()
             .authors,
@@ -166,6 +173,7 @@ fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
     );
     let content = runtime
         .get_content(&plugin, "web:syosetu:n1")
+        .await
         .unwrap()
         .unwrap();
     assert_eq!(content.chapters.len(), 2);
@@ -178,6 +186,7 @@ fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
         .count();
     let chapter = runtime
         .get_chapter(&plugin, "web:syosetu:n1", 0)
+        .await
         .unwrap()
         .unwrap();
     let after = requests
@@ -199,6 +208,7 @@ fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
     assert_eq!(
         runtime
             .get_chapter(&plugin, "web:syosetu:n1", 1)
+            .await
             .unwrap()
             .unwrap()
             .content,
@@ -207,18 +217,21 @@ fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
     assert!(
         runtime
             .get_chapter(&plugin, "web:syosetu:n1", 9)
+            .await
             .unwrap()
             .is_none()
     );
     assert!(
         runtime
             .get_book(&plugin, "web:syosetu:missing")
+            .await
             .unwrap()
             .is_none()
     );
     assert!(
         runtime
             .get_book(&plugin, "web:syosetu:bad-json")
+            .await
             .unwrap()
             .is_none()
     );
@@ -228,30 +241,37 @@ fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
     assert!(
         runtime
             .get_series(&plugin, "wenku:series")
+            .await
             .unwrap()
             .is_none()
     );
-    assert!(runtime.get_book(&plugin, first).unwrap().is_none());
+    assert!(runtime.get_book(&plugin, first).await.unwrap().is_none());
     assert!(
         runtime
             .get_book(&plugin, "wenku-asin:series:B000000001")
+            .await
             .unwrap()
             .is_none()
     );
     assert_eq!(requests.lock().unwrap().len(), before); // No Wenku metadata lookups.
-    let content = runtime.get_content(&plugin, first).unwrap().unwrap();
+    let content = runtime.get_content(&plugin, first).await.unwrap().unwrap();
     assert_eq!(content.id, first);
     assert!(matches!(
         content.mode,
         mandara_core::model::ContentMode::File
     ));
-    let file = runtime.get_book_file(&plugin, first).unwrap().unwrap();
+    let file = runtime
+        .get_book_file(&plugin, first)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(file.filename, "第一卷.txt");
     assert!(file.mime.starts_with("text/plain"));
     assert_eq!(file.bytes, "第一章 开端\n正文".as_bytes());
     assert_eq!(
         runtime
             .get_book_file(&plugin, "wenku-volume:series:第二卷.epub")
+            .await
             .unwrap()
             .unwrap()
             .mime,
@@ -260,12 +280,14 @@ fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
     assert!(
         runtime
             .get_content(&plugin, "wenku-volume:series:未译.txt")
+            .await
             .unwrap()
             .is_none()
     );
     assert!(
         runtime
             .get_content(&plugin, "wenku-volume:series:missing.txt")
+            .await
             .unwrap()
             .is_none()
     );
@@ -274,6 +296,7 @@ fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
     assert!(
         runtime
             .get_content(&plugin.with_config(fixed.clone()), first)
+            .await
             .unwrap()
             .is_none()
     );
@@ -281,6 +304,7 @@ fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
     assert!(
         runtime
             .get_chapter(&plugin.with_config(fixed.clone()), "web:syosetu:n1", 0)
+            .await
             .unwrap()
             .is_none()
     );
@@ -290,6 +314,7 @@ fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
     assert_eq!(
         runtime
             .search_books(&plugin.with_config(empty_providers.clone()), "测试", 0, 10)
+            .await
             .unwrap()
             .items
             .len(),
@@ -313,6 +338,7 @@ fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
         assert!(
             runtime
                 .search_books(&plugin.with_config(invalid.clone()), "测试", 95, 10)
+                .await
                 .unwrap()
                 .items
                 .is_empty()
@@ -320,6 +346,7 @@ fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
         assert!(
             runtime
                 .get_book_file(&plugin.with_config(invalid.clone()), first)
+                .await
                 .unwrap()
                 .is_none()
         );
@@ -338,6 +365,7 @@ fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
         assert!(
             runtime
                 .get_content(&plugin.with_config(incomplete.clone()), first)
+                .await
                 .unwrap()
                 .is_none()
         );
@@ -346,8 +374,7 @@ fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
         assert_eq!(recorded[before].0, "/api/v1/auth/login"); // Let upstream reject it.
     }
 
-    let requests = requests.lock().unwrap();
-    for (target, headers) in requests.iter() {
+    for (target, headers) in requests.lock().unwrap().iter() {
         let auth = headers
             .iter()
             .find(|(k, _)| k == "authorization")
@@ -358,7 +385,6 @@ fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
             assert_eq!(auth, Some("Bearer test-token"));
         }
     }
-    drop(requests);
     let mut anonymous = config.clone();
     anonymous["username"] = json!("");
     anonymous["password"] = json!("");
@@ -366,6 +392,7 @@ fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
     assert!(
         runtime
             .get_content(&plugin.with_config(anonymous.clone()), first)
+            .await
             .unwrap()
             .is_some()
     );
@@ -375,12 +402,17 @@ fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
     assert!(!recorded[before].1.iter().any(|(k, _)| k == "authorization"));
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "calls live Novelia endpoints and downloads an EPUB"]
-fn live_guest_reads_chapters_and_volume_id_content() {
+async fn live_guest_reads_chapters_and_volume_id_content() {
     struct NoImages;
+    #[async_trait::async_trait]
     impl ImageStore for NoImages {
-        fn store_image(&self, _bytes: &[u8], _mime: &str) -> Result<String, ImageStoreError> {
+        async fn store_image(
+            &self,
+            _bytes: Vec<u8>,
+            _mime: String,
+        ) -> Result<String, ImageStoreError> {
             Ok("a".repeat(64))
         }
     }
@@ -394,7 +426,7 @@ fn live_guest_reads_chapters_and_volume_id_content() {
     let plugin = runtime
         .instance("novelia", compiled, json!({}), common::state())
         .unwrap();
-    let schema = runtime.config_schema(&plugin).unwrap();
+    let schema = runtime.config_schema(&plugin).await.unwrap();
     let username = std::env::var("NOVELIA_TEST_USERNAME").unwrap_or_default();
     let password = std::env::var("NOVELIA_TEST_PASSWORD").unwrap_or_default();
     let config = validate_config(
@@ -407,13 +439,15 @@ fn live_guest_reads_chapters_and_volume_id_content() {
     assert!(
         runtime
             .get_series(&plugin, "wenku:6806f70f2d549f092c9ae862")
+            .await
             .unwrap()
             .is_none()
     );
-    assert!(runtime.get_book(&plugin, id).unwrap().is_none());
-    assert!(runtime.get_content(&plugin, id).unwrap().is_some());
+    assert!(runtime.get_book(&plugin, id).await.unwrap().is_none());
+    assert!(runtime.get_content(&plugin, id).await.unwrap().is_some());
     let file = runtime
         .get_book_file(&plugin, id)
+        .await
         .unwrap()
         .expect("volumeId resolves to a real EPUB download");
     assert_eq!(file.mime, "application/epub+zip");
@@ -422,16 +456,18 @@ fn live_guest_reads_chapters_and_volume_id_content() {
         assert!(
             !runtime
                 .search_books(&plugin, "无职转生", 0, 2)
+                .await
                 .unwrap()
                 .items
                 .is_empty()
         );
     }
     let web_id = "web:syosetu:n9669bk";
-    assert!(runtime.get_book(&plugin, web_id).unwrap().is_some());
+    assert!(runtime.get_book(&plugin, web_id).await.unwrap().is_some());
     assert!(
         !runtime
             .get_content(&plugin, web_id)
+            .await
             .unwrap()
             .unwrap()
             .chapters
@@ -440,6 +476,7 @@ fn live_guest_reads_chapters_and_volume_id_content() {
     assert!(
         !runtime
             .get_chapter(&plugin, web_id, 0)
+            .await
             .unwrap()
             .unwrap()
             .content

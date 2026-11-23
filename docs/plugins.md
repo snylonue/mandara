@@ -42,8 +42,8 @@ corresponding state entry to refresh an image whose upstream bytes changed.
 
 The Rust host separates four lifetimes:
 
-- `PluginRuntime` owns one shared Wasmtime engine/linker, the HTTP policy
-  (stored by value), and the shared image store.
+- `PluginRuntime` owns one shared Wasmtime engine/linker, an asynchronous HTTP
+  client and its limits, and the shared image store.
 - `CompiledPlugin` contains only a file identity and compiled component.
   `PluginRuntime::load_dir` scans files and `compile` compiles their bytes;
   neither executes guest exports.
@@ -58,11 +58,10 @@ The Rust host separates four lifetimes:
   locally and passes it directly to the business export.
   Identity handles share their strings without copying them per call, and the
   state handle is cloned from the bound instance, never constructed per call.
-  Cloning services copies the HTTP policy and clones only the shared image-store
-  handle, without an additional reference-counted service wrapper.
+  Cloning services shares the HTTP connection pool and the image-store handle.
 
-Guest exports are methods on `PluginRuntime`, for example
-`runtime.get_chapter(&instance, content_id, index)`. Calls receive the bound
+Guest exports are async methods on `PluginRuntime`, for example
+`runtime.get_chapter(&instance, content_id, index).await`. Calls receive the bound
 instance, never separately selected configuration and storage. The call store
 uses the compiled component's engine directly, while the runtime supplies
 the linker and shared host services. Components are bound through their
@@ -349,8 +348,10 @@ usually applies first). Guest computation is bounded by 1 billion Wasmtime
 fuel units per call; a runaway guest traps when its fuel is exhausted. Host
 I/O does not consume fuel, and calls have **no aggregate wall-clock
 deadline**. `MANDARA_PLUGIN_FETCH_TIMEOUT_MS` (default 30 s) caps each
-individual HTTP request, not the sum of requests in an export. Plugin
-calls run on blocking threads, so a slow source never stalls a tokio worker.
+individual HTTP request, not the sum of requests in an export. Wasmtime
+suspends guest execution while host I/O waits, and periodically yields during
+fuel-metered computation. The WIT functions stay synchronous from the guest's
+point of view; existing components do not need to be rebuilt.
 
 ### Chapter content: `text` vs `html`
 
@@ -415,11 +416,9 @@ is parsed by the server, so extracted-image placeholders are resolved during
 file ingestion instead.
 
 **Image latency note.** Serial page and image requests do not share a
-wall-clock deadline. Each `fetch` has its own timeout, but synchronous
-image downloads still delay the chapter response: Wenku8 verification
-measured ~7 s per plate, approximately 2 min for a 16-plate illustration
-chapter. Removing the aggregate deadline does not make image storage
-asynchronous.
+wall-clock deadline. Fetching and storing images no longer holds up a Tokio
+worker while waiting for I/O, but a guest still waits for each import to
+return before fetching the next image or returning the chapter.
 
 ## HTTP acquisition (`http.fetch`)
 
@@ -430,7 +429,8 @@ decides what a status means (4xx/5xx are plain `response`s, not errors):
 - **Redirects**: at most 5 hops, curl-style method downgrade on 301–303;
   exceeding the cap is a `redirect-limit` error (not the last response).
 - **Timeout**: overall deadline = `min(requested,
-  MANDARA_PLUGIN_FETCH_TIMEOUT_MS)` (default 30 s).
+  MANDARA_PLUGIN_FETCH_TIMEOUT_MS)` (default 30 s), including redirects and
+  reading the response body.
 - **Proxy**: outbound requests honor the standard environment variables
   (`ALL_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY`, lowercase variants too);
   hosts in `NO_PROXY` connect directly. Useful where the server has no
@@ -438,13 +438,11 @@ decides what a status means (4xx/5xx are plain `response`s, not errors):
 - **Size**: response bodies are capped
   (`MANDARA_PLUGIN_FETCH_MAX_BYTES`, default 64 MiB); oversized
   responses abort with `size-limit` and no partial data.
-- **Caps**: overall timeout = `min(requested, MANDARA_PLUGIN_FETCH_TIMEOUT_MS)`
-  (default 30 s); response bodies ≤ `MANDARA_PLUGIN_FETCH_MAX_BYTES`
-  (default 64 MiB, no partial data).
-- **No ambient credentials**: only the headers you set are sent (plus the
-  ones the host manages: host/content-length/transfer-encoding/connection;
-  yours are stripped). Logs show `scheme://host/path` only (query and
-  fragment stripped).
+- **No ambient credentials**: the host does not attach its own cookies or
+  origin credentials. Plugin-supplied `Host`, `Content-Length`,
+  `Transfer-Encoding`, and `Connection` headers are ignored. `Authorization`
+  and `Cookie` are stripped on cross-origin redirects. Logs omit URL
+  credentials, query strings, and fragments.
 
 Error handling (docs §4.3): `fetch-error` distinguishes **permanent**
 (`invalid-url`, `denied`, `redirect-limit`, `size-limit` — don't retry)

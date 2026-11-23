@@ -27,7 +27,6 @@ use mandara_core::model::Sha256Digest;
 use mandara_core::source::{
     SourceBook, SourceBookFile, SourceChapter, SourceDeclaredContent, SourceSeries,
 };
-use mandara_plugin::error::Error as PluginError;
 use mandara_plugin::{
     BookEntry, CompiledPlugin, ConfigErrors, ConfigField, ConfigKind, PluginInstance,
     PluginRuntime, SourceInfo, validate_config,
@@ -344,20 +343,14 @@ impl PluginService<'_> {
 
     async fn plugin_info(&self, row: &InstanceRow) -> Result<PluginInfo, ApiError> {
         let instance = self.instance(row).await?;
-        run_instance(
-            self.registry.runtime.clone(),
+        let runtime = &self.registry.runtime;
+        Ok(PluginInfo {
+            name: runtime.name(&instance).await?,
+            capabilities: runtime.capabilities(&instance).await?,
+            schema: runtime.config_schema(&instance).await?,
+            source_info: runtime.source_info(&instance).await?,
             instance,
-            |runtime, instance| {
-                Ok(PluginInfo {
-                    name: runtime.name(&instance)?,
-                    capabilities: runtime.capabilities(&instance)?,
-                    schema: runtime.config_schema(&instance)?,
-                    source_info: runtime.source_info(&instance)?,
-                    instance,
-                })
-            },
-        )
-        .await
+        })
     }
 
     async fn info(&self, row: &InstanceRow) -> InstanceInfo {
@@ -593,19 +586,13 @@ impl PluginService<'_> {
         }
     }
 
-    /// Run `f` against an instance's wasm with its stored config injected.
-    /// `require_enabled` gates sync/browse/import/identify; reading
-    /// stored chapters of a disabled instance stays allowed.
-    ///
-    /// The wasm call (and any `http.fetch` it makes) executes on a
-    /// `spawn_blocking` thread, so a slow plugin/source never stalls a
-    /// tokio worker.
-    async fn call<T: Send + 'static>(
+    /// `require_enabled` gates sync/browse/import/identify; reading content
+    /// from a disabled instance stays allowed.
+    async fn instance_for_call(
         &self,
         id: &str,
         require_enabled: bool,
-        f: impl FnOnce(Arc<PluginRuntime>, PluginInstance) -> Result<T, PluginError> + Send + 'static,
-    ) -> Result<T, ApiError> {
+    ) -> Result<PluginInstance, ApiError> {
         let row = self
             .row(id)
             .await?
@@ -615,7 +602,7 @@ impl PluginService<'_> {
                 "plugin instance `{id}` is disabled"
             )));
         }
-        run_instance(self.registry.runtime.clone(), self.instance(&row).await?, f).await
+        self.instance(&row).await
     }
 
     /// Declared catalogs of every enabled `declare`-capable instance
@@ -646,13 +633,12 @@ impl PluginService<'_> {
             return Ok(None);
         }
         self.requires_cap(&wasm, "declare")?;
-        let declared = run_instance(
-            self.registry.runtime.clone(),
-            wasm.instance,
-            |runtime, instance| runtime.declare(&instance),
-        )
-        .await?
-        .unwrap_or_default();
+        let declared = self
+            .registry
+            .runtime
+            .declare(&wasm.instance)
+            .await?
+            .unwrap_or_default();
         Ok(Some(DeclaredCatalog {
             instance: row.id,
             books: declared
@@ -675,22 +661,19 @@ impl PluginService<'_> {
         offset: u32,
         limit: u32,
     ) -> Result<SearchResponse, ApiError> {
-        let query = query.to_string();
+        let instance = self.instance_for_call(id, true).await?;
         let result = self
-            .call(id, true, move |runtime, instance| {
-                runtime.search_books(&instance, &query, offset, limit)
-            })
+            .registry
+            .runtime
+            .search_books(&instance, query, offset, limit)
             .await?;
         result.try_into()
     }
 
     /// Single book by id (requires `lookup`).
     pub async fn get_book(&self, id: &str, book_id: &str) -> Result<Option<BookEntry>, ApiError> {
-        let book_id = book_id.to_string();
-        self.call(id, true, move |runtime, instance| {
-            runtime.get_book(&instance, &book_id)
-        })
-        .await
+        let instance = self.instance_for_call(id, true).await?;
+        Ok(self.registry.runtime.get_book(&instance, book_id).await?)
     }
 
     /// Chapter titles (requires `content`; allowed for disabled instances).
@@ -699,11 +682,12 @@ impl PluginService<'_> {
         id: &str,
         series_id: &str,
     ) -> Result<Option<mandara_plugin::SeriesResult>, ApiError> {
-        let series_id = series_id.to_string();
-        self.call(id, true, move |runtime, instance| {
-            runtime.get_series(&instance, &series_id)
-        })
-        .await
+        let instance = self.instance_for_call(id, true).await?;
+        Ok(self
+            .registry
+            .runtime
+            .get_series(&instance, series_id)
+            .await?)
     }
 
     /// One chapter (requires `content`; allowed for disabled instances).
@@ -713,11 +697,12 @@ impl PluginService<'_> {
         book_id: &str,
         index: u32,
     ) -> Result<Option<SourceChapter>, ApiError> {
-        let book_id = book_id.to_string();
-        self.call(id, false, move |runtime, instance| {
-            runtime.get_chapter(&instance, &book_id, index)
-        })
-        .await
+        let instance = self.instance_for_call(id, false).await?;
+        Ok(self
+            .registry
+            .runtime
+            .get_chapter(&instance, book_id, index)
+            .await?)
     }
 
     /// Enumerate choices independently of bibliographic metadata.
@@ -731,11 +716,12 @@ impl PluginService<'_> {
             .await?
             .ok_or_else(|| ApiError::not_found("plugin instance"))?;
         self.requires_cap(&self.plugin_info(&row).await?, "content-list")?;
-        let reference = reference.to_owned();
-        self.call(id, true, move |runtime, instance| {
-            runtime.list_content(&instance, &reference)
-        })
-        .await
+        let instance = self.instance_for_call(id, true).await?;
+        Ok(self
+            .registry
+            .runtime
+            .list_content(&instance, reference)
+            .await?)
     }
 
     /// Fetch one complete content declaration, independently of book metadata.
@@ -745,11 +731,12 @@ impl PluginService<'_> {
         content_id: &str,
         require_enabled: bool,
     ) -> Result<Option<SourceDeclaredContent>, ApiError> {
-        let content_id = content_id.to_string();
-        self.call(id, require_enabled, move |runtime, instance| {
-            runtime.get_content(&instance, &content_id)
-        })
-        .await
+        let instance = self.instance_for_call(id, require_enabled).await?;
+        Ok(self
+            .registry
+            .runtime
+            .get_content(&instance, content_id)
+            .await?)
     }
 
     /// Execute the plugin's file provider without host-owned fallback policy.
@@ -758,11 +745,12 @@ impl PluginService<'_> {
         id: &str,
         book_id: &str,
     ) -> Result<Option<SourceBookFile>, ApiError> {
-        let book_id = book_id.to_string();
-        self.call(id, false, move |runtime, instance| {
-            runtime.get_book_file(&instance, &book_id)
-        })
-        .await
+        let instance = self.instance_for_call(id, false).await?;
+        Ok(self
+            .registry
+            .runtime
+            .get_book_file(&instance, book_id)
+            .await?)
     }
 
     /// Ask every enabled `identify`-capable instance in creation order;
@@ -783,14 +771,11 @@ impl PluginService<'_> {
             if !wasm.capabilities.iter().any(|c| c == "identify") {
                 continue;
             }
-            let filename = filename.to_string();
-            let file_hash = file_hash.clone();
-            if let Some(book) = run_instance(
-                self.registry.runtime.clone(),
-                wasm.instance,
-                move |runtime, instance| runtime.identify_upload(&instance, &filename, &file_hash),
-            )
-            .await?
+            if let Some(book) = self
+                .registry
+                .runtime
+                .identify_upload(&wasm.instance, filename, &file_hash)
+                .await?
             {
                 return Ok(Some((row.id, book)));
             }
@@ -803,18 +788,6 @@ impl From<ConfigErrors> for ApiError {
     fn from(e: ConfigErrors) -> Self {
         ApiError::ConfigErrors(e)
     }
-}
-
-/// Run a sync call into a compiled plugin on a blocking thread, so a slow
-/// plugin (e.g. one waiting on `http.fetch`) never stalls a tokio worker.
-/// Guest computation is fuel-metered; each HTTP request has its own timeout.
-/// There is no aggregate wall-clock deadline for a plugin call.
-async fn run_instance<T: Send + 'static>(
-    runtime: Arc<PluginRuntime>,
-    instance: PluginInstance,
-    f: impl FnOnce(Arc<PluginRuntime>, PluginInstance) -> Result<T, PluginError> + Send + 'static,
-) -> Result<T, ApiError> {
-    Ok(tokio::task::spawn_blocking(move || f(runtime, instance)).await??)
 }
 
 #[cfg(test)]

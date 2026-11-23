@@ -10,16 +10,17 @@ use serde_json::json;
 mod common;
 
 struct NoImages;
+#[async_trait::async_trait]
 impl ImageStore for NoImages {
-    fn store_image(&self, _: &[u8], _: &str) -> Result<String, ImageStoreError> {
+    async fn store_image(&self, _: Vec<u8>, _: String) -> Result<String, ImageStoreError> {
         panic!("metadata must not store images");
     }
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "requires built Novelia component"]
-fn compiled_guest_reads_state_between_requests_in_one_export() {
-    let state = common::state();
+async fn compiled_guest_reads_state_between_requests_in_one_export() {
+    let state = Arc::new(common::MemoryState::default());
     let shared_state = state.clone();
     let logins = Arc::new(AtomicUsize::new(0));
     let login_count = logins.clone();
@@ -37,11 +38,9 @@ fn compiled_guest_reads_state_between_requests_in_one_export() {
         calls.lock().unwrap().push(token.clone());
         if target == "/api/novel/syosetu/n1" {
             let mut entry: serde_json::Value =
-                serde_json::from_slice(&shared_state.get("auth:v1").unwrap().unwrap()).unwrap();
+                serde_json::from_slice(&shared_state.get_sync("auth:v1").unwrap()).unwrap();
             entry["token"] = json!("updated-token");
-            shared_state
-                .set("auth:v1", &serde_json::to_vec(&entry).unwrap())
-                .unwrap();
+            shared_state.set_sync("auth:v1", &serde_json::to_vec(&entry).unwrap());
             return (
                 200,
                 vec![],
@@ -80,6 +79,7 @@ fn compiled_guest_reads_state_between_requests_in_one_export() {
         .unwrap();
     let chapter = runtime
         .get_chapter(&plugin, "web:syosetu:n1", 0)
+        .await
         .unwrap()
         .unwrap();
     assert!(chapter.content.contains("正文"));
@@ -94,21 +94,22 @@ fn compiled_guest_reads_state_between_requests_in_one_export() {
 }
 
 struct UnavailableState;
+#[async_trait::async_trait]
 impl StateStore for UnavailableState {
-    fn get(&self, _: &str) -> Result<Option<Vec<u8>>, StateStoreError> {
+    async fn get(&self, _: &str) -> Result<Option<Vec<u8>>, StateStoreError> {
         Err(StateStoreError::QuotaExceeded)
     }
-    fn set(&self, _: &str, _: &[u8]) -> Result<(), StateStoreError> {
+    async fn set(&self, _: &str, _: &[u8]) -> Result<(), StateStoreError> {
         Err(StateStoreError::QuotaExceeded)
     }
-    fn delete(&self, _: &str) -> Result<bool, StateStoreError> {
+    async fn delete(&self, _: &str) -> Result<bool, StateStoreError> {
         Err(StateStoreError::QuotaExceeded)
     }
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "requires built Novelia component"]
-fn compiled_guest_caches_auth_and_bounds_refreshes() {
+async fn compiled_guest_caches_auth_and_bounds_refreshes() {
     let logins = Arc::new(AtomicUsize::new(0));
     let api = Arc::new(Mutex::new(Vec::new()));
     let minimum_token = Arc::new(AtomicUsize::new(0));
@@ -167,10 +168,10 @@ fn compiled_guest_caches_auth_and_bounds_refreshes() {
         .instance("novelia", compiled, config.clone(), state.clone())
         .unwrap();
     let id = "web:syosetu:n1";
-    assert!(runtime.get_book(&plugin, id).unwrap().is_some());
-    assert!(runtime.get_book(&plugin, id).unwrap().is_some());
+    assert!(runtime.get_book(&plugin, id).await.unwrap().is_some());
+    assert!(runtime.get_book(&plugin, id).await.unwrap().is_some());
     assert_eq!(logins.load(Ordering::SeqCst), 1);
-    let cached = state.get("auth:v1").unwrap().unwrap();
+    let cached = state.get("auth:v1").await.unwrap().unwrap();
     let entry: serde_json::Value = serde_json::from_slice(&cached).unwrap();
     assert_eq!(entry["token"], "token-1");
     assert_eq!(entry["scope"].as_str().unwrap().len(), 64);
@@ -182,12 +183,13 @@ fn compiled_guest_caches_auth_and_bounds_refreshes() {
     let plugin = runtime
         .instance("novelia", compiled.clone(), config.clone(), state.clone())
         .unwrap();
-    assert!(runtime.get_book(&plugin, id).unwrap().is_some());
+    assert!(runtime.get_book(&plugin, id).await.unwrap().is_some());
     let mut translation = config.clone();
     translation["translation"] = json!(4);
     assert!(
         runtime
             .get_book(&plugin.with_config(translation), id)
+            .await
             .unwrap()
             .is_some()
     );
@@ -195,27 +197,27 @@ fn compiled_guest_caches_auth_and_bounds_refreshes() {
 
     minimum_token.store(2, Ordering::SeqCst);
     let before = api.lock().unwrap().len();
-    assert!(runtime.get_book(&plugin, id).unwrap().is_some());
+    assert!(runtime.get_book(&plugin, id).await.unwrap().is_some());
     assert_eq!(api.lock().unwrap().len() - before, 2);
     assert_eq!(logins.load(Ordering::SeqCst), 2);
     status.store(401, Ordering::SeqCst);
     let before = api.lock().unwrap().len();
-    assert!(runtime.get_book(&plugin, id).unwrap().is_none());
+    assert!(runtime.get_book(&plugin, id).await.unwrap().is_none());
     assert_eq!(api.lock().unwrap().len() - before, 2);
     assert_eq!(logins.load(Ordering::SeqCst), 3);
-    assert!(state.get("auth:v1").unwrap().is_none());
+    assert!(state.get("auth:v1").await.unwrap().is_none());
     // A freshly issued rejected token must not cause another login.
     let before = api.lock().unwrap().len();
-    assert!(runtime.get_book(&plugin, id).unwrap().is_none());
+    assert!(runtime.get_book(&plugin, id).await.unwrap().is_none());
     assert_eq!(api.lock().unwrap().len() - before, 1);
     assert_eq!(logins.load(Ordering::SeqCst), 4);
     status.store(200, Ordering::SeqCst);
-    assert!(runtime.get_book(&plugin, id).unwrap().is_some());
+    assert!(runtime.get_book(&plugin, id).await.unwrap().is_some());
     for (code, expected_calls) in [(403, 1), (503, 2)] {
         status.store(code, Ordering::SeqCst);
         let before = api.lock().unwrap().len();
         let before_logins = logins.load(Ordering::SeqCst);
-        assert!(runtime.get_book(&plugin, id).unwrap().is_none());
+        assert!(runtime.get_book(&plugin, id).await.unwrap().is_none());
         assert_eq!(api.lock().unwrap().len() - before, expected_calls);
         assert_eq!(logins.load(Ordering::SeqCst), before_logins);
     }
@@ -225,12 +227,12 @@ fn compiled_guest_caches_auth_and_bounds_refreshes() {
     fail_login.store(true, Ordering::SeqCst);
     let before = logins.load(Ordering::SeqCst);
     let before_api = api.lock().unwrap().len();
-    assert!(runtime.get_book(&plugin, id).unwrap().is_none());
+    assert!(runtime.get_book(&plugin, id).await.unwrap().is_none());
     assert_eq!(logins.load(Ordering::SeqCst), before + 1);
     assert_eq!(api.lock().unwrap().len(), before_api + 1);
-    assert!(state.get("auth:v1").unwrap().is_none());
+    assert!(state.get("auth:v1").await.unwrap().is_none());
     fail_login.store(false, Ordering::SeqCst);
-    assert!(runtime.get_book(&plugin, id).unwrap().is_some());
+    assert!(runtime.get_book(&plugin, id).await.unwrap().is_some());
     for (field, value) in [
         ("username", json!("另一账号")),
         ("password", json!("新密码")),
@@ -243,6 +245,7 @@ fn compiled_guest_caches_auth_and_bounds_refreshes() {
         assert!(
             runtime
                 .get_book(&plugin.with_config(changed), id)
+                .await
                 .unwrap()
                 .is_some()
         );
@@ -252,18 +255,18 @@ fn compiled_guest_caches_auth_and_bounds_refreshes() {
     let before = logins.load(Ordering::SeqCst);
     let before_api = api.lock().unwrap().len();
     for _ in 0..2 {
-        assert!(runtime.get_book(&plugin, id).unwrap().is_none());
+        assert!(runtime.get_book(&plugin, id).await.unwrap().is_none());
     }
     assert_eq!(logins.load(Ordering::SeqCst) - before, 2);
     assert_eq!(api.lock().unwrap().len(), before_api);
     fail_login.store(false, Ordering::SeqCst);
-    state.set("auth:v1", b"invalid cache entry").unwrap();
-    assert!(runtime.get_book(&plugin, id).unwrap().is_some());
+    state.set("auth:v1", b"invalid cache entry").await.unwrap();
+    assert!(runtime.get_book(&plugin, id).await.unwrap().is_some());
     let before = logins.load(Ordering::SeqCst);
     let isolated = runtime
         .instance("other", compiled.clone(), config.clone(), common::state())
         .unwrap();
-    assert!(runtime.get_book(&isolated, id).unwrap().is_some());
+    assert!(runtime.get_book(&isolated, id).await.unwrap().is_some());
     assert_eq!(logins.load(Ordering::SeqCst), before + 1);
     let unavailable = runtime
         .instance(
@@ -273,7 +276,7 @@ fn compiled_guest_caches_auth_and_bounds_refreshes() {
             Arc::new(UnavailableState),
         )
         .unwrap();
-    assert!(runtime.get_book(&unavailable, id).unwrap().is_some());
+    assert!(runtime.get_book(&unavailable, id).await.unwrap().is_some());
     assert_eq!(logins.load(Ordering::SeqCst), before + 2);
     let mut anonymous = config;
     anonymous["username"] = json!("");
@@ -281,6 +284,7 @@ fn compiled_guest_caches_auth_and_bounds_refreshes() {
     assert!(
         runtime
             .get_book(&plugin.with_config(anonymous), id)
+            .await
             .unwrap()
             .is_some()
     );

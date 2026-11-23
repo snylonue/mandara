@@ -12,19 +12,15 @@ use super::blobs::BlobStore;
 use crate::{db::DieselDb, error::ApiError, schema, writes::ImageDimensions};
 
 /// Content-addressed image bytes and metadata, shared by HTTP and plugin imports.
+#[derive(Clone)]
 pub struct DbImageStore {
     db: DieselDb,
     blobs: BlobStore,
-    rt: tokio::runtime::Handle,
 }
 
 impl DbImageStore {
     pub fn new(db: DieselDb, blobs: BlobStore) -> Arc<Self> {
-        Arc::new(Self {
-            db,
-            blobs,
-            rt: tokio::runtime::Handle::current(),
-        })
+        Arc::new(Self { db, blobs })
     }
 
     pub async fn get(&self, id: &Sha256Digest) -> Result<Option<(Vec<u8>, String)>, ApiError> {
@@ -67,8 +63,14 @@ impl DbImageStore {
     }
 }
 
+#[async_trait::async_trait]
 impl mandara_plugin::host::ImageStore for DbImageStore {
-    fn store_image(&self, bytes: &[u8], mime: &str) -> Result<String, ImageStoreError> {
-        Ok(self.rt.block_on(self.store(bytes, mime))?.to_string())
+    async fn store_image(&self, bytes: Vec<u8>, mime: String) -> Result<String, ImageStoreError> {
+        let store = self.clone();
+        // Finish publishing and registering the object even if the guest is dropped.
+        let id = tokio::spawn(async move { store.store(&bytes, &mime).await })
+            .await
+            .context("image storage task failed")??;
+        Ok(id.to_string())
     }
 }

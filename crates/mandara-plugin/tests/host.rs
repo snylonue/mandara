@@ -19,20 +19,22 @@ const FIXTURE: &[u8] = include_bytes!("fixtures/hello.wasm");
 #[derive(Default)]
 struct TestState(std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>);
 
+#[async_trait::async_trait]
+
 impl mandara_plugin::StateStore for TestState {
-    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, mandara_plugin::StateStoreError> {
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, mandara_plugin::StateStoreError> {
         Ok(self.0.lock().unwrap().get(key).cloned())
     }
-    fn set(&self, key: &str, value: &[u8]) -> Result<(), mandara_plugin::StateStoreError> {
+    async fn set(&self, key: &str, value: &[u8]) -> Result<(), mandara_plugin::StateStoreError> {
         self.0.lock().unwrap().insert(key.into(), value.to_vec());
         Ok(())
     }
-    fn delete(&self, key: &str) -> Result<bool, mandara_plugin::StateStoreError> {
+    async fn delete(&self, key: &str) -> Result<bool, mandara_plugin::StateStoreError> {
         Ok(self.0.lock().unwrap().remove(key).is_some())
     }
 }
 
-fn state_probe(
+async fn state_probe(
     runtime: &PluginRuntime,
     plugin: &PluginInstance,
     key: &str,
@@ -45,13 +47,14 @@ fn state_probe(
             &format!("state:{key}"),
             index,
         )
+        .await
         .unwrap()
         .unwrap()
         .content
 }
 
-#[test]
-fn state_imports_survive_fresh_guest_calls_and_are_scoped() {
+#[tokio::test]
+async fn state_imports_survive_fresh_guest_calls_and_are_scoped() {
     let (runtime, compiled) = compile(FetchPolicy::default());
     let store = Arc::new(TestState::default());
     let first = runtime
@@ -65,51 +68,81 @@ fn state_imports_survive_fresh_guest_calls_and_are_scoped() {
     let second = runtime
         .instance("second", compiled, serde_json::json!({}), state())
         .unwrap();
-    assert_eq!(state_probe(&runtime, &first, "目录", 0, ""), "Ok(None)");
-    assert_eq!(state_probe(&runtime, &first, "目录", 1, "a"), "Ok(())");
     assert_eq!(
-        state_probe(&runtime, &first, "目录", 0, ""),
+        state_probe(&runtime, &first, "目录", 0, "").await,
+        "Ok(None)"
+    );
+    assert_eq!(
+        state_probe(&runtime, &first, "目录", 1, "a").await,
+        "Ok(())"
+    );
+    assert_eq!(
+        state_probe(&runtime, &first, "目录", 0, "").await,
         "Ok(Some([97]))"
     );
-    assert_eq!(state_probe(&runtime, &second, "目录", 0, ""), "Ok(None)");
+    assert_eq!(
+        state_probe(&runtime, &second, "目录", 0, "").await,
+        "Ok(None)"
+    );
     // Recompiling does not change the instance's persistent backend.
     let (runtime, compiled) = compile(FetchPolicy::default());
     let first = runtime
         .instance("first", compiled, serde_json::json!({}), store)
         .unwrap();
     assert_eq!(
-        state_probe(&runtime, &first, "目录", 0, ""),
+        state_probe(&runtime, &first, "目录", 0, "").await,
         "Ok(Some([97]))"
     );
-    assert_eq!(state_probe(&runtime, &first, "目录", 1, "b"), "Ok(())");
     assert_eq!(
-        state_probe(&runtime, &first, "目录", 0, ""),
+        state_probe(&runtime, &first, "目录", 1, "b").await,
+        "Ok(())"
+    );
+    assert_eq!(
+        state_probe(&runtime, &first, "目录", 0, "").await,
         "Ok(Some([98]))"
     );
-    assert_eq!(state_probe(&runtime, &first, "目录", 4, ""), "Ok(())");
-    assert_eq!(state_probe(&runtime, &first, "目录", 0, ""), "Ok(Some([]))");
-    assert_eq!(state_probe(&runtime, &first, "目录", 2, ""), "Ok(true)");
-    assert_eq!(state_probe(&runtime, &first, "目录", 2, ""), "Ok(false)");
-    assert_eq!(state_probe(&runtime, &first, "目录", 0, ""), "Ok(None)");
+    assert_eq!(state_probe(&runtime, &first, "目录", 4, "").await, "Ok(())");
+    assert_eq!(
+        state_probe(&runtime, &first, "目录", 0, "").await,
+        "Ok(Some([]))"
+    );
+    assert_eq!(
+        state_probe(&runtime, &first, "目录", 2, "").await,
+        "Ok(true)"
+    );
+    assert_eq!(
+        state_probe(&runtime, &first, "目录", 2, "").await,
+        "Ok(false)"
+    );
+    assert_eq!(
+        state_probe(&runtime, &first, "目录", 0, "").await,
+        "Ok(None)"
+    );
 }
 
-#[test]
-fn state_imports_delegate_key_and_value_policy() {
+#[tokio::test]
+async fn state_imports_delegate_key_and_value_policy() {
     let (runtime, compiled) = compile(FetchPolicy::default());
     let store = Arc::new(TestState::default());
     let plugin = runtime
         .instance("first", compiled, serde_json::json!({}), store.clone())
         .unwrap();
     for key in [String::new(), "字".repeat(1024)] {
-        assert_eq!(state_probe(&runtime, &plugin, &key, 0, ""), "Ok(None)");
-        assert_eq!(state_probe(&runtime, &plugin, &key, 1, "a"), "Ok(())");
         assert_eq!(
-            state_probe(&runtime, &plugin, &key, 0, ""),
+            state_probe(&runtime, &plugin, &key, 0, "").await,
+            "Ok(None)"
+        );
+        assert_eq!(state_probe(&runtime, &plugin, &key, 1, "a").await, "Ok(())");
+        assert_eq!(
+            state_probe(&runtime, &plugin, &key, 0, "").await,
             "Ok(Some([97]))"
         );
-        assert_eq!(state_probe(&runtime, &plugin, &key, 2, ""), "Ok(true)");
+        assert_eq!(
+            state_probe(&runtime, &plugin, &key, 2, "").await,
+            "Ok(true)"
+        );
     }
-    assert_eq!(state_probe(&runtime, &plugin, "key", 3, ""), "Ok(())");
+    assert_eq!(state_probe(&runtime, &plugin, "key", 3, "").await, "Ok(())");
     assert_eq!(store.0.lock().unwrap()["key"].len(), 256 * 1024 + 1);
 }
 
@@ -123,24 +156,25 @@ impl FailingState {
         }
     }
 }
+#[async_trait::async_trait]
 impl mandara_plugin::StateStore for FailingState {
-    fn get(&self, key: &str) -> Result<Option<Vec<u8>>, mandara_plugin::StateStoreError> {
+    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, mandara_plugin::StateStoreError> {
         // Allow schema introspection; the probe exercises errors on business keys.
         if key == "demo:no-default" {
             return Ok(None);
         }
         Err(self.error())
     }
-    fn set(&self, _: &str, _: &[u8]) -> Result<(), mandara_plugin::StateStoreError> {
+    async fn set(&self, _: &str, _: &[u8]) -> Result<(), mandara_plugin::StateStoreError> {
         Err(self.error())
     }
-    fn delete(&self, _: &str) -> Result<bool, mandara_plugin::StateStoreError> {
+    async fn delete(&self, _: &str) -> Result<bool, mandara_plugin::StateStoreError> {
         Err(self.error())
     }
 }
 
-#[test]
-fn state_backend_errors_are_redacted_and_quota_is_reported() {
+#[tokio::test]
+async fn state_backend_errors_are_redacted_and_quota_is_reported() {
     let (runtime, compiled) = compile(FetchPolicy::default());
     for (quota, message) in [(false, "storage unavailable"), (true, "quota exceeded")] {
         let plugin = runtime
@@ -152,7 +186,7 @@ fn state_backend_errors_are_redacted_and_quota_is_reported() {
             )
             .unwrap();
         for operation in [0, 1, 2] {
-            let result = state_probe(&runtime, &plugin, "key", operation, "value");
+            let result = state_probe(&runtime, &plugin, "key", operation, "value").await;
             assert!(result.starts_with("Err("));
             assert!(result.contains(message));
             assert!(!result.contains("private backend"));
@@ -170,11 +204,13 @@ struct TestImages {
     count: std::sync::atomic::AtomicUsize,
 }
 
+#[async_trait::async_trait]
+
 impl mandara_plugin::host::ImageStore for TestImages {
-    fn store_image(
+    async fn store_image(
         &self,
-        bytes: &[u8],
-        _mime: &str,
+        bytes: Vec<u8>,
+        _mime: String,
     ) -> Result<String, mandara_plugin::ImageStoreError> {
         let n = self.count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(format!("{:064x}", bytes.len() as u128 + n as u128))
@@ -197,8 +233,8 @@ fn load() -> (Arc<PluginRuntime>, PluginInstance) {
     (runtime, instance)
 }
 
-#[test]
-fn runtime_shares_code_and_binds_storage_to_configuration_snapshots() {
+#[tokio::test]
+async fn runtime_shares_code_and_binds_storage_to_configuration_snapshots() {
     let (runtime, compiled) = compile(FetchPolicy::default());
     let another = runtime.compile("another.wasm", FIXTURE).unwrap();
     let store = Arc::new(TestState::default());
@@ -223,31 +259,37 @@ fn runtime_shares_code_and_binds_storage_to_configuration_snapshots() {
         .unwrap();
     // Compilation and binding must not execute metadata exports.
     assert!(store.0.lock().unwrap().is_empty());
-    assert_eq!(runtime.name(&third).unwrap(), "hello");
+    assert_eq!(runtime.name(&third).await.unwrap(), "hello");
     assert!(!first.same_registration(&second));
-    assert_eq!(state_probe(&runtime, &first, "key", 1, "value"), "Ok(())");
+    assert_eq!(
+        state_probe(&runtime, &first, "key", 1, "value").await,
+        "Ok(())"
+    );
     let updated = first.with_config(serde_json::json!({"site-name":"新站点"}));
     assert!(first.same_registration(&updated));
     assert_eq!(updated.id(), "first");
     assert_eq!(
-        state_probe(&runtime, &updated, "key", 0, ""),
+        state_probe(&runtime, &updated, "key", 0, "").await,
         "Ok(Some([118, 97, 108, 117, 101]))"
     );
-    assert_eq!(state_probe(&runtime, &second, "key", 0, ""), "Ok(None)");
+    assert_eq!(
+        state_probe(&runtime, &second, "key", 0, "").await,
+        "Ok(None)"
+    );
     assert!(
-        runtime.declare(&first).unwrap().unwrap()[0]
+        runtime.declare(&first).await.unwrap().unwrap()[0]
             .book
             .title
             .contains("站点一")
     );
     assert!(
-        runtime.declare(&updated).unwrap().unwrap()[0]
+        runtime.declare(&updated).await.unwrap().unwrap()[0]
             .book
             .title
             .contains("新站点")
     );
     assert!(
-        runtime.declare(&second).unwrap().unwrap()[0]
+        runtime.declare(&second).await.unwrap().unwrap()[0]
             .book
             .title
             .contains("站点二")
@@ -267,8 +309,8 @@ fn runtime_shares_code_and_binds_storage_to_configuration_snapshots() {
     );
 }
 
-#[test]
-fn instances_do_not_retain_the_executor_or_shared_host_services() {
+#[tokio::test]
+async fn instances_do_not_retain_the_executor_or_shared_host_services() {
     let images = Arc::new(TestImages::default());
     let weak_images = Arc::downgrade(&images);
     let runtime = Arc::new(PluginRuntime::new(FetchPolicy::default(), images).unwrap());
@@ -278,7 +320,7 @@ fn instances_do_not_retain_the_executor_or_shared_host_services() {
         .instance("test", compiled, serde_json::json!({}), state())
         .unwrap();
     let updated = instance.with_config(serde_json::json!({"site-name":"测试站点"}));
-    assert_eq!(runtime.name(&instance).unwrap(), "hello");
+    assert_eq!(runtime.name(&instance).await.unwrap(), "hello");
     drop(runtime);
     assert!(weak_runtime.upgrade().is_none());
     assert!(weak_images.upgrade().is_none());
@@ -286,8 +328,8 @@ fn instances_do_not_retain_the_executor_or_shared_host_services() {
     assert!(instance.same_registration(&updated));
 }
 
-#[test]
-fn business_exports_receive_explicit_configuration_parameters() {
+#[tokio::test]
+async fn business_exports_receive_explicit_configuration_parameters() {
     let (runtime, instance) = load();
     let configured = instance.with_config(serde_json::json!({
         "site-name": "参数配置",
@@ -296,7 +338,7 @@ fn business_exports_receive_explicit_configuration_parameters() {
         "spin": false,
         "tags": ["显式", "隔离"],
     }));
-    let books = runtime.declare(&configured).unwrap().unwrap();
+    let books = runtime.declare(&configured).await.unwrap().unwrap();
     assert!(books[0].book.title.contains("参数配置"));
     assert!(
         books[0]
@@ -308,38 +350,44 @@ fn business_exports_receive_explicit_configuration_parameters() {
     );
     let identified = runtime
         .identify_upload(&configured, "hello.txt", &Sha256Digest::from([0; 32]))
+        .await
         .unwrap()
         .unwrap();
     assert!(identified.title.contains("参数配置"));
     let chapter = runtime
         .get_chapter(&configured, "hello-content-1", 0)
+        .await
         .unwrap()
         .unwrap();
     assert!(chapter.title.ends_with("（变体）"));
     let default_chapter = runtime
         .get_chapter(&instance, "hello-content-1", 0)
+        .await
         .unwrap()
         .unwrap();
     assert!(!default_chapter.title.ends_with("（变体）"));
 }
 
-#[test]
-fn metadata_exports_do_not_require_configuration() {
+#[tokio::test]
+async fn metadata_exports_do_not_require_configuration() {
     let (runtime, instance) = load();
     let unconfigured = instance.with_config(serde_json::Value::Null);
-    assert_eq!(runtime.name(&unconfigured).unwrap(), "hello");
-    assert_eq!(runtime.source_info(&unconfigured).unwrap().kind, "browse");
+    assert_eq!(runtime.name(&unconfigured).await.unwrap(), "hello");
     assert_eq!(
-        runtime.capabilities(&unconfigured).unwrap(),
+        runtime.source_info(&unconfigured).await.unwrap().kind,
+        "browse"
+    );
+    assert_eq!(
+        runtime.capabilities(&unconfigured).await.unwrap(),
         ["declare", "identify", "content"]
     );
-    assert_eq!(runtime.config_schema(&unconfigured).unwrap().len(), 5);
+    assert_eq!(runtime.config_schema(&unconfigured).await.unwrap().len(), 5);
 }
 
-#[test]
-fn config_schema_roundtrip() {
+#[tokio::test]
+async fn config_schema_roundtrip() {
     let (runtime, plugin) = load();
-    let fields = runtime.config_schema(&plugin).unwrap();
+    let fields = runtime.config_schema(&plugin).await.unwrap();
     let keys: Vec<&str> = fields.iter().map(|f| f.key.as_str()).collect();
     assert_eq!(keys, vec!["site-name", "mode", "verbose", "spin", "tags"]);
     let site = &fields[0];
@@ -351,10 +399,10 @@ fn config_schema_roundtrip() {
     assert!(matches!(fields[4].kind, ConfigKind::ListOfString));
 }
 
-#[test]
-fn config_validation_accepts_defaults_and_rejects_bad_values() {
+#[tokio::test]
+async fn config_validation_accepts_defaults_and_rejects_bad_values() {
     let (runtime, plugin) = load();
-    let fields = runtime.config_schema(&plugin).unwrap();
+    let fields = runtime.config_schema(&plugin).await.unwrap();
 
     // Empty config -> healthy defaults (a default satisfies `required`).
     let normalized = validate_config(&fields, &serde_json::json!({})).unwrap();
@@ -432,10 +480,10 @@ fn config_validation_accepts_defaults_and_rejects_bad_values() {
     assert!(matches!(&values[4], ConfigValue::StringList(l) if l == &["a".to_string()]));
 }
 
-#[test]
-fn config_is_injected_into_calls() {
+#[tokio::test]
+async fn config_is_injected_into_calls() {
     let (runtime, plugin) = load();
-    let fields = runtime.config_schema(&plugin).unwrap();
+    let fields = runtime.config_schema(&plugin).await.unwrap();
     let config = validate_config(
         &fields,
         &serde_json::json!({ "site-name": "测试站点", "tags": ["tag1", "tag2"] }),
@@ -444,7 +492,7 @@ fn config_is_injected_into_calls() {
     let plugin = plugin.with_config(config);
 
     // The declared catalog is shaped by the injected configuration.
-    let declared = runtime.declare(&plugin).unwrap().expect("some books");
+    let declared = runtime.declare(&plugin).await.unwrap().expect("some books");
     assert_eq!(declared.len(), 2);
     let first = &declared[0];
     assert_eq!(first.book.id, "hello-1");
@@ -455,7 +503,11 @@ fn config_is_injected_into_calls() {
         content.mode,
         mandara_plugin::ContentMode::Chapters
     ));
-    let loaded = runtime.get_content(&plugin, &content.id).unwrap().unwrap();
+    let loaded = runtime
+        .get_content(&plugin, &content.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(loaded.id, content.id);
     assert_eq!(loaded.mode, mandara_core::model::ContentMode::Chapters);
     assert_eq!(loaded.chapters.len(), 2);
@@ -468,6 +520,7 @@ fn config_is_injected_into_calls() {
     assert!(
         runtime
             .get_content(&plugin, &first.book.id)
+            .await
             .unwrap()
             .is_none()
     );
@@ -492,6 +545,7 @@ fn config_is_injected_into_calls() {
     // Chapters serve the injected site name and mode variant.
     let ch = runtime
         .get_chapter(&plugin, "hello-content-1", 0)
+        .await
         .unwrap()
         .expect("chapter");
     assert!(ch.content.contains("wasm 插件"));
@@ -500,30 +554,42 @@ fn config_is_injected_into_calls() {
     );
     let ch = runtime
         .get_chapter(&alt, "hello-content-1", 0)
+        .await
         .unwrap()
         .expect("chapter");
     assert!(ch.title.contains("变体"));
 
     // Unknown book -> None.
-    assert!(runtime.get_book(&plugin, "hello-1").unwrap().is_none());
+    assert!(
+        runtime
+            .get_book(&plugin, "hello-1")
+            .await
+            .unwrap()
+            .is_none()
+    );
     // Stubbed search returns an empty result.
     let result = runtime
         .search_books(&plugin, "", 0, MAX_SEARCH_LIMIT)
+        .await
         .unwrap();
     assert_eq!(result.items.len(), 0);
 }
 
-#[test]
-fn declared_bodies_preserve_absence_and_empty_content() {
+#[tokio::test]
+async fn declared_bodies_preserve_absence_and_empty_content() {
     let (runtime, plugin) = load();
-    let declared = runtime.declare(&plugin).unwrap().unwrap();
+    let declared = runtime.declare(&plugin).await.unwrap().unwrap();
     let content = declared[1].content.as_ref().unwrap();
     let chapters = &content.chapters;
     assert_eq!(chapters.len(), 3);
     assert!(chapters[0].content.is_some());
     assert_eq!(chapters[1].content, None);
     assert_eq!(chapters[2].content.as_deref(), Some(""));
-    let declared_content = runtime.get_content(&plugin, &content.id).unwrap().unwrap();
+    let declared_content = runtime
+        .get_content(&plugin, &content.id)
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(
         declared_content.mode,
         mandara_core::model::ContentMode::Chapters
@@ -532,35 +598,39 @@ fn declared_bodies_preserve_absence_and_empty_content() {
     assert_eq!(declared_content.chapters[2].content.as_deref(), Some(""));
     let empty = runtime
         .get_chapter(&plugin, &content.id, 2)
+        .await
         .unwrap()
         .unwrap();
     assert_eq!(empty.content, "");
     let lazy = runtime
         .get_chapter(&plugin, &content.id, 1)
+        .await
         .unwrap()
         .unwrap();
     assert!(lazy.content.contains("正文"));
 }
 
-#[test]
-fn upload_identification() {
+#[tokio::test]
+async fn upload_identification() {
     let (runtime, plugin) = load();
-    let fields = runtime.config_schema(&plugin).unwrap();
+    let fields = runtime.config_schema(&plugin).await.unwrap();
     let config = validate_config(&fields, &serde_json::json!({ "site-name": "示例库" })).unwrap();
     let plugin = plugin.with_config(config);
     let digest = Sha256Digest::from([0; 32]);
     let hit = runtime
         .identify_upload(&plugin, "hello-novel.txt", &digest)
+        .await
         .unwrap();
     assert_eq!(hit.unwrap().id, "hello-1");
     let miss = runtime
         .identify_upload(&plugin, "其他书名.epub", &digest)
+        .await
         .unwrap();
     assert!(miss.is_none());
 }
 
-#[test]
-fn runaway_plugin_is_trapped_by_fuel() {
+#[tokio::test]
+async fn runaway_plugin_yields_to_other_calls_and_is_trapped_by_fuel() {
     // Guest computation is bounded independently of the HTTP timeout.
     let (runtime, compiled) = compile(FetchPolicy {
         timeout_ms: 100,
@@ -569,7 +639,7 @@ fn runaway_plugin_is_trapped_by_fuel() {
     let plugin = runtime
         .instance("spin", compiled, serde_json::json!({}), state())
         .unwrap();
-    let fields = runtime.config_schema(&plugin).unwrap();
+    let fields = runtime.config_schema(&plugin).await.unwrap();
     // `spin: true` makes the guest loop forever inside get_chapter.
     let config = validate_config(
         &fields,
@@ -577,9 +647,14 @@ fn runaway_plugin_is_trapped_by_fuel() {
     )
     .unwrap();
     let plugin = plugin.with_config(config);
-    let err = runtime
-        .get_chapter(&plugin, "hello-content-1", 0)
-        .expect_err("spin must trap");
+    let spin = runtime.get_chapter(&plugin, "hello-content-1", 0);
+    tokio::pin!(spin);
+    tokio::select! {
+        biased;
+        result = &mut spin => panic!("spinning guest did not yield: {result:?}"),
+        result = runtime.name(&plugin) => assert_eq!(result.unwrap(), "hello"),
+    }
+    let err = spin.await.expect_err("spin must trap");
     match err {
         Error::Runtime(source) => {
             let msg = format!("{source:#}");

@@ -12,17 +12,20 @@ mod common;
 #[derive(Default)]
 struct Images(Mutex<Vec<Vec<u8>>>);
 
+#[async_trait::async_trait]
+
 impl ImageStore for Images {
-    fn store_image(&self, bytes: &[u8], mime: &str) -> Result<String, ImageStoreError> {
+    async fn store_image(&self, bytes: Vec<u8>, mime: String) -> Result<String, ImageStoreError> {
         assert_eq!(mime, "image/png");
-        self.0.lock().unwrap().push(bytes.to_vec());
-        Ok(format!("{:064x}", bytes.last().unwrap()))
+        let id = format!("{:064x}", bytes.last().unwrap());
+        self.0.lock().unwrap().push(bytes);
+        Ok(id)
     }
 }
 
-#[test]
+#[tokio::test]
 #[ignore = "requires a freshly built plugins-built/wenku8.wasm"]
-fn compiled_guest_fetches_only_referenced_prose_images_and_all_plate_images() {
+async fn compiled_guest_fetches_only_referenced_prose_images_and_all_plate_images() {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let recorded = requests.clone();
     let server = common::MockServer::start(move |target, method, headers, _| {
@@ -86,6 +89,7 @@ fn compiled_guest_fetches_only_referenced_prose_images_and_all_plate_images() {
 
     let chapter = runtime
         .get_chapter(&plugin, "wenku8:volume:1:10", 0)
+        .await
         .unwrap()
         .unwrap();
     assert!(chapter.content.contains("正文没有插图。"));
@@ -101,6 +105,7 @@ fn compiled_guest_fetches_only_referenced_prose_images_and_all_plate_images() {
     requests.lock().unwrap().clear();
     let chapter = runtime
         .get_chapter(&plugin, "wenku8:volume:1:10", 1)
+        .await
         .unwrap()
         .unwrap();
     assert_eq!(chapter.format, "html");
@@ -125,6 +130,7 @@ fn compiled_guest_fetches_only_referenced_prose_images_and_all_plate_images() {
     requests.lock().unwrap().clear();
     let chapter = runtime
         .get_chapter(&plugin, "wenku8:volume:1:10", 2)
+        .await
         .unwrap()
         .unwrap();
     assert_eq!(chapter.content.matches("<figure>").count(), 3);
