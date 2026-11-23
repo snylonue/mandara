@@ -120,18 +120,7 @@ pub struct HttpFetcher {
 
 impl HttpFetcher {
     pub fn new(policy: FetchPolicy) -> Result<Self, reqwest::Error> {
-        // Keep the ring provider and bundled roots used by the old client.
-        let roots =
-            rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let tls = rustls::ClientConfig::builder_with_provider(
-            rustls::crypto::ring::default_provider().into(),
-        )
-        .with_safe_default_protocol_versions()
-        .expect("ring supports the default TLS versions")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
         let client = Client::builder()
-            .tls_backend_preconfigured(tls)
             .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS as usize))
             .referer(false)
             .build()?;
