@@ -11,7 +11,7 @@ use mandara_plugin::{MAX_SEARCH_LIMIT, MAX_SEARCH_OFFSET};
 use crate::error::ApiError;
 use crate::extractors::{AdminUser, AuthenticatedUser};
 use crate::routes::St;
-use crate::service::plugins::{SearchItem, SearchResponse};
+use crate::service::plugins::{PluginService, SearchItem, SearchResponse};
 
 // GET /api/plugins ------------------------------------------------------------
 
@@ -74,23 +74,46 @@ fn default_config() -> serde_json::Value {
     serde_json::json!({})
 }
 
+async fn default_instance_id(
+    plugins: &PluginService<'_>,
+    wasm_file: &str,
+) -> Result<String, ApiError> {
+    let stem = wasm_file.strip_suffix(".wasm").unwrap_or(wasm_file);
+    let base: String = stem.chars().take(48).collect();
+    let base = if base.is_empty() {
+        "plugin".into()
+    } else {
+        base
+    };
+    let existing = plugins.instance_ids_for_base(&base).await?;
+    if !existing.contains(&base) {
+        return Ok(base);
+    }
+    Ok((2_u64..)
+        .map(|n| format!("{base}-{n}"))
+        .find(|candidate| !existing.contains(candidate))
+        .expect("finite instance list"))
+}
+
 pub async fn register_instance(
     AdminUser(_admin): AdminUser,
     State(st): State<St>,
-    Json(req): Json<RegisterInstance>,
+    Json(RegisterInstance { id, wasm_file }): Json<RegisterInstance>,
 ) -> Result<impl IntoResponse, ApiError> {
-    if req.id.as_ref().is_some_and(|id| id.is_empty()) {
-        return Err(ApiError::bad_request("instance id must not be empty"));
-    }
-    if req.id.as_ref().is_some_and(|id| id.len() > 64) {
-        return Err(ApiError::bad_request(
-            "instance id must be at most 64 chars",
-        ));
-    }
-    let info = st
-        .plugins()
-        .register(req.id.as_deref().unwrap_or(""), &req.wasm_file)
-        .await?;
+    let plugins = st.plugins();
+    let id = match id {
+        Some(id) if id.is_empty() => {
+            return Err(ApiError::bad_request("instance id must not be empty"));
+        }
+        Some(id) if id.len() > 64 => {
+            return Err(ApiError::bad_request(
+                "instance id must be at most 64 chars",
+            ));
+        }
+        Some(id) => id,
+        None => default_instance_id(&plugins, &wasm_file).await?,
+    };
+    let info = plugins.register(&id, &wasm_file).await?;
     // A fresh declare-capable instance is synced right away.
     if info.enabled && info.metadata.supports("declare") {
         let _ = st.library().sync_instance(&info.id).await?;

@@ -152,6 +152,51 @@ async fn response_json(response: Response) -> Value {
 }
 
 #[tokio::test]
+async fn plugin_registration_generates_an_id_only_when_omitted() {
+    let fixture = Fixture::with_plugin(true).await;
+    let token = fixture.token("admin", Role::Admin);
+    for (body, expected) in [
+        (
+            json!({"wasm_file": "fixture.wasm", "id": "fixture-3"}),
+            Ok("fixture-3"),
+        ),
+        (json!({"wasm_file": "fixture.wasm"}), Ok("fixture-2")),
+        (json!({"wasm_file": "fixture.wasm"}), Ok("fixture-4")),
+        (
+            json!({"wasm_file": "fixture.wasm", "id": "fixture-2"}),
+            Err("instance id `fixture-2` is already in use"),
+        ),
+        (
+            json!({"wasm_file": "fixture.wasm", "id": ""}),
+            Err("instance id must not be empty"),
+        ),
+        (
+            json!({"wasm_file": "fixture.wasm", "id": "x".repeat(65)}),
+            Err("instance id must be at most 64 chars"),
+        ),
+    ] {
+        let response = request(
+            fixture.app(),
+            "POST",
+            "/api/plugins/instances",
+            Some(&token),
+            &body.to_string(),
+        )
+        .await;
+        match expected {
+            Ok(id) => {
+                assert_eq!(response.status(), StatusCode::CREATED);
+                assert_eq!(response_json(response).await["id"], id);
+            }
+            Err(error) => {
+                assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+                assert_eq!(response_json(response).await["error"], error);
+            }
+        }
+    }
+}
+
+#[tokio::test]
 async fn plugin_list_distinguishes_missing_wasm_from_loaded_metadata() {
     let fixture = Fixture::with_plugin(true).await;
     fixture
