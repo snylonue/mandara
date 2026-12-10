@@ -365,19 +365,21 @@ impl PluginService<'_> {
 
     // ---- instance management (admin) -------------------------------------
 
-    /// Read IDs that can collide with a generated name for this base.
-    pub async fn instance_ids_for_base(&self, base: &str) -> Result<HashSet<String>, ApiError> {
+    /// Pick an instance ID without reserving it. Registration handles conflicts.
+    pub async fn generate_id(&self, wasm_file: &str) -> Result<String, ApiError> {
         use crate::schema::plugin_instances as instances;
         use diesel::BoolExpressionMethods as _;
         use diesel::ExpressionMethods as _;
         use diesel::QueryDsl as _;
         use diesel_async::RunQueryDsl as _;
 
+        let stem = wasm_file.strip_suffix(".wasm").unwrap_or(wasm_file);
+        let base = if stem.is_empty() { "plugin" } else { stem };
         // Under the primary key's binary collation, [base-, base.) is the
         // literal base- prefix range, even when base contains wildcard characters.
         let lower = format!("{base}-");
         let upper = format!("{base}.");
-        let ids = instances::table
+        let existing: HashSet<_> = instances::table
             .filter(
                 instances::id
                     .eq(base)
@@ -385,8 +387,16 @@ impl PluginService<'_> {
             )
             .select(instances::id)
             .load::<String>(&mut self.db.get().await?)
-            .await?;
-        Ok(ids.into_iter().collect())
+            .await?
+            .into_iter()
+            .collect();
+        if !existing.contains(base) {
+            return Ok(base.into());
+        }
+        Ok((2_u64..)
+            .map(|n| format!("{base}-{n}"))
+            .find(|candidate| !existing.contains(candidate))
+            .expect("finite instance list"))
     }
 
     /// Register an instance before executing plugin code. Configuration is

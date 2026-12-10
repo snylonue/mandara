@@ -11,7 +11,7 @@ use mandara_plugin::{MAX_SEARCH_LIMIT, MAX_SEARCH_OFFSET};
 use crate::error::ApiError;
 use crate::extractors::{AdminUser, AuthenticatedUser};
 use crate::routes::St;
-use crate::service::plugins::{PluginService, SearchItem, SearchResponse};
+use crate::service::plugins::{SearchItem, SearchResponse};
 
 // GET /api/plugins ------------------------------------------------------------
 
@@ -74,22 +74,6 @@ fn default_config() -> serde_json::Value {
     serde_json::json!({})
 }
 
-async fn default_instance_id(
-    plugins: &PluginService<'_>,
-    wasm_file: &str,
-) -> Result<String, ApiError> {
-    let stem = wasm_file.strip_suffix(".wasm").unwrap_or(wasm_file);
-    let base = if stem.is_empty() { "plugin" } else { stem };
-    let existing = plugins.instance_ids_for_base(base).await?;
-    if !existing.contains(base) {
-        return Ok(base.into());
-    }
-    Ok((2_u64..)
-        .map(|n| format!("{base}-{n}"))
-        .find(|candidate| !existing.contains(candidate))
-        .expect("finite instance list"))
-}
-
 pub async fn register_instance(
     AdminUser(_admin): AdminUser,
     State(st): State<St>,
@@ -101,7 +85,7 @@ pub async fn register_instance(
             return Err(ApiError::bad_request("instance id must not be empty"));
         }
         Some(id) => id,
-        None => default_instance_id(&plugins, &wasm_file).await?,
+        None => plugins.generate_id(&wasm_file).await?,
     };
     let info = plugins.register(&id, &wasm_file).await?;
     // A fresh declare-capable instance is synced right away.
