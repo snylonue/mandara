@@ -566,8 +566,7 @@ impl Guest for BangumiPlugin {
     }
 
     fn capabilities() -> Vec<Capability> {
-        // Metadata only: browse + fetch by id; no catalog dump, no
-        // content, no upload identification.
+        // Metadata only: browse and fetch by ID.
         vec![Capability::Search, Capability::Lookup]
     }
 
@@ -698,14 +697,6 @@ impl Guest for BangumiPlugin {
 
     fn get_chapter(_config: Vec<ConfigValue>, _book_id: String, _index: u32) -> Option<Chapter> {
         None // no `content` capability; host never calls this
-    }
-
-    fn identify_upload(
-        _config: Vec<ConfigValue>,
-        _filename: String,
-        _file_hash: String,
-    ) -> Option<BookEntry> {
-        None // no `identify` capability; host never calls this
     }
 
     fn get_book_file(_config: Vec<ConfigValue>, _book_id: String) -> Option<BookFile> {

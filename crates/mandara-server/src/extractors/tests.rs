@@ -241,10 +241,7 @@ async fn plugin_list_distinguishes_missing_wasm_from_loaded_metadata() {
     let loaded = by_id("fixture")["metadata"].as_object().unwrap();
     assert_eq!(loaded["status"], "loaded");
     assert!(loaded["name"].is_string());
-    assert_eq!(
-        loaded["capabilities"],
-        json!(["declare", "identify", "content"])
-    );
+    assert_eq!(loaded["capabilities"], json!(["declare", "content"]));
     assert!(loaded["source_info"].is_object());
     assert_eq!(
         by_id("missing"),

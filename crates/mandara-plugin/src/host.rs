@@ -18,7 +18,6 @@ use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Config, Engine, Store};
 
 use crate::error::{BookEntryError, Error, ImageStoreError, Result};
-use mandara_core::model::Sha256Digest;
 use mandara_core::source::{SourceBook, SourceBookFile, SourceChapter, SourceSeries};
 use wasmtime::error::Context as _;
 
@@ -32,8 +31,7 @@ use crate::state::{StateStore, StateStoreError};
 //   - `MandaraPlugin` world handle with `add_to_linker` / `instantiate`
 //     and `call_name`, `call_config_schema`, `call_capabilities`,
 //     `call_declare`, `call_search_books`, `call_get_book`,
-//     `call_get_content`, `call_get_chapter`, `call_identify_upload`,
-//     `call_get_book_file`.
+//     `call_get_content`, `call_get_chapter`, `call_get_book_file`.
 wasmtime::component::bindgen!({
     path: "wit",
     world: "mandara:plugin/mandara-plugin",
@@ -62,7 +60,6 @@ impl serde::Serialize for Capability {
             Self::Declare => "declare",
             Self::Search => "search",
             Self::Lookup => "lookup",
-            Self::Identify => "identify",
             Self::Content => "content",
             Self::BookFile => "book-file",
             Self::ContentList => "content-list",
@@ -607,22 +604,6 @@ impl PluginRuntime {
             });
         }
         Ok(content.map(Into::into))
-    }
-
-    /// Upload identification (`identify` capability).
-    pub async fn identify_upload(
-        &self,
-        instance: &PluginInstance,
-        filename: &str,
-        file_hash: &Sha256Digest,
-    ) -> Result<Option<SourceBook>> {
-        let (mut store, bindings, config) = self.instantiate_with_config(instance).await?;
-        let book = instance.call_result(
-            bindings
-                .call_identify_upload(&mut store, &config, filename, file_hash.as_str())
-                .await,
-        )?;
-        Ok(book.map(SourceBook::try_from).transpose()?)
     }
 
     /// Resolve a series into individually identified, validated member books.

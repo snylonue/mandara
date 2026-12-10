@@ -6,8 +6,7 @@
 //! validated config + enabled flag; one wasm file can back several
 //! instances). Every call into a plugin:
 //!
-//!   1. loads the instance row (creation order matters for
-//!      `identify-upload`),
+//!   1. loads the instance row,
 //!   2. converts the stored config into the WIT `config-value` list in
 //!      schema order,
 //!   3. calls the export with a fresh store (statelessness, design R2),
@@ -23,7 +22,6 @@ use std::sync::Arc;
 use futures_util::{StreamExt as _, TryStreamExt as _, stream};
 use serde::Serialize;
 
-use mandara_core::model::Sha256Digest;
 use mandara_core::source::{
     SourceBook, SourceBookFile, SourceChapter, SourceDeclaredContent, SourceSeries,
 };
@@ -577,7 +575,7 @@ impl PluginService<'_> {
             .contains(&capability))
     }
 
-    /// `require_enabled` gates sync/browse/import/identify; reading content
+    /// `require_enabled` gates sync/browse/import; reading content
     /// from a disabled instance stays allowed.
     async fn instance_for_call(
         &self,
@@ -741,33 +739,6 @@ impl PluginService<'_> {
             .runtime
             .get_book_file(&instance, book_id)
             .await?)
-    }
-
-    /// Ask every enabled `identify`-capable instance in creation order;
-    /// the first match supplies the upload's metadata.
-    pub async fn identify_upload(
-        &self,
-        filename: &str,
-        file_hash: Sha256Digest,
-    ) -> Result<Option<(String, SourceBook)>, ApiError> {
-        for row in self.rows().await? {
-            if !row.enabled || self.wasm(&row.wasm_file).is_none() {
-                continue;
-            }
-            let instance = self.instance(&row).await?;
-            if !self.supports(&instance, Capability::Identify).await? {
-                continue;
-            }
-            if let Some(book) = self
-                .registry
-                .runtime
-                .identify_upload(&instance, filename, &file_hash)
-                .await?
-            {
-                return Ok(Some((row.id, book)));
-            }
-        }
-        Ok(None)
     }
 }
 

@@ -179,8 +179,8 @@ components to `data/plugins/`; older builds are not compatible.
   writer, not shared API errors. Failures release waiters without automatic retries.
   Canceling a reader does not cancel the writer. Existing cached bodies are
   returned directly, without joining a download or requiring an available plugin.
-- `identify`-capable instances are asked to recognize uploaded files
-  (`identify-upload`, first match wins, in instance creation order).
+- Automatic metadata for local uploads comes from the file parser. Users can
+  still select a plugin metadata source explicitly.
 - `POST /api/books/{id}/refresh` re-pulls **metadata only** via
   `get-book` (never a catalog scan); file-mode rows are never re-parsed;
   materialized chapter bodies are never overwritten.
@@ -192,15 +192,14 @@ Interface file: `crates/mandara-plugin/wit/mandara.wit`, world
 unsupported operations return `none` or an empty result. The `capabilities()`
 export lists the operations the plugin implements.
 
-Protocol v0.16.0 changes `capabilities()` from `list<string>` to
-`list<capability>`. Rebuild all components against the current WIT before
-loading them in the host. HTTP instance responses still use the kebab-case
-capability names.
+Protocol v0.16.0 uses `list<capability>` for `capabilities()`. Rebuild all
+components against the current WIT before loading them in the host, including
+older v0.16.0 builds. HTTP instance responses use kebab-case capability names.
 
 ```wit
 interface types {
     enum content-mode { chapters, file }
-    enum capability { declare, search, lookup, identify, content, book-file, content-list }
+    enum capability { declare, search, lookup, content, book-file, content-list }
     record series-entry {
         id: string, title: string, authors: list<string>,
         description: option<string>, cover-url: option<string>,
@@ -286,7 +285,6 @@ World exports:
 | `get-content(config, content-id)` | content acquisition | Identity, loading form and chapter declarations together |
 | `get-series(config, series-id)` | `lookup` | Series metadata plus independently addressable member books |
 | `get-chapter(config, content-id, index)` | `content` | One chapter body |
-| `identify-upload(config, filename, file-hash)` | `identify` | Upload recognition |
 | `get-book-file(config, content-id)` | `book-file` | Whole book file (epub/txt download) |
 
 **Explicit configuration.** Business exports take `config: list<config-value>`
@@ -522,7 +520,7 @@ sessions, shares and archived original bytes. Colliding legacy items are kept.
   `content-list`). Users enter a book ID or URL and choose a listed filename. Configurable providers, translation and account login. See
   [Novelia setup and limitations](novelia-plugin.md).
 
-- `plugins/hello-plugin/` — small `declare` + `identify` + `content`
+- `plugins/hello-plugin/` — small `declare` + `content`
   plugin; config-driven (site name, content variant, verbose logging, a
   deliberate infinite-loop switch for testing fuel exhaustion).
 - `plugins/wiki-plugin/` — metadata-only over HTTP: `search` + `lookup`,

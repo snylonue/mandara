@@ -102,7 +102,7 @@ fn source_ext(ext: Option<&serde_json::Value>) -> Result<BookExt, ApiError> {
 // Diesel translation (docs/sql-refactor-plan.md): module-wide traits so
 // individual functions stay readable; only the async RunQueryDsl is
 // imported (the sync one would be ambiguous on execute/first/load).
-use super::blobs::{BlobStore, sha256_digest};
+use super::blobs::BlobStore;
 use super::files::{self, detect_format};
 use super::images::DbImageStore;
 use crate::db::DieselDb;
@@ -150,9 +150,8 @@ pub enum AcquireContent<'a> {
 /// metadata half; orthogonal to the content source).
 pub enum AcquireMetadata<'a> {
     /// New metadata entry. For local files the entry is parsed from the
-    /// file (plugins may identify it first via `identify-upload`); for
-    /// plugin content it is the plugin's own `book-entry`. `overrides`
-    /// correct the produced metadata.
+    /// file; for plugin content it is the plugin's own `book-entry`.
+    /// `overrides` correct the produced metadata.
     New { overrides: &'a MetadataOverrides },
     /// Metadata from a named plugin source's `get-book` (e.g. a plugin
     /// catalog picker). The content is independent of this source: an
@@ -874,7 +873,7 @@ impl<'resources> Library<'resources> {
     /// Stage 1: resolve the metadata source into the selected [`PlannedBook`].
     /// A 1-D match on [`AcquireMetadata`]; the `New` branch also matches on
     /// the content type, since auto-metadata genuinely depends on whether
-    /// there is an upload to parse/identify or a plugin entry to use.
+    /// there is an upload to parse or a plugin entry to use.
     async fn resolve_metadata(
         &self,
         user: &User,
@@ -930,24 +929,12 @@ impl<'resources> Library<'resources> {
                 })
             }
 
-            // ---- new metadata (auto / identify / manual) -------------
+            // ---- new metadata (auto / manual) ------------------------
             AcquireMetadata::New { overrides } => match content {
-                // Upload: auto metadata — plugins may identify the file
-                // (first match), otherwise parse it into a fresh entry.
                 AcquireContent::File { bytes, filename } => {
                     let mut parsed = mandara_formats::parse(bytes, filename)?;
                     store_parsed_images(&self.images, &mut parsed).await?;
-                    let hash = sha256_digest(bytes);
-                    let book_id = match self.plugins().identify_upload(filename, hash).await? {
-                        Some((source, entry)) => {
-                            let book_id = self
-                                .resolve_plugin_metadata(&source, Some(&user.id), &entry)
-                                .await?;
-                            self.apply_overrides(&book_id, overrides).await?;
-                            book_id
-                        }
-                        None => self.create_book(&parsed, &user.id, overrides).await?,
-                    };
+                    let book_id = self.create_book(&parsed, &user.id, overrides).await?;
                     // An upload is one complete edition — never a split.
                     Ok(PlannedBook {
                         book_id,
@@ -2723,6 +2710,7 @@ pub async fn reparse_originals(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::service::blobs::sha256_digest;
     use crate::service::plugins::PluginRegistry;
     use mandara_formats::ParsedBook;
     use std::sync::Arc;

@@ -149,13 +149,8 @@ impl Guest for HelloPlugin {
     }
 
     fn capabilities() -> Vec<Capability> {
-        // declare: small static catalog synced eagerly; identify: upload
-        // recognition; content: chapters + titles.
-        vec![
-            Capability::Declare,
-            Capability::Identify,
-            Capability::Content,
-        ]
+        // Sync a small static catalog and supply chapters on demand.
+        vec![Capability::Declare, Capability::Content]
     }
 
     /// Static catalog with supplied bodies, a lazy body and a valid empty body.
@@ -354,32 +349,6 @@ impl Guest for HelloPlugin {
                 format: "text".into(),
             }),
             _ => None,
-        }
-    }
-
-    /// Example book identification: any uploaded file whose name contains
-    /// "hello" is recognized as this plugin's sample book, so the server
-    /// can take the metadata from here instead of parsing the file.
-    fn identify_upload(
-        config: Vec<ConfigValue>,
-        filename: String,
-        _file_hash: String,
-    ) -> Option<BookEntry> {
-        let lower = filename.to_lowercase();
-        if lower.contains("hello") || lower.contains("示例") {
-            let site = config_string(&config, "site-name", "Mandara 示例库");
-            Some(BookEntry {
-                id: "hello-1".into(),
-                title: format!("Hello Mandara（{site}）"),
-                authors: vec!["Mandara Team".into()],
-                description: Some("这是一本由 wasm 插件提供的示例书。".into()),
-                cover_url: None,
-                extra: None,
-                series: None,
-                volume_no: 0,
-            })
-        } else {
-            None
         }
     }
 

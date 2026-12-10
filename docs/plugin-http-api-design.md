@@ -198,8 +198,8 @@ Materialization rules (host side, extending §6 of the v2 design):
   `get-content(content-id)`, alongside chapter declarations; the host stores it at
   acquisition and never infers loading from capabilities. Plugins own any
   upstream fallback. File `none`/failure is an error, not a mode switch.
-- `identify-upload` is unchanged; an instance with `book-file` may
-  recognize uploads and supply book metadata, never content selection.
+- Local uploads use the file parser for automatic metadata. The user can
+  choose a separate plugin metadata source explicitly.
 
 ### 4.3 Retry guidance for plugin authors
 

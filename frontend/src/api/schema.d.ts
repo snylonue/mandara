@@ -1356,7 +1356,7 @@ export interface components {
          * @description A catalog or content operation supported by a plugin.
          * @enum {string}
          */
-        PluginCapability: "declare" | "search" | "lookup" | "identify" | "content" | "book-file" | "content-list";
+        PluginCapability: "declare" | "search" | "lookup" | "content" | "book-file" | "content-list";
         /** @description Display metadata when available, otherwise only the failure status. */
         PluginInstanceMetadata: {
             /** @enum {string} */

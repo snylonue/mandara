@@ -367,14 +367,6 @@ impl Guest for ReaderPlugin {
         }
     }
 
-    fn identify_upload(
-        _config: Vec<ConfigValue>,
-        _filename: String,
-        _file_hash: String,
-    ) -> Option<BookEntry> {
-        None // no `identify` capability; host never calls this
-    }
-
     fn get_series(config: Vec<ConfigValue>, series_id: String) -> Option<SeriesResult> {
         let base = config_string(&config, "base-url", DEFAULT_BASE_URL);
         let url = format!("{base}/api/series/{}", urlencode(&series_id));

@@ -6,7 +6,6 @@
 
 use std::sync::Arc;
 
-use mandara_core::model::Sha256Digest;
 use mandara_plugin::error::Error;
 use mandara_plugin::host::{
     CompiledPlugin, ConfigField, ConfigKind, ConfigValue, MAX_SEARCH_LIMIT, PluginInstance,
@@ -348,12 +347,6 @@ async fn business_exports_receive_explicit_configuration_parameters() {
             .unwrap()
             .contains("显式、隔离")
     );
-    let identified = runtime
-        .identify_upload(&configured, "hello.txt", &Sha256Digest::from([0; 32]))
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(identified.title.contains("参数配置"));
     let chapter = runtime
         .get_chapter(&configured, "hello-content-1", 0)
         .await
@@ -379,11 +372,7 @@ async fn metadata_exports_do_not_require_configuration() {
     );
     assert_eq!(
         runtime.capabilities(&unconfigured).await.unwrap(),
-        [
-            Capability::Declare,
-            Capability::Identify,
-            Capability::Content
-        ]
+        [Capability::Declare, Capability::Content]
     );
     assert_eq!(runtime.config_schema(&unconfigured).await.unwrap().len(), 5);
 }
@@ -612,25 +601,6 @@ async fn declared_bodies_preserve_absence_and_empty_content() {
         .unwrap()
         .unwrap();
     assert!(lazy.content.contains("正文"));
-}
-
-#[tokio::test]
-async fn upload_identification() {
-    let (runtime, plugin) = load();
-    let fields = runtime.config_schema(&plugin).await.unwrap();
-    let config = validate_config(&fields, &serde_json::json!({ "site-name": "示例库" })).unwrap();
-    let plugin = plugin.with_config(config);
-    let digest = Sha256Digest::from([0; 32]);
-    let hit = runtime
-        .identify_upload(&plugin, "hello-novel.txt", &digest)
-        .await
-        .unwrap();
-    assert_eq!(hit.unwrap().id, "hello-1");
-    let miss = runtime
-        .identify_upload(&plugin, "其他书名.epub", &digest)
-        .await
-        .unwrap();
-    assert!(miss.is_none());
 }
 
 #[tokio::test]

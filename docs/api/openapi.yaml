@@ -2591,7 +2591,7 @@ components:
     PluginCapability:
       description: A catalog or content operation supported by a plugin.
       type: string
-      enum: [declare, search, lookup, identify, content, book-file, content-list]
+      enum: [declare, search, lookup, content, book-file, content-list]
 
     PluginInstanceMetadata:
       description: Display metadata when available, otherwise only the failure status.

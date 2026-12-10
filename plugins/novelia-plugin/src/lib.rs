@@ -891,13 +891,6 @@ impl Guest for NoveliaPlugin {
             bytes,
         })
     }
-    fn identify_upload(
-        _config: Vec<ConfigValue>,
-        _filename: String,
-        _file_hash: String,
-    ) -> Option<BookEntry> {
-        None
-    }
 }
 
 export!(NoveliaPlugin);

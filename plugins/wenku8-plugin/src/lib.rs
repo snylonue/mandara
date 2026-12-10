@@ -1179,14 +1179,6 @@ impl Guest for Wenku8Plugin {
         })
     }
 
-    fn identify_upload(
-        _config: Vec<ConfigValue>,
-        _filename: String,
-        _file_hash: String,
-    ) -> Option<BookEntry> {
-        None
-    }
-
     fn get_book_file(_config: Vec<ConfigValue>, _book_id: String) -> Option<BookFile> {
         None // wenku8 txt/epub downloads require login; chapter mode only
     }

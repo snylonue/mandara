@@ -183,16 +183,10 @@ async fn plugin_content_defaults_public_and_rejects_private_before_writing() {
 }
 
 #[tokio::test]
-async fn uploads_keep_private_default_even_with_plugin_metadata() {
+async fn uploads_use_local_metadata_and_keep_private_default() {
     let f = Fixture::with_plugin(true).await;
-    f.state
-        .plugins()
-        .set_config("fixture", json!({"site-name":"示例"}))
-        .await
-        .unwrap();
     let owner = f.token("user", Role::User);
     let other = f.token("other", Role::User);
-    // This fixture identifies 示例.txt on upload but has no metadata lookup export.
     let response = acquire(&f, &owner, &[], true).await;
     let status = response.status();
     let body = response_json(response).await;
@@ -203,7 +197,8 @@ async fn uploads_keep_private_default_even_with_plugin_metadata() {
         .first::<Option<String>>(&mut f.state.diesel_db.get().await.unwrap())
         .await
         .unwrap();
-    assert_eq!(metadata_source.as_deref(), Some("fixture"));
+    assert_eq!(body["books"][0]["book"]["title"], "示例");
+    assert_eq!(metadata_source, None);
     let file = &body["books"][0]["files"][0];
     assert_eq!(file["source"], "local");
     assert_eq!(file["visibility"], "private");
