@@ -92,7 +92,7 @@ pub async fn register_instance(
         .register(req.id.as_deref().unwrap_or(""), &req.wasm_file)
         .await?;
     // A fresh declare-capable instance is synced right away.
-    if info.enabled && info.capabilities.iter().any(|c| c == "declare") {
+    if info.enabled && info.metadata.supports("declare") {
         let _ = st.library().sync_instance(&info.id).await?;
     }
     Ok((axum::http::StatusCode::CREATED, Json(info)))
@@ -124,7 +124,7 @@ pub async fn set_instance_enabled(
 ) -> Result<impl IntoResponse, ApiError> {
     let info = st.plugins().set_enabled(&id, req.enabled).await?;
     // Enabling a declare-capable instance re-syncs its catalog.
-    if req.enabled && info.capabilities.iter().any(|c| c == "declare") {
+    if req.enabled && info.metadata.supports("declare") {
         let _ = st.library().sync_instance(&info.id).await?;
     }
     Ok(Json(info))
@@ -159,7 +159,7 @@ pub async fn put_plugin_config(
 ) -> Result<impl IntoResponse, ApiError> {
     let info = st.plugins().set_config(&id, req.config).await?;
     // Config changes trigger a re-sync for declare-capable instances.
-    if info.enabled && info.capabilities.iter().any(|c| c == "declare") {
+    if info.enabled && info.metadata.supports("declare") {
         let _ = st.library().sync_instance(&info.id).await?;
     }
     Ok(Json(info))

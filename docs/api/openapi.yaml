@@ -2574,7 +2574,7 @@ components:
     PluginInstance:
       description: One registered plugin instance (source id = `id`)
       type: object
-      required: [id, wasm_file, name, enabled, metadata_status, capabilities, source_info]
+      required: [id, wasm_file, enabled, metadata]
       properties:
         id:
           description: Source id used in `book_files.source`
@@ -2582,46 +2582,59 @@ components:
         wasm_file:
           description: Basename of the wasm component backing this instance
           type: string
-        name:
-          description: Human-readable plugin name, or `wasm_file` if metadata could not be read
-          type: string
         enabled:
           description: Persisted enable setting, independent of metadata status
           type: boolean
-        metadata_status:
-          description: >-
-            Whether the display name, capabilities, and interaction hints were
-            read successfully. On failure, the registration remains visible with
-            empty capabilities and interaction hints.
-          type: string
-          enum: [loaded, failed]
-        capabilities:
-          description: >-
-            Subset of [declare, search, lookup, identify, content, book-file].
-            book-file instances materialize whole book files through the
-            upload parser (file mode wins over chapter mode).
-          type: array
-          items:
-            type: string
-        source_info:
-          description: |
-            Interaction hints declared by the plugin (`source-info` export):
-            how the frontend should present this source when acquiring
-            books. `kind` = "search" | "manual-id" | "browse" | ""
-            (empty = derive from capabilities).
-          type: object
-          required: [kind, id_kind]
+        metadata:
+          $ref: "#/components/schemas/PluginInstanceMetadata"
+
+    PluginInstanceMetadata:
+      description: Display metadata when available, otherwise only the failure status.
+      oneOf:
+        - type: object
+          required: [status, name, capabilities, source_info]
           properties:
-            kind:
+            status:
               type: string
-            id_kind:
+              enum: [loaded]
+            name:
+              description: Human-readable plugin name
               type: string
-            id_hint:
+            capabilities:
+              description: >-
+                Capabilities declared by the plugin (for example, declare, search, lookup,
+                identify, content, book-file, or content-list).
+                book-file instances materialize whole book files through the
+                upload parser (file mode wins over chapter mode).
+              type: array
+              items:
+                type: string
+            source_info:
+              description: |
+                Interaction hints declared by the plugin (`source-info` export):
+                how the frontend should present this source when acquiring
+                books. `kind` = "search" | "manual-id" | "browse" | ""
+                (empty = derive from capabilities).
+              type: object
+              required: [kind, id_kind]
+              properties:
+                kind:
+                  type: string
+                id_kind:
+                  type: string
+                id_hint:
+                  type: string
+                  nullable: true
+                search_hint:
+                  type: string
+                  nullable: true
+        - type: object
+          required: [status]
+          additionalProperties: false
+          properties:
+            status:
               type: string
-              nullable: true
-            search_hint:
-              type: string
-              nullable: true
+              enum: [failed]
 
     ConfigField:
       description: One field of a plugin's configuration schema

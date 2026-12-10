@@ -128,7 +128,7 @@ export function SeriesContentMatch({ targets, selectedIds, instances, disabled, 
       return true;
     }).map((book) => ({
       key: pick.instance.id + ":" + book.id, title: book.title, source: pick.instance.id,
-      candidateId: book.id, contentOption: pick.instance.capabilities.includes("content-list"), revision, preview: null, loading: true, error: null,
+      candidateId: book.id, contentOption: pick.instance.metadata.capabilities.includes("content-list"), revision, preview: null, loading: true, error: null,
     }));
     chooseCandidates(items, pick.item.title);
   }
@@ -175,8 +175,8 @@ export function SeriesContentMatch({ targets, selectedIds, instances, disabled, 
         </div>
         {mode === "plugin" ? <SourceSearchPane
           purpose="content" target="series" instances={instances} disabled={disabled} onLoadingChange={setSourceLoading}
-          filter={(instance) => instance.enabled && instance.capabilities.includes("lookup")
-            && (instance.capabilities.includes("content") || instance.capabilities.includes("book-file"))}
+          filter={(instance) => instance.enabled && instance.metadata.capabilities.includes("lookup")
+            && (instance.metadata.capabilities.includes("content") || instance.metadata.capabilities.includes("book-file"))}
           pickLabel={() => t("library.useAsSeriesContentSource")} onPick={chooseSeries} onClear={clear}
         /> : <label className="file-picker">
           <span>{t("library.pickFile")}</span>

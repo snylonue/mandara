@@ -711,8 +711,8 @@ export function BookDetailPage() {
               instances={instances}
               filter={(i) =>
                 i.enabled &&
-                (i.capabilities.includes("content") ||
-                  i.capabilities.includes("book-file"))
+                (i.metadata.capabilities.includes("content") ||
+                  i.metadata.capabilities.includes("book-file"))
               }
               pickLabel={() => t("book.useAsContentSource")}
               onPick={(pick) => {
@@ -724,7 +724,7 @@ export function BookDetailPage() {
               <p className="hint">
                 {t("book.attachPluginPicked", {
                   title: attachPluginPick.item.title,
-                  plugin: attachPluginPick.instance.name,
+                  plugin: attachPluginPick.instance.metadata.name,
                 })}
               </p>
             )}

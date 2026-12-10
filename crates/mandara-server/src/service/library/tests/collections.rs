@@ -739,7 +739,11 @@ async fn plugin_collections_keep_creation_order_and_skip_disabled_catalogs() {
             .collect::<Vec<_>>(),
         vec!["first", "fixture", "last", "missing"]
     );
-    assert_eq!(infos[3].name, "missing.wasm");
+    assert_eq!(infos[3].wasm_file, "missing.wasm");
+    assert!(matches!(
+        infos[3].metadata,
+        crate::service::plugins::InstanceMetadata::Failed
+    ));
     let catalogs = plugins.declared_catalogs().await.unwrap();
     assert_eq!(
         catalogs

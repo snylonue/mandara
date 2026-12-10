@@ -1348,16 +1348,17 @@ export interface components {
             id: string;
             /** @description Basename of the wasm component backing this instance */
             wasm_file: string;
-            /** @description Human-readable plugin name, or `wasm_file` if metadata could not be read */
-            name: string;
             /** @description Persisted enable setting, independent of metadata status */
             enabled: boolean;
-            /**
-             * @description Whether the display name, capabilities, and interaction hints were read successfully. On failure, the registration remains visible with empty capabilities and interaction hints.
-             * @enum {string}
-             */
-            metadata_status: "loaded" | "failed";
-            /** @description Subset of [declare, search, lookup, identify, content, book-file]. book-file instances materialize whole book files through the upload parser (file mode wins over chapter mode). */
+            metadata: components["schemas"]["PluginInstanceMetadata"];
+        };
+        /** @description Display metadata when available, otherwise only the failure status. */
+        PluginInstanceMetadata: {
+            /** @enum {string} */
+            status: "loaded";
+            /** @description Human-readable plugin name */
+            name: string;
+            /** @description Capabilities declared by the plugin (for example, declare, search, lookup, identify, content, book-file, or content-list). book-file instances materialize whole book files through the upload parser (file mode wins over chapter mode). */
             capabilities: string[];
             /**
              * @description Interaction hints declared by the plugin (`source-info` export):
@@ -1371,6 +1372,9 @@ export interface components {
                 id_hint?: string | null;
                 search_hint?: string | null;
             };
+        } | {
+            /** @enum {string} */
+            status: "failed";
         };
         /** @description One field of a plugin's configuration schema */
         ConfigField: {

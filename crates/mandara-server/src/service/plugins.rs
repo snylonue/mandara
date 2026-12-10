@@ -122,13 +122,6 @@ impl TryFrom<mandara_plugin::SearchResult> for SearchResponse {
     }
 }
 
-/// Guest metadata needed to display a registered instance.
-struct InstanceMetadata {
-    name: String,
-    capabilities: Vec<String>,
-    source_info: SourceInfo,
-}
-
 /// One row of `plugin_instances`.
 #[derive(Debug, Clone)]
 pub struct InstanceRow {
@@ -144,23 +137,29 @@ pub struct InstanceRow {
 pub struct InstanceInfo {
     pub id: String,
     pub wasm_file: String,
-    pub name: String,
     pub enabled: bool,
-    pub metadata_status: MetadataStatus,
-    pub capabilities: Vec<String>,
-    /// Frontend interaction hints (`source-info`), serialized for the UI.
-    pub source_info: SourceInfoView,
+    pub metadata: InstanceMetadata,
 }
 
 #[derive(Debug, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MetadataStatus {
-    Loaded,
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum InstanceMetadata {
+    Loaded {
+        name: String,
+        capabilities: Vec<String>,
+        source_info: SourceInfoView,
+    },
     Failed,
 }
 
+impl InstanceMetadata {
+    pub fn supports(&self, capability: &str) -> bool {
+        matches!(self, Self::Loaded { capabilities, .. } if capabilities.iter().any(|c| c == capability))
+    }
+}
+
 /// A serializable view of the WIT `source-info` record.
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct SourceInfoView {
     /// `"search"` | `"manual-id"` | `"browse"` | `""` = capability default.
     pub kind: String,
@@ -346,42 +345,26 @@ impl PluginService<'_> {
     async fn instance_metadata(&self, row: &InstanceRow) -> Result<InstanceMetadata, ApiError> {
         let instance = self.instance(row).await?;
         let runtime = &self.registry.runtime;
-        Ok(InstanceMetadata {
+        Ok(InstanceMetadata::Loaded {
             name: runtime.name(&instance).await?,
             capabilities: runtime.capabilities(&instance).await?,
-            source_info: runtime.source_info(&instance).await?,
+            source_info: SourceInfoView::from(&runtime.source_info(&instance).await?),
         })
     }
 
     async fn instance_info(&self, row: &InstanceRow) -> InstanceInfo {
-        let (name, metadata_status, capabilities, source_info) = match self
-            .instance_metadata(row)
-            .await
-        {
-            Ok(metadata) => (
-                metadata.name,
-                MetadataStatus::Loaded,
-                metadata.capabilities,
-                SourceInfoView::from(&metadata.source_info),
-            ),
+        let metadata = match self.instance_metadata(row).await {
+            Ok(metadata) => metadata,
             Err(error) => {
                 tracing::warn!(instance = %row.id, %error, "could not read plugin display metadata");
-                (
-                    row.wasm_file.clone(),
-                    MetadataStatus::Failed,
-                    Vec::new(),
-                    SourceInfoView::default(),
-                )
+                InstanceMetadata::Failed
             }
         };
         InstanceInfo {
             id: row.id.clone(),
             wasm_file: row.wasm_file.clone(),
-            name,
             enabled: row.enabled,
-            metadata_status,
-            capabilities,
-            source_info,
+            metadata,
         }
     }
 

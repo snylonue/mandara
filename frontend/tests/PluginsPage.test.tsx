@@ -10,19 +10,19 @@ it("distinguishes a failed metadata read from a loaded instance without capabili
   const loaded: PluginInstance = {
     id: "empty",
     wasm_file: "empty.wasm",
-    name: "空插件",
     enabled: false,
-    metadata_status: "loaded",
-    capabilities: [],
-    source_info: { kind: "", id_kind: "" },
+    metadata: {
+      status: "loaded",
+      name: "空插件",
+      capabilities: [],
+      source_info: { kind: "", id_kind: "" },
+    },
   };
   const failed: PluginInstance = {
-    ...loaded,
     id: "missing",
     wasm_file: "missing.wasm",
-    name: "missing.wasm",
     enabled: true,
-    metadata_status: "failed",
+    metadata: { status: "failed" },
   };
   vi.mocked(api).mockImplementation(async (path) => {
     if (path === "/plugins") return [loaded, failed];
@@ -37,5 +37,6 @@ it("distinguishes a failed metadata read from a loaded instance without capabili
   expect(within(loadedCard).getByText("已停用")).toBeTruthy();
   const failedCard = screen.getByText("插件信息读取失败").closest<HTMLElement>(".file-card")!;
   expect(within(failedCard).getByText("已启用")).toBeTruthy();
+  expect(within(failedCard).getByText("missing.wasm", { selector: ".file-label" })).toBeTruthy();
   expect(within(failedCard).getByRole("button", { name: "删除" })).toBeTruthy();
 });

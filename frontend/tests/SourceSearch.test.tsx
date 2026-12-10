@@ -3,18 +3,24 @@ import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import { api } from "../src/api";
 import { SourceSearchPane } from "../src/components/SourceSearch";
-import type { PluginInstance } from "../src/types";
+import type { LoadedPluginInstance, PluginInstance } from "../src/types";
 
 vi.mock("../src/api", async (original) => ({ ...await original<typeof import("../src/api")>(), api: vi.fn() }));
-const source: PluginInstance = { id: "bangumi", name: "bangumi", wasm_file: "test.wasm", enabled: true,
-  metadata_status: "loaded", capabilities: ["search", "lookup"], source_info: { kind: "", id_kind: "" } };
+const source: LoadedPluginInstance = { id: "bangumi", wasm_file: "test.wasm", enabled: true,
+  metadata: { status: "loaded", name: "bangumi", capabilities: ["search", "lookup"], source_info: { kind: "", id_kind: "" } } };
 const item = { kind: "book", id: "123", title: "示例书籍", authors: ["作者"], description: "一段很长的简介", book_id: null };
 beforeEach(() => { vi.clearAllMocks(); vi.mocked(api).mockResolvedValue({ total: 1, items: [item] }); });
-function pane(instances = [source]) {
+function pane(instances: PluginInstance[] = [source]) {
   const onPick = vi.fn();
   render(<SourceSearchPane instances={instances} filter={() => true} onPick={onPick} />);
   return onPick;
 }
+
+it("only offers sources with loaded metadata", () => {
+  pane([source, { id: "missing", wasm_file: "missing.wasm", enabled: true, metadata: { status: "failed" } }]);
+  expect(screen.getByRole("option", { name: "bangumi", exact: true })).toBeTruthy();
+  expect(screen.getAllByRole("option")).toHaveLength(2);
+});
 
 it("prioritizes ID lookup without issuing an empty search and supports Enter", async () => {
   pane(); const user = userEvent.setup();
@@ -45,7 +51,7 @@ it("only searches after explicitly choosing search and entering a query", async 
 });
 
 it("supports search-only sources without offering unsupported ID lookup", async () => {
-  pane([{ ...source, capabilities: ["search"] }]); const user = userEvent.setup();
+  pane([{ ...source, metadata: { ...source.metadata, capabilities: ["search"] } }]); const user = userEvent.setup();
   await user.selectOptions(screen.getByRole("combobox"), source.id);
   expect(screen.queryByLabelText("输入书籍 ID")).toBeNull();
   await user.type(screen.getByPlaceholderText("搜索书名 / 作者…"), "书名");

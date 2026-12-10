@@ -435,7 +435,7 @@ export function AddDialog({
     <SourceSearchPane
       key="book-metadata"
       instances={instances}
-      filter={(i) => i.enabled && i.capabilities.includes("lookup")}
+      filter={(i) => i.enabled && i.metadata.capabilities.includes("lookup")}
       disabled={uploading}
       pickLabel={() => t("library.useAsMetadataSource")}
       onPick={usePluginMeta}
@@ -448,7 +448,7 @@ export function AddDialog({
       target="series"
       disabled={uploading}
       instances={instances}
-      filter={(i) => i.enabled && i.capabilities.includes("lookup")}
+      filter={(i) => i.enabled && i.metadata.capabilities.includes("lookup")}
       pickLabel={() => t("library.useAsSeriesSource")}
       onPick={usePluginSeries}
       onClear={clearPluginSeries}
@@ -522,7 +522,7 @@ export function AddDialog({
                 {!pluginMetaRef && metadataPane}
                 {pluginMetaRef && <div className="source-selection">
                   <p className="strong">{t("library.selectedBook", { title: pluginMetaRef.item.title })}</p>
-                  <p className="hint">{pluginMetaRef.instance.name} · {pluginMetaRef.item.authors.join(" / ")}</p>
+                  <p className="hint">{pluginMetaRef.instance.metadata.name} · {pluginMetaRef.item.authors.join(" / ")}</p>
                   <button className="btn link" autoFocus onClick={() => setPluginMetaRef(null)}>{t("library.changeMetadata")}</button>
                 </div>}
               </div>}
@@ -552,7 +552,7 @@ export function AddDialog({
             <section className="modal-section">
               <h3>{t("library.sectionAcquire")}</h3>
               {meta === "plugin" && pluginMetaRef && (
-                (pluginMetaRef.instance.capabilities.includes("content") || pluginMetaRef.instance.capabilities.includes("book-file"))
+                (pluginMetaRef.instance.metadata.capabilities.includes("content") || pluginMetaRef.instance.metadata.capabilities.includes("book-file"))
                   ? <PluginContentChoice
                       key={pluginMetaRef.instance.id + ":" + pluginMetaRef.item.id}
                       pick={pluginMetaRef} disabled={uploading}
@@ -576,9 +576,9 @@ export function AddDialog({
                           </span>
                           <span className="hint">
                             {entry.kind === "plugin"
-                              ? (entry.pick!.instance.capabilities.includes("content-list")
-                                ? entry.pick!.instance.name
-                                : `${entry.pick!.instance.name} · ${entry.pick!.item.id}`)
+                              ? (entry.pick!.instance.metadata.capabilities.includes("content-list")
+                                ? entry.pick!.instance.metadata.name
+                                : `${entry.pick!.instance.metadata.name} · ${entry.pick!.item.id}`)
                               : ""}
                             {meta === "file" && entry.file === metadataFile ? ` · ${t("library.fileMetadataSource")}` : ""}
                           </span>
@@ -629,8 +629,8 @@ export function AddDialog({
                     instances={instances}
                     filter={(i) =>
                       i.enabled &&
-                      (i.capabilities.includes("content") || i.capabilities.includes("book-file")) &&
-                      (i.capabilities.includes("search") || i.capabilities.includes("lookup"))
+                      (i.metadata.capabilities.includes("content") || i.metadata.capabilities.includes("book-file")) &&
+                      (i.metadata.capabilities.includes("search") || i.metadata.capabilities.includes("lookup"))
                     }
                     pickLabel={() => t("library.pickThisBook")}
                     disabled={uploading}

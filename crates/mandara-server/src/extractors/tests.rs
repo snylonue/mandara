@@ -164,17 +164,18 @@ async fn plugin_list_distinguishes_missing_wasm_from_loaded_metadata() {
     let instances = body.as_array().unwrap();
     assert_eq!(instances.len(), 2);
     let by_id = |id: &str| instances.iter().find(|item| item["id"] == id).unwrap();
-    assert_eq!(by_id("fixture")["metadata_status"], "loaded");
+    let loaded = by_id("fixture")["metadata"].as_object().unwrap();
+    assert_eq!(loaded["status"], "loaded");
+    assert!(loaded["name"].is_string());
+    assert!(loaded["capabilities"].is_array());
+    assert!(loaded["source_info"].is_object());
     assert_eq!(
         by_id("missing"),
         &json!({
             "id": "missing",
             "wasm_file": "missing.wasm",
-            "name": "missing.wasm",
             "enabled": true,
-            "metadata_status": "failed",
-            "capabilities": [],
-            "source_info": {"kind": "", "id_kind": "", "id_hint": null, "search_hint": null},
+            "metadata": {"status": "failed"},
         })
     );
 }

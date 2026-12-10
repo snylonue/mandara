@@ -286,14 +286,13 @@ mod tests {
         second.set("demo:name", b"second-instance").await.unwrap();
         first.set("demo:no-default", &[]).await.unwrap();
         let infos = plugins.infos().await.unwrap();
-        assert_eq!(
-            infos.iter().find(|i| i.id == "first").unwrap().name,
-            "first-instance"
-        );
-        assert_eq!(
-            infos.iter().find(|i| i.id == "second").unwrap().name,
-            "second-instance"
-        );
+        for (id, expected) in [("first", "first-instance"), ("second", "second-instance")] {
+            let info = infos.iter().find(|i| i.id == id).unwrap();
+            assert!(matches!(
+                &info.metadata,
+                super::super::plugins::InstanceMetadata::Loaded { name, .. } if name == expected
+            ));
+        }
         let (fields, config) = plugins.config_schema("first").await.unwrap();
         assert_eq!(config, serde_json::json!({}));
         assert!(fields[0].required);
@@ -348,8 +347,8 @@ mod tests {
             .await
             .unwrap();
         assert!(matches!(
-            info.metadata_status,
-            super::super::plugins::MetadataStatus::Failed
+            info.metadata,
+            super::super::plugins::InstanceMetadata::Failed
         ));
         let catalog = plugins.declared_catalog("first").await.unwrap().unwrap();
         assert!(catalog.books[0].book.title.contains("测试站点"));

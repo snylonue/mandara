@@ -325,13 +325,15 @@ export function PluginsPage() {
           <div key={instance.id} className="file-card">
             <div className="file-head">
               <div className="file-title">
-                <span className="file-label">{instance.name}</span>
+                <span className="file-label">
+                  {instance.metadata.status === "loaded" ? instance.metadata.name : instance.wasm_file}
+                </span>
                 <span className="tag">{instance.id}</span>
                 <span className={`tag ${instance.enabled ? "tag-public" : ""}`}>
                   {instance.enabled ? t("plugin.enabled") : t("plugin.disabled")}
                 </span>
-                <span className={`tag ${instance.metadata_status === "failed" ? "tag-danger" : ""}`}>
-                  {instance.metadata_status === "loaded"
+                <span className={`tag ${instance.metadata.status === "failed" ? "tag-danger" : ""}`}>
+                  {instance.metadata.status === "loaded"
                     ? t("plugin.metadataLoaded")
                     : t("plugin.metadataFailed")}
                 </span>
@@ -356,9 +358,9 @@ export function PluginsPage() {
             </div>
             <div className="hint file-sub">
               {instance.wasm_file}
-              {instance.capabilities.length > 0 && (
+              {instance.metadata.status === "loaded" && instance.metadata.capabilities.length > 0 && (
                 <span>
-                  · {caps(instance.capabilities)}
+                  · {caps(instance.metadata.capabilities)}
                 </span>
               )}
             </div>
