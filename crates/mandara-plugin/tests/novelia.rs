@@ -3,7 +3,9 @@
 use std::sync::{Arc, Mutex};
 
 use mandara_plugin::host::validate_config;
-use mandara_plugin::{CatalogEntry, FetchPolicy, ImageStore, ImageStoreError, PluginRuntime};
+use mandara_plugin::{
+    Capability, CatalogEntry, FetchPolicy, ImageStore, ImageStoreError, PluginRuntime,
+};
 use serde_json::json;
 
 mod common;
@@ -121,7 +123,13 @@ async fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
         .unwrap();
     assert_eq!(
         runtime.capabilities(&plugin).await.unwrap(),
-        ["search", "lookup", "content", "book-file", "content-list"]
+        [
+            Capability::Search,
+            Capability::Lookup,
+            Capability::Content,
+            Capability::BookFile,
+            Capability::ContentList,
+        ]
     );
     assert_eq!(runtime.source_info(&plugin).await.unwrap().kind, "search");
     let schema = runtime.config_schema(&plugin).await.unwrap();

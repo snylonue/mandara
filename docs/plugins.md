@@ -188,13 +188,19 @@ components to `data/plugins/`; older builds are not compatible.
 ## Interface (WIT)
 
 Interface file: `crates/mandara-plugin/wit/mandara.wit`, world
-`mandara:plugin/mandara-plugin@0.15.0`. Every export is **required**
-(the WIT parser has no optional exports) — unsupported features return
-`none`/empty and are declared via `capabilities()`:
+`mandara:plugin/mandara-plugin@0.16.0`. Every export is **required**;
+unsupported operations return `none` or an empty result. The `capabilities()`
+export lists the operations the plugin implements.
+
+Protocol v0.16.0 changes `capabilities()` from `list<string>` to
+`list<capability>`. Rebuild all components against the current WIT before
+loading them in the host. HTTP instance responses still use the kebab-case
+capability names.
 
 ```wit
 interface types {
     enum content-mode { chapters, file }
+    enum capability { declare, search, lookup, identify, content, book-file, content-list }
     record series-entry {
         id: string, title: string, authors: list<string>,
         description: option<string>, cover-url: option<string>,
@@ -272,7 +278,7 @@ World exports:
 |---|---|---|
 | `name()` | always | Human-readable name |
 | `config-schema()` | always | Config fields the host renders as an admin form |
-| `capabilities()` | always | `["declare","search","lookup","identify","content","book-file","content-list"]` subset |
+| `capabilities()` | always | Supported operations as `list<capability>` |
 | `declare(config)` | always | Small static catalog (`None` for large sources) |
 | `search-books(config, query, offset, limit)` | `search` | Paginated catalog browsing |
 | `get-book(config, book-id)` | `lookup` | Single book (materialize on demand, refresh) |

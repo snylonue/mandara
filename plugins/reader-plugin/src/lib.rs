@@ -211,13 +211,13 @@ impl Guest for ReaderPlugin {
         ]
     }
 
-    fn capabilities() -> Vec<String> {
+    fn capabilities() -> Vec<Capability> {
         // Availability in upstream metadata selects each book's content form.
         vec![
-            "search".into(),
-            "lookup".into(),
-            "content".into(),
-            "book-file".into(),
+            Capability::Search,
+            Capability::Lookup,
+            Capability::Content,
+            Capability::BookFile,
         ]
     }
 

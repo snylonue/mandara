@@ -1025,10 +1025,10 @@ impl Guest for Wenku8Plugin {
         ]
     }
 
-    fn capabilities() -> Vec<String> {
+    fn capabilities() -> Vec<Capability> {
         // lookup + chapter-mode content. No `search`: wenku8's search and
         // listings are login-walled; books are materialized by id.
-        vec!["lookup".into(), "content".into()]
+        vec![Capability::Lookup, Capability::Content]
     }
 
     fn declare(_config: Vec<ConfigValue>) -> Option<Vec<DeclaredBook>> {

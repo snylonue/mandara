@@ -7,12 +7,12 @@
 use std::sync::Arc;
 
 use mandara_core::model::Sha256Digest;
-use mandara_plugin::FetchPolicy;
 use mandara_plugin::error::Error;
 use mandara_plugin::host::{
     CompiledPlugin, ConfigField, ConfigKind, ConfigValue, MAX_SEARCH_LIMIT, PluginInstance,
     PluginRuntime, validate_config, values_from_config,
 };
+use mandara_plugin::{Capability, FetchPolicy};
 
 const FIXTURE: &[u8] = include_bytes!("fixtures/hello.wasm");
 
@@ -379,7 +379,11 @@ async fn metadata_exports_do_not_require_configuration() {
     );
     assert_eq!(
         runtime.capabilities(&unconfigured).await.unwrap(),
-        ["declare", "identify", "content"]
+        [
+            Capability::Declare,
+            Capability::Identify,
+            Capability::Content
+        ]
     );
     assert_eq!(runtime.config_schema(&unconfigured).await.unwrap().len(), 5);
 }

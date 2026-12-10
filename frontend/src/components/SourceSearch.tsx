@@ -54,11 +54,6 @@ export type SourceInteraction = {
   canManualId: boolean;
 };
 
-/** Whether a source supports the given capability. */
-function has(inst: LoadedPluginInstance, cap: string): boolean {
-  return inst.metadata.capabilities.includes(cap);
-}
-
 /**
  * Resolve a source's acquisition affordances. The plugin's `source-info`
  * declaration wins when it matches what this frontend can actually do
@@ -67,9 +62,10 @@ function has(inst: LoadedPluginInstance, cap: string): boolean {
  * gracefully). Search and manual-id are independent booleans.
  */
 export function sourceInteraction(inst: LoadedPluginInstance): SourceInteraction {
-  const declared = inst.metadata.source_info.kind;
-  const canSearch = has(inst, "search");
-  const canManualId = has(inst, "lookup");
+  const { capabilities, source_info } = inst.metadata;
+  const declared = source_info.kind;
+  const canSearch = capabilities.includes("search");
+  const canManualId = capabilities.includes("lookup");
   if (declared === "manual-id") {
     return {
       kind: canManualId ? "manual-id" : canSearch ? "search" : "browse",

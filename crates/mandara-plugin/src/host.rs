@@ -53,6 +53,23 @@ wasmtime::component::bindgen!({
 // stays under the interface module.
 pub use mandara::plugin::types::ConfigKind;
 
+impl serde::Serialize for Capability {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self {
+            Self::Declare => "declare",
+            Self::Search => "search",
+            Self::Lookup => "lookup",
+            Self::Identify => "identify",
+            Self::Content => "content",
+            Self::BookFile => "book-file",
+            Self::ContentList => "content-list",
+        })
+    }
+}
+
 /// Host caps (design R4 guards).
 pub const MAX_SEARCH_LIMIT: u32 = 50;
 pub const MAX_SEARCH_OFFSET: u32 = 10_000;
@@ -442,7 +459,7 @@ impl PluginRuntime {
         let (mut store, bindings) = self.instantiate(instance).await?;
         instance.call_result(bindings.call_config_schema(&mut store).await)
     }
-    pub async fn capabilities(&self, instance: &PluginInstance) -> Result<Vec<String>> {
+    pub async fn capabilities(&self, instance: &PluginInstance) -> Result<Vec<Capability>> {
         let (mut store, bindings) = self.instantiate(instance).await?;
         instance.call_result(bindings.call_capabilities(&mut store).await)
     }

@@ -148,10 +148,14 @@ impl Guest for HelloPlugin {
         fields
     }
 
-    fn capabilities() -> Vec<String> {
+    fn capabilities() -> Vec<Capability> {
         // declare: small static catalog synced eagerly; identify: upload
         // recognition; content: chapters + titles.
-        vec!["declare".into(), "identify".into(), "content".into()]
+        vec![
+            Capability::Declare,
+            Capability::Identify,
+            Capability::Content,
+        ]
     }
 
     /// Static catalog with supplied bodies, a lazy body and a valid empty body.

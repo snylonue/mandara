@@ -28,8 +28,8 @@ use mandara_core::source::{
     SourceBook, SourceBookFile, SourceChapter, SourceDeclaredContent, SourceSeries,
 };
 use mandara_plugin::{
-    BookEntry, CompiledPlugin, ConfigErrors, ConfigKind, PluginInstance, PluginRuntime, SourceInfo,
-    validate_config,
+    BookEntry, Capability, CompiledPlugin, ConfigErrors, ConfigKind, PluginInstance, PluginRuntime,
+    SourceInfo, validate_config,
 };
 
 use crate::error::ApiError;
@@ -132,15 +132,15 @@ pub struct InstanceInfo {
 pub enum InstanceMetadata {
     Loaded {
         name: String,
-        capabilities: Vec<String>,
+        capabilities: Vec<Capability>,
         source_info: SourceInfoView,
     },
     Failed,
 }
 
 impl InstanceMetadata {
-    pub fn supports(&self, capability: &str) -> bool {
-        matches!(self, Self::Loaded { capabilities, .. } if capabilities.iter().any(|c| c == capability))
+    pub fn supports(&self, capability: Capability) -> bool {
+        matches!(self, Self::Loaded { capabilities, .. } if capabilities.contains(&capability))
     }
 }
 
@@ -567,15 +567,14 @@ impl PluginService<'_> {
     async fn supports(
         &self,
         instance: &PluginInstance,
-        capability: &str,
+        capability: Capability,
     ) -> Result<bool, ApiError> {
         Ok(self
             .registry
             .runtime
             .capabilities(instance)
             .await?
-            .iter()
-            .any(|declared| declared == capability))
+            .contains(&capability))
     }
 
     /// `require_enabled` gates sync/browse/import/identify; reading content
@@ -621,7 +620,7 @@ impl PluginService<'_> {
             return Ok(None);
         }
         let instance = self.instance(&row).await?;
-        if !self.supports(&instance, "declare").await? {
+        if !self.supports(&instance, Capability::Declare).await? {
             return Ok(None);
         }
         let declared = self
@@ -703,7 +702,7 @@ impl PluginService<'_> {
         reference: &str,
     ) -> Result<Option<Vec<mandara_plugin::host::ContentOption>>, ApiError> {
         let instance = self.instance_for_call(id, true).await?;
-        if !self.supports(&instance, "content-list").await? {
+        if !self.supports(&instance, Capability::ContentList).await? {
             return Err(ApiError::bad_request(format!(
                 "plugin instance `{id}` does not support `content-list`"
             )));
@@ -756,7 +755,7 @@ impl PluginService<'_> {
                 continue;
             }
             let instance = self.instance(&row).await?;
-            if !self.supports(&instance, "identify").await? {
+            if !self.supports(&instance, Capability::Identify).await? {
                 continue;
             }
             if let Some(book) = self

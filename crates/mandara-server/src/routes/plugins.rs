@@ -6,7 +6,7 @@ use axum::extract::{Path, Query, State};
 use axum::response::IntoResponse;
 use serde::{Deserialize, Serialize};
 
-use mandara_plugin::{MAX_SEARCH_LIMIT, MAX_SEARCH_OFFSET};
+use mandara_plugin::{Capability, MAX_SEARCH_LIMIT, MAX_SEARCH_OFFSET};
 
 use crate::error::ApiError;
 use crate::extractors::{AdminUser, AuthenticatedUser};
@@ -89,7 +89,7 @@ pub async fn register_instance(
     };
     let info = plugins.register(&id, &wasm_file).await?;
     // A fresh declare-capable instance is synced right away.
-    if info.enabled && info.metadata.supports("declare") {
+    if info.enabled && info.metadata.supports(Capability::Declare) {
         let _ = st.library().sync_instance(&info.id).await?;
     }
     Ok((axum::http::StatusCode::CREATED, Json(info)))
@@ -121,7 +121,7 @@ pub async fn set_instance_enabled(
 ) -> Result<impl IntoResponse, ApiError> {
     let info = st.plugins().set_enabled(&id, req.enabled).await?;
     // Enabling a declare-capable instance re-syncs its catalog.
-    if req.enabled && info.metadata.supports("declare") {
+    if req.enabled && info.metadata.supports(Capability::Declare) {
         let _ = st.library().sync_instance(&info.id).await?;
     }
     Ok(Json(info))
@@ -156,7 +156,7 @@ pub async fn put_plugin_config(
 ) -> Result<impl IntoResponse, ApiError> {
     let info = st.plugins().set_config(&id, req.config).await?;
     // Config changes trigger a re-sync for declare-capable instances.
-    if info.enabled && info.metadata.supports("declare") {
+    if info.enabled && info.metadata.supports(Capability::Declare) {
         let _ = st.library().sync_instance(&info.id).await?;
     }
     Ok(Json(info))

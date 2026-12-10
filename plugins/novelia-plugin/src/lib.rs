@@ -637,10 +637,14 @@ impl Guest for NoveliaPlugin {
     fn name() -> String {
         "Novelia（轻小说机翻）".into()
     }
-    fn capabilities() -> Vec<String> {
-        ["search", "lookup", "content", "book-file", "content-list"]
-            .map(String::from)
-            .to_vec()
+    fn capabilities() -> Vec<Capability> {
+        vec![
+            Capability::Search,
+            Capability::Lookup,
+            Capability::Content,
+            Capability::BookFile,
+            Capability::ContentList,
+        ]
     }
     fn source_info() -> SourceInfo {
         SourceInfo {

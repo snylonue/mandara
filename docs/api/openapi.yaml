@@ -2588,6 +2588,11 @@ components:
         metadata:
           $ref: "#/components/schemas/PluginInstanceMetadata"
 
+    PluginCapability:
+      description: A catalog or content operation supported by a plugin.
+      type: string
+      enum: [declare, search, lookup, identify, content, book-file, content-list]
+
     PluginInstanceMetadata:
       description: Display metadata when available, otherwise only the failure status.
       oneOf:
@@ -2601,14 +2606,10 @@ components:
               description: Human-readable plugin name
               type: string
             capabilities:
-              description: >-
-                Capabilities declared by the plugin (for example, declare, search, lookup,
-                identify, content, book-file, or content-list).
-                book-file instances materialize whole book files through the
-                upload parser (file mode wins over chapter mode).
+              description: Operations declared by the plugin.
               type: array
               items:
-                type: string
+                $ref: "#/components/schemas/PluginCapability"
             source_info:
               description: |
                 Interaction hints declared by the plugin (`source-info` export):

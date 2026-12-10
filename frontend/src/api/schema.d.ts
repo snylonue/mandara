@@ -1352,14 +1352,19 @@ export interface components {
             enabled: boolean;
             metadata: components["schemas"]["PluginInstanceMetadata"];
         };
+        /**
+         * @description A catalog or content operation supported by a plugin.
+         * @enum {string}
+         */
+        PluginCapability: "declare" | "search" | "lookup" | "identify" | "content" | "book-file" | "content-list";
         /** @description Display metadata when available, otherwise only the failure status. */
         PluginInstanceMetadata: {
             /** @enum {string} */
             status: "loaded";
             /** @description Human-readable plugin name */
             name: string;
-            /** @description Capabilities declared by the plugin (for example, declare, search, lookup, identify, content, book-file, or content-list). book-file instances materialize whole book files through the upload parser (file mode wins over chapter mode). */
-            capabilities: string[];
+            /** @description Operations declared by the plugin. */
+            capabilities: components["schemas"]["PluginCapability"][];
             /**
              * @description Interaction hints declared by the plugin (`source-info` export):
              *     how the frontend should present this source when acquiring

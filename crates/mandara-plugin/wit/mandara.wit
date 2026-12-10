@@ -1,8 +1,8 @@
-// Plugin protocol v15: invalid HTTP requests no longer carry error details.
+// Plugin protocol v16: capabilities are a closed enum.
 // Plugins adapt upstream data and define opaque, stable IDs.
 // Metadata/content source selection belongs exclusively to the host.
 
-package mandara:plugin@0.15.0;
+package mandara:plugin@0.16.0;
 
 /// Shared types between mandara and plugins.
 interface types {
@@ -149,6 +149,24 @@ interface types {
         bytes: list<u8>,
     }
 
+    /// Catalog and content operations supported by a plugin.
+    enum capability {
+        /// Sync the declared catalog at startup and on explicit sync.
+        declare,
+        /// Browse the catalog with search-books.
+        search,
+        /// Lookup metadata by ID for acquisition and refresh.
+        lookup,
+        /// Identify an uploaded book.
+        identify,
+        /// Declare chapter content and fetch missing chapter bodies.
+        content,
+        /// Provide whole book files. The content declaration selects loading.
+        book-file,
+        /// Enumerate content choices by book ID or URL.
+        content-list,
+    }
+
     /// How the frontend should present this plugin source when a user
     /// acquires books from it (获取书籍). Advisory: the UI falls back to
     /// the capabilities-derived default when the declared kind is
@@ -284,7 +302,7 @@ world mandara-plugin {
     // Types used by this world's exports come from the imported `types`
     // interface; WIT requires an explicit `use` to bring them into the
     // world scope.
-    use types.{config-field, config-value, book-entry, content-mode, chapter, declared-chapter, declared-content, content-option, declared-book, search-result, book-file, source-info, series-entry, series-result, catalog-entry};
+    use types.{config-field, config-value, book-entry, content-mode, chapter, declared-chapter, declared-content, content-option, declared-book, search-result, book-file, source-info, series-entry, series-result, catalog-entry, capability};
 
     /// Human-readable plugin name, read in the registered instance context.
     export name: func() -> string;
@@ -298,24 +316,8 @@ world mandara-plugin {
     /// validates submitted values against it.
     export config-schema: func() -> list<config-field>;
 
-    /// Catalog access patterns implemented by this plugin: a subset of
-    /// ["declare", "search", "lookup", "identify", "content", "book-file"].
-    ///
-    /// Host policy:
-    ///   - `declare`  -> the catalog is fully synced at startup / on sync;
-    ///   - `search`   -> the catalog is browsed with `search-books`;
-    ///   - `lookup`   -> single books can be fetched with `get-book`
-    ///     (materialize-on-demand, refresh);
-    ///   - `identify` -> the source takes part in upload identification;
-    ///   - `content-list` -> enumerate content choices by book ID or URL;
-    ///   - `content`  -> the source declares chapters via `get-content` and
-    ///     supplies missing bodies via `get-chapter` (chapter mode);
-    ///   - `book-file`-> the source provides whole book files via
-    ///     `get-book-file` (file mode). These are discovery hints; the
-    ///     content declaration selects loading. Plugins own fallback.
-    /// Metadata-only plugins declare everything except `content`/
-    /// `book-file`.
-    export capabilities: func() -> list<string>;
+    /// Operations implemented by this plugin. Unlisted operations are unsupported.
+    export capabilities: func() -> list<capability>;
 
     /// Business exports receive validated configuration explicitly, in schema order.
     /// Metadata and schema exports do not receive configuration.

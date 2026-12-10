@@ -219,10 +219,10 @@ impl Guest for WikiPlugin {
         ]
     }
 
-    fn capabilities() -> Vec<String> {
+    fn capabilities() -> Vec<Capability> {
         // Metadata only: browse + fetch by id; no catalog dump, no
         // content, no upload identification.
-        vec!["search".into(), "lookup".into()]
+        vec![Capability::Search, Capability::Lookup]
     }
 
     fn declare(_config: Vec<ConfigValue>) -> Option<Vec<DeclaredBook>> {
