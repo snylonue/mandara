@@ -41,6 +41,10 @@ impl Fixture {
     }
 
     async fn with_plugin(load_plugin: bool) -> Self {
+        Self::with_plugin_file(load_plugin.then_some("fixture.wasm")).await
+    }
+
+    async fn with_plugin_file(wasm_file: Option<&str>) -> Self {
         let dir = tempdir("mandara-auth-");
         let db = dir.path().join("test.db");
         crate::db::run_migrations(&db).await.unwrap();
@@ -65,11 +69,11 @@ impl Fixture {
             )
             .unwrap(),
         );
-        let wasm = if load_plugin {
+        let wasm = if let Some(wasm_file) = wasm_file {
             vec![
                 runtime
                     .compile(
-                        "fixture.wasm",
+                        wasm_file,
                         include_bytes!("../../../mandara-plugin/tests/fixtures/hello.wasm"),
                     )
                     .unwrap(),
@@ -82,10 +86,10 @@ impl Fixture {
                 .await
                 .unwrap(),
         );
-        if load_plugin {
+        if let Some(wasm_file) = wasm_file {
             plugins
                 .service(&diesel_db)
-                .register("fixture", "fixture.wasm")
+                .register("fixture", wasm_file)
                 .await
                 .unwrap();
         }
@@ -170,10 +174,6 @@ async fn plugin_registration_generates_an_id_only_when_omitted() {
             json!({"wasm_file": "fixture.wasm", "id": ""}),
             Err("instance id must not be empty"),
         ),
-        (
-            json!({"wasm_file": "fixture.wasm", "id": "x".repeat(65)}),
-            Err("instance id must be at most 64 chars"),
-        ),
     ] {
         let response = request(
             fixture.app(),
@@ -193,6 +193,35 @@ async fn plugin_registration_generates_an_id_only_when_omitted() {
                 assert_eq!(response_json(response).await["error"], error);
             }
         }
+    }
+}
+
+#[tokio::test]
+async fn plugin_registration_preserves_long_explicit_and_generated_ids() {
+    let base = "wasm".repeat(20);
+    let wasm_file = format!("{base}.wasm");
+    let fixture = Fixture::with_plugin_file(Some(&wasm_file)).await;
+    let token = fixture.token("admin", Role::Admin);
+    let explicit_id = "custom".repeat(15);
+    let suffixed_id = format!("{base}-2");
+    for (body, expected_id) in [
+        (
+            json!({"wasm_file": wasm_file, "id": explicit_id}),
+            explicit_id.as_str(),
+        ),
+        (json!({"wasm_file": wasm_file}), base.as_str()),
+        (json!({"wasm_file": wasm_file}), suffixed_id.as_str()),
+    ] {
+        let response = request(
+            fixture.app(),
+            "POST",
+            "/api/plugins/instances",
+            Some(&token),
+            &body.to_string(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        assert_eq!(response_json(response).await["id"], expected_id);
     }
 }
 

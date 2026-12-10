@@ -79,15 +79,10 @@ async fn default_instance_id(
     wasm_file: &str,
 ) -> Result<String, ApiError> {
     let stem = wasm_file.strip_suffix(".wasm").unwrap_or(wasm_file);
-    let base: String = stem.chars().take(48).collect();
-    let base = if base.is_empty() {
-        "plugin".into()
-    } else {
-        base
-    };
-    let existing = plugins.instance_ids_for_base(&base).await?;
-    if !existing.contains(&base) {
-        return Ok(base);
+    let base = if stem.is_empty() { "plugin" } else { stem };
+    let existing = plugins.instance_ids_for_base(base).await?;
+    if !existing.contains(base) {
+        return Ok(base.into());
     }
     Ok((2_u64..)
         .map(|n| format!("{base}-{n}"))
@@ -104,11 +99,6 @@ pub async fn register_instance(
     let id = match id {
         Some(id) if id.is_empty() => {
             return Err(ApiError::bad_request("instance id must not be empty"));
-        }
-        Some(id) if id.len() > 64 => {
-            return Err(ApiError::bad_request(
-                "instance id must be at most 64 chars",
-            ));
         }
         Some(id) => id,
         None => default_instance_id(&plugins, &wasm_file).await?,
