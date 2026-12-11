@@ -14,10 +14,10 @@ pub mod state;
 pub use error::ImageStoreError;
 pub use host::{
     BookEntry, Capability, CatalogEntry, CompiledPlugin, ConfigErrors, ConfigField,
-    ConfigFieldError, ConfigKind, ConfigValue, ContentMode, DeclaredBook, DeclaredChapter,
-    DeclaredContent, ImageStore, MAX_BOOK_FILE_BYTES, MAX_CALL_IMAGE_BYTES,
-    MAX_CHAPTER_CONTENT_BYTES, MAX_DECLARE_BOOKS, MAX_DECLARE_CHAPTERS, MAX_IMAGE_BYTES,
-    MAX_SEARCH_LIMIT, MAX_SEARCH_OFFSET, PluginInstance, PluginRuntime, SearchResult, SeriesEntry,
+    ConfigFieldError, ConfigKind, ConfigValue, ContentMode, DeclaredChapter, DeclaredContent,
+    ImageStore, MAX_BOOK_FILE_BYTES, MAX_CALL_IMAGE_BYTES, MAX_CHAPTER_CONTENT_BYTES,
+    MAX_CONTENT_CHAPTERS, MAX_CONTENT_OPTIONS, MAX_IMAGE_BYTES, MAX_SEARCH_LIMIT,
+    MAX_SEARCH_OFFSET, MAX_SERIES_BOOKS, PluginInstance, PluginRuntime, SearchResult, SeriesEntry,
     SeriesResult, SourceInfo, validate_config, values_from_config,
 };
 pub use http_fetch::{FetchError, FetchPolicy, FetchRequest, FetchResponse, MAX_REDIRECTS};

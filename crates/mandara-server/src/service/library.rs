@@ -7,10 +7,8 @@
 //! same tables by background downloads, so readers see one unified store.
 //!
 //! Plugin system v2: sources are *instances* registered in
-//! `plugin_instances` (see [`PluginService`]). Catalog access is lazy —
-//! `declare`-capable instances sync their static catalog at startup,
-//! `search`-capable instances are browsed on demand and single books are
-//! imported through acquisition. A book can hold multiple content items from
+//! `plugin_instances` (see [`PluginService`]). Users browse catalogs on
+//! demand and import individual books through acquisition. A book can hold multiple content items from
 //! different instances; each item has its own immutable source identity.
 //!
 //! Upload visibility is per file: `private` = owner + admins only, `public` =
@@ -121,7 +119,7 @@ use crate::rows::{
     file_columns,
 };
 use crate::service::plugins::{
-    DeclaredCatalog, PluginRegistry, PluginService, SearchItem, SearchItemKind, SearchResponse,
+    PluginRegistry, PluginService, SearchItem, SearchItemKind, SearchResponse,
 };
 use crate::writes::{BookVolume, ChapterIndex, FileChapterCount};
 
@@ -274,55 +272,6 @@ impl<'resources> Library<'resources> {
             }
         }
         Ok(())
-    }
-
-    // ---- plugin sync -----------------------------------------------------
-
-    /// Re-catalogue every enabled `declare`-capable instance into the
-    /// library. Returns the number of books (re-)synced.
-    pub async fn sync_plugins(&self) -> Result<usize, ApiError> {
-        let mut total = 0;
-        for catalog in self.plugins().declared_catalogs().await? {
-            total += self.sync_catalog(&catalog).await?;
-        }
-        Ok(total)
-    }
-
-    /// Re-catalogue one instance (used after config changes / enable).
-    pub async fn sync_instance(&self, id: &str) -> Result<usize, ApiError> {
-        match self.plugins().declared_catalog(id).await? {
-            Some(catalog) => self.sync_catalog(&catalog).await,
-            None => Ok(0),
-        }
-    }
-
-    async fn sync_catalog(&self, catalog: &DeclaredCatalog) -> Result<usize, ApiError> {
-        for entry in &catalog.books {
-            let book_id = self
-                .resolve_plugin_metadata(&catalog.instance, None, &entry.book)
-                .await?;
-            if let Some(content) = &entry.content {
-                let mut file = self
-                    .attach_plugin_file(
-                        &catalog.instance,
-                        None,
-                        &content.id,
-                        content.mode,
-                        &book_id,
-                    )
-                    .await?;
-                file.chapter_count = self.upsert_chapters(&file.id, &content.chapters).await?;
-                diesel::update(schema::book_files::table.find(&file.id))
-                    .set(FileChapterCount {
-                        chapter_count: file.chapter_count,
-                    })
-                    .execute(&mut self.diesel_db.get().await?)
-                    .await?;
-                self.queue_download(&file);
-            }
-            info!(source = %catalog.instance, book = %book_id, "declared book synced");
-        }
-        Ok(catalog.books.len())
     }
 
     // ---- plugin catalog / import ----------------------------------
@@ -3017,23 +2966,12 @@ mod tests {
     async fn declared_bodies_preserve_presence_through_ingestion() {
         let (resources, file, _dir) = download_fixture().await;
         let library = resources.library();
-        let catalog = library
+        let content = library
             .plugins()
-            .declared_catalog("fixture")
+            .get_content("fixture", "hello-content-2", true)
             .await
             .unwrap()
             .unwrap();
-        let content = catalog
-            .books
-            .into_iter()
-            .filter_map(|book| book.content)
-            .find(|content| {
-                content
-                    .chapters
-                    .iter()
-                    .any(|chapter| chapter.content.is_none())
-            })
-            .expect("fixture declares lazy content");
         assert_eq!(content.chapters[1].content, None);
         assert_eq!(content.chapters[2].content.as_deref(), Some(""));
         library
@@ -3046,7 +2984,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .content;
-        assert!(original.contains("声明式"));
+        assert!(original.contains("配置驱动"));
         assert!(library.cached_chapter(&file.id, 1).await.unwrap().is_none());
         assert_eq!(
             library
@@ -3403,26 +3341,6 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(count, 0);
-        let count = library
-            .sync_catalog(&DeclaredCatalog {
-                instance: "metadata-only".into(),
-                books: vec![crate::service::plugins::DeclaredCatalogBook {
-                    book,
-                    content: None,
-                }],
-            })
-            .await
-            .unwrap();
-        assert_eq!(count, 1);
-        let count: i64 = schema::book_files::table
-            .count()
-            .get_result(&mut db.get().await.unwrap())
-            .await
-            .unwrap();
-        assert_eq!(
-            count, 0,
-            "declared metadata books do not invent a content file"
-        );
     }
 
     #[tokio::test]

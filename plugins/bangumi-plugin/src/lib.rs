@@ -570,10 +570,6 @@ impl Guest for BangumiPlugin {
         vec![Capability::Search, Capability::Lookup]
     }
 
-    fn declare(_config: Vec<ConfigValue>) -> Option<Vec<DeclaredBook>> {
-        None // huge source: never enumerated eagerly
-    }
-
     fn search_books(
         config: Vec<ConfigValue>,
         query: String,

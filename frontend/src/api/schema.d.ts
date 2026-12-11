@@ -129,23 +129,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/plugins/sync": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Re-sync the catalogs of every enabled declare-capable instance (admin only) */
-        post: operations["syncPlugins"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/plugins/instances": {
         parameters: {
             query?: never;
@@ -162,8 +145,7 @@ export interface paths {
          *     validated separately through PUT /api/plugins/{id}/config.
          *     An explicit `id` becomes the source id used in
          *     `book_files.source`; metadata and content sources are selected by
-         *     the user, not linked by plugin entries. A declare-capable
-         *     instance is synced right away.
+         *     the user.
          */
         post: operations["registerInstance"];
         delete?: never;
@@ -199,33 +181,10 @@ export interface paths {
         get?: never;
         /**
          * Enable or disable a plugin instance (admin only). Disabling stops
-         *     sync/browse/materialize; already materialized chapters stay
-         *     readable.
+         *     browsing and acquisition; already materialized chapters stay readable.
          */
         put: operations["setInstanceEnabled"];
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/plugins/instances/{id}/sync": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Re-catalogue one plugin instance (admin only)
-         * @description Re-sync the declared catalog of a single instance into the library
-         *     (the per-instance 重同步 button in the admin page; the full sync
-         *     is POST /api/plugins/sync).
-         */
-        post: operations["syncInstance"];
         delete?: never;
         options?: never;
         head?: never;
@@ -261,7 +220,7 @@ export interface paths {
          * Validate and store an instance's configuration (admin only).
          *     Unknown keys are rejected, required fields enforced, enum indices
          *     range-checked; errors come back field-by-field for inline form
-         *     display. A declare-capable instance is re-synced after the change.
+         *     display.
          */
         put: operations["putPluginConfig"];
         post?: never;
@@ -1356,7 +1315,7 @@ export interface components {
          * @description A catalog or content operation supported by a plugin.
          * @enum {string}
          */
-        PluginCapability: "declare" | "search" | "lookup" | "content" | "book-file" | "content-list";
+        PluginCapability: "search" | "lookup" | "content" | "book-file" | "content-list";
         /** @description Display metadata when available, otherwise only the failure status. */
         PluginInstanceMetadata: {
             /** @enum {string} */
@@ -1368,7 +1327,7 @@ export interface components {
             /**
              * @description Interaction hints declared by the plugin (`source-info` export):
              *     how the frontend should present this source when acquiring
-             *     books. `kind` = "search" | "manual-id" | "browse" | ""
+             *     books. `kind` = "search" | "manual-id" | ""
              *     (empty = derive from capabilities).
              */
             source_info: {
@@ -1700,29 +1659,6 @@ export interface operations {
             403: components["responses"]["Forbidden"];
         };
     };
-    syncPlugins: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Number of books (re-)synced */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        synced: number;
-                    };
-                };
-            };
-            403: components["responses"]["Forbidden"];
-        };
-    };
     registerInstance: {
         parameters: {
             query?: never;
@@ -1812,32 +1748,6 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PluginInstance"];
-                };
-            };
-            404: components["responses"]["NotFound"];
-        };
-    };
-    syncInstance: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Plugin instance id (source id) */
-                id: components["parameters"]["PluginId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Number of books (re-)synced for the instance */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        synced: number;
-                    };
                 };
             };
             404: components["responses"]["NotFound"];

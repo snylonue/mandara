@@ -1,12 +1,12 @@
 //! Plugin endpoints: instances (admin), catalog search + import
-//! (any logged-in user), config schema/update (admin), re-sync (admin).
+//! (any logged-in user), config schema/update (admin).
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::response::IntoResponse;
 use serde::{Deserialize, Serialize};
 
-use mandara_plugin::{Capability, MAX_SEARCH_LIMIT, MAX_SEARCH_OFFSET};
+use mandara_plugin::{MAX_SEARCH_LIMIT, MAX_SEARCH_OFFSET};
 
 use crate::error::ApiError;
 use crate::extractors::{AdminUser, AuthenticatedUser};
@@ -23,29 +23,6 @@ pub async fn list_plugins(
     // upload picker)
     let instances = st.plugins().infos().await?;
     Ok(Json(instances))
-}
-
-// POST /api/plugins/sync (admin) ----------------------------------------------
-
-pub async fn sync_plugins(
-    AdminUser(_admin): AdminUser,
-    State(st): State<St>,
-) -> Result<impl IntoResponse, ApiError> {
-    let synced = st.library().sync_plugins().await?;
-    Ok(Json(serde_json::json!({ "synced": synced })))
-}
-
-// POST /api/plugins/instances/{id}/sync (admin) ----------------------------------
-//
-// Re-catalogue ONE instance (the admin page's per-instance 重同步).
-
-pub async fn sync_instance(
-    AdminUser(_admin): AdminUser,
-    State(st): State<St>,
-    Path(id): Path<String>,
-) -> Result<impl IntoResponse, ApiError> {
-    let synced = st.library().sync_instance(&id).await?;
-    Ok(Json(serde_json::json!({ "synced": synced })))
 }
 
 // GET /api/plugins/wasm-files (admin) --------------------------------------------
@@ -88,10 +65,6 @@ pub async fn register_instance(
         None => plugins.generate_id(&wasm_file).await?,
     };
     let info = plugins.register(&id, &wasm_file).await?;
-    // A fresh declare-capable instance is synced right away.
-    if info.enabled && info.metadata.supports(Capability::Declare) {
-        let _ = st.library().sync_instance(&info.id).await?;
-    }
     Ok((axum::http::StatusCode::CREATED, Json(info)))
 }
 
@@ -120,10 +93,6 @@ pub async fn set_instance_enabled(
     Json(req): Json<EnableInstance>,
 ) -> Result<impl IntoResponse, ApiError> {
     let info = st.plugins().set_enabled(&id, req.enabled).await?;
-    // Enabling a declare-capable instance re-syncs its catalog.
-    if req.enabled && info.metadata.supports(Capability::Declare) {
-        let _ = st.library().sync_instance(&info.id).await?;
-    }
     Ok(Json(info))
 }
 
@@ -155,10 +124,6 @@ pub async fn put_plugin_config(
     Json(req): Json<PutConfig>,
 ) -> Result<impl IntoResponse, ApiError> {
     let info = st.plugins().set_config(&id, req.config).await?;
-    // Config changes trigger a re-sync for declare-capable instances.
-    if info.enabled && info.metadata.supports(Capability::Declare) {
-        let _ = st.library().sync_instance(&info.id).await?;
-    }
     Ok(Json(info))
 }
 

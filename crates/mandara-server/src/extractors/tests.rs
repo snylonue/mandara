@@ -241,7 +241,10 @@ async fn plugin_list_distinguishes_missing_wasm_from_loaded_metadata() {
     let loaded = by_id("fixture")["metadata"].as_object().unwrap();
     assert_eq!(loaded["status"], "loaded");
     assert!(loaded["name"].is_string());
-    assert_eq!(loaded["capabilities"], json!(["declare", "content"]));
+    assert_eq!(
+        loaded["capabilities"],
+        json!(["search", "lookup", "content"])
+    );
     assert!(loaded["source_info"].is_object());
     assert_eq!(
         by_id("missing"),
@@ -267,7 +270,7 @@ async fn plugin_search_returns_the_catalog_envelope_for_an_empty_result() {
     let response = request(
         fixture.app(),
         "GET",
-        "/api/plugins/fixture/search?q=hello",
+        "/api/plugins/fixture/search?q=no-match",
         Some(&token),
         "",
     )
@@ -439,7 +442,7 @@ async fn invalid_expired_and_deleted_credentials_are_unauthorized() {
         Some(wrong_signature.as_str()),
         Some(deleted.as_str()),
     ] {
-        for (method, uri) in [("GET", "/api/auth/me"), ("POST", "/api/plugins/sync")] {
+        for (method, uri) in [("GET", "/api/auth/me"), ("GET", "/api/plugins/wasm-files")] {
             let response = request(fixture.app(), method, uri, token, "").await;
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
             assert_eq!(
@@ -480,7 +483,8 @@ async fn content_preview_confirms_independent_ids_without_importing() {
         "",
     )
     .await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response_json(response).await["id"], "hello-content-1");
     let mut conn = fixture.state.diesel_db.get().await.unwrap();
     assert_eq!(
         crate::schema::books::table
@@ -548,23 +552,49 @@ async fn admin_guard_uses_current_database_role_not_jwt_role() {
     let fixture = Fixture::new().await;
     let admin = fixture.token("admin", Role::Admin);
     let user = fixture.token("user", Role::User);
-    let response = request(fixture.app(), "POST", "/api/plugins/sync", Some(&user), "").await;
+    let response = request(
+        fixture.app(),
+        "GET",
+        "/api/plugins/wasm-files",
+        Some(&user),
+        "",
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(response_json(response).await, json!({"error": "forbidden"}));
-    let response = request(fixture.app(), "POST", "/api/plugins/sync", Some(&admin), "").await;
+    let response = request(
+        fixture.app(),
+        "GET",
+        "/api/plugins/wasm-files",
+        Some(&admin),
+        "",
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response_json(response).await, json!({"synced": 0}));
+    assert_eq!(response_json(response).await, json!([]));
     fixture.sql("UPDATE users SET role='user' WHERE id='admin'; UPDATE users SET role='admin' WHERE id='user';").await;
     assert_eq!(
-        request(fixture.app(), "POST", "/api/plugins/sync", Some(&admin), "")
-            .await
-            .status(),
+        request(
+            fixture.app(),
+            "GET",
+            "/api/plugins/wasm-files",
+            Some(&admin),
+            ""
+        )
+        .await
+        .status(),
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        request(fixture.app(), "POST", "/api/plugins/sync", Some(&user), "")
-            .await
-            .status(),
+        request(
+            fixture.app(),
+            "GET",
+            "/api/plugins/wasm-files",
+            Some(&user),
+            ""
+        )
+        .await
+        .status(),
         StatusCode::OK
     );
 }
@@ -573,8 +603,6 @@ async fn admin_guard_uses_current_database_role_not_jwt_role() {
 async fn protected_routes_authenticate_before_parsing_request_data() {
     let fixture = Fixture::new().await;
     let admin_routes = [
-        ("POST", "/api/plugins/sync"),
-        ("POST", "/api/plugins/instances/id/sync"),
         ("GET", "/api/plugins/wasm-files"),
         ("POST", "/api/plugins/instances"),
         ("DELETE", "/api/plugins/instances/id"),

@@ -13,10 +13,9 @@
 //! `wasm-tools component new` can lift it into a component without adapters
 //! (this world does not import any wasi interfaces).
 //!
-//! This demo plugin is *data-driven* (design R1): its catalog is static
-//! data returned by `declare`, its behavior is configured through
-//! `config-schema` values injected by the host on every call (R3), and it
-//! keeps no cross-call guest memory (R2). An undeclared state API probe
+//! This demo plugin serves a small catalog on demand. The host passes
+//! configuration values to each business call, and guest memory is per-call.
+//! A state API probe
 //! demonstrates explicit persistence through the host for integration tests.
 
 wit_bindgen::generate!({
@@ -24,7 +23,7 @@ wit_bindgen::generate!({
     path: "../../crates/mandara-plugin/wit",
 });
 
-// `BookEntry`, `Chapter`, `DeclaredBook`, `SearchResult`, `ConfigField`,
+// `BookEntry`, `Chapter`, `DeclaredContent`, `SearchResult`, `ConfigField`,
 // `ConfigValue` and the `Guest` trait are generated in this scope by
 // generate!() (the world `use`s the types interface).
 
@@ -65,6 +64,45 @@ fn config_tags(config: &[ConfigValue]) -> Vec<String> {
     }
 }
 
+const HELLO_BEHIND_THE_SCENES: &str = "这个插件按需提供书目和正文，行为由配置驱动：\n\n- site-name 改变书名与正文；\n- mode 切换正文变体；\n- verbose 让插件记录宿主日志；\n- tags 附加到描述中。";
+
+fn books(config: &[ConfigValue]) -> [BookEntry; 2] {
+    let site = config_string(config, "site-name", "Mandara 示例库");
+    let tags = config_tags(config);
+    let tail = if tags.is_empty() {
+        String::new()
+    } else {
+        format!("（{}）", tags.join("、"))
+    };
+    let book1 = BookEntry {
+        id: "hello-1".into(),
+        title: format!("Hello Mandara（{site}）"),
+        authors: vec!["Mandara Team".into()],
+        description: Some(format!(
+            "这是一本由 wasm 插件依据配置生成的示例书。当前配置：站点={site}，版本=default。{tail}"
+        )),
+        cover_url: None,
+        extra: None,
+        series: None,
+        volume_no: 0,
+    };
+    let book2 = BookEntry {
+            id: "hello-2".into(),
+            title: "Hello Mandara·幕后".into(),
+            authors: vec!["Mandara Team".into()],
+            description: Some("示例插件内部机制的说明。".into()),
+            cover_url: None,
+            // Extended-metadata demo: known keys validate against BookExt,
+            // unknown keys round-trip verbatim.
+            extra: Some(
+                r#"{"publisher":"Mandara Press","pub_date":"2026-08","pages":42,"future_key":{"nested":true}}"#.into(),
+            ),
+            series: None,
+            volume_no: 0,
+        };
+    [book1, book2]
+}
+
 /// The plugin implementation. `Guest` is the generated trait for the
 /// world-level exports.
 struct HelloPlugin;
@@ -81,13 +119,11 @@ impl Guest for HelloPlugin {
     }
 
     fn source_info() -> SourceInfo {
-        // A small declared catalog, fully synced at startup; nothing to
-        // pick in a source browser.
         SourceInfo {
-            kind: "browse".into(),
+            kind: "search".into(),
             id_kind: "free".into(),
-            id_hint: None,
-            search_hint: None,
+            id_hint: Some("示例书号：hello-1 或 hello-2".into()),
+            search_hint: Some("搜索示例书名或作者".into()),
         }
     }
 
@@ -149,99 +185,40 @@ impl Guest for HelloPlugin {
     }
 
     fn capabilities() -> Vec<Capability> {
-        // Sync a small static catalog and supply chapters on demand.
-        vec![Capability::Declare, Capability::Content]
-    }
-
-    /// Static catalog with supplied bodies, a lazy body and a valid empty body.
-    fn declare(config: Vec<ConfigValue>) -> Option<Vec<DeclaredBook>> {
-        let site = config_string(&config, "site-name", "Mandara 示例库");
-        let tags = config_tags(&config);
-        let tail = if tags.is_empty() {
-            String::new()
-        } else {
-            format!("（{}）", tags.join("、"))
-        };
-        let book1 = BookEntry {
-            id: "hello-1".into(),
-            title: format!("Hello Mandara（{site}）"),
-            authors: vec!["Mandara Team".into()],
-            description: Some(format!(
-                "这是一本由 wasm 插件依据配置生成的示例书。当前配置：站点={site}，版本=default。{tail}"
-            )),
-            cover_url: None,
-            extra: None,
-            series: None,
-            volume_no: 0,
-        };
-        let book2 = BookEntry {
-            id: "hello-2".into(),
-            title: "Hello Mandara·幕后".into(),
-            authors: vec!["Mandara Team".into()],
-            description: Some("示例插件内部机制的说明。".into()),
-            cover_url: None,
-            // Extended-metadata demo: known keys validate against BookExt,
-            // unknown keys round-trip verbatim.
-            extra: Some(
-                r#"{"publisher":"Mandara Press","pub_date":"2026-08","pages":42,"future_key":{"nested":true}}"#.into(),
-            ),
-            series: None,
-            volume_no: 0,
-        };
-        Some(vec![
-            DeclaredBook {
-                book: book1,
-                content: Some(DeclaredContent { id: "hello-content-1".into(), mode: ContentMode::Chapters, chapters: vec![
-                    DeclaredChapter {
-                        title: "第一章 你好，书架".into(),
-                        content: Some(format!(
-                            "你成功加载了一个 wasm 插件！\n\n当前站点名称由配置注入：{site}。{tail}\n\n这本书由 Rust 编写、以 WebAssembly 组件的形式运行在服务器上。\n\n插件在沙箱中运行，配置通过方法参数传入，宿主提供 log 等接口。"
-                        )),
-                        format: "text".into(),
-                    },
-                    DeclaredChapter {
-                        title: "第二章 世界很大".into(),
-                        content: Some("你可以用同样的方式写出自己的书籍来源插件：实现 capabilities、declare（或 search-books/get-book）、get-content 和 get-chapter 即可。\n\n参考 docs/plugins.md。".into()),
-                        format: "text".into(),
-                    },
-                ], }),
-            },
-            DeclaredBook {
-                book: book2,
-                content: Some(DeclaredContent { id: "hello-content-2".into(), mode: ContentMode::Chapters, chapters: vec![DeclaredChapter {
-                    title: "幕后".into(),
-                    content: Some("这个插件的目录是声明式的数据，行为由配置驱动：\n\n- site-name 改变书名与正文；\n- mode 切换正文变体；\n- verbose 让插件记录宿主日志；\n- tags 附加到描述中。\n\n每次调用宿主都注入配置，插件内部没有任何跨调用状态。".into()),
-                    format: "text".into(),
-                }, DeclaredChapter {
-                    title: "延迟加载".into(),
-                    content: None,
-                    format: "text".into(),
-                }, DeclaredChapter {
-                    title: "空章节".into(),
-                    content: Some(String::new()),
-                    format: "text".into(),
-                }], }),
-            },
-        ])
+        vec![Capability::Search, Capability::Lookup, Capability::Content]
     }
 
     fn search_books(
-        _config: Vec<ConfigValue>,
+        config: Vec<ConfigValue>,
         query: String,
-        _offset: u32,
-        _limit: u32,
+        offset: u32,
+        limit: u32,
     ) -> SearchResult {
-        // No `search` capability: the host never calls this. Stub.
-        let _ = query;
+        let query = query.trim().to_lowercase();
+        let matches: Vec<_> = books(&config)
+            .into_iter()
+            .filter(|book| {
+                book.id.contains(&query)
+                    || book.title.to_lowercase().contains(&query)
+                    || book
+                        .authors
+                        .iter()
+                        .any(|author| author.to_lowercase().contains(&query))
+            })
+            .collect();
         SearchResult {
-            total: 0,
-            items: Vec::new(),
+            total: matches.len() as u64,
+            items: matches
+                .into_iter()
+                .skip(offset as usize)
+                .take(limit as usize)
+                .map(CatalogEntry::Single)
+                .collect(),
         }
     }
 
-    fn get_book(_config: Vec<ConfigValue>, _book_id: String) -> Option<BookEntry> {
-        // No `lookup` capability: the host never calls this. Stub.
-        None
+    fn get_book(config: Vec<ConfigValue>, book_id: String) -> Option<BookEntry> {
+        books(&config).into_iter().find(|book| book.id == book_id)
     }
 
     fn list_content(_config: Vec<ConfigValue>, _reference: String) -> Option<Vec<ContentOption>> {
@@ -249,22 +226,30 @@ impl Guest for HelloPlugin {
     }
 
     fn get_content(_config: Vec<ConfigValue>, content_id: String) -> Option<DeclaredContent> {
-        let titles = match content_id.as_str() {
-            "hello-content-1" => vec!["第一章 你好，书架", "第二章 世界很大"],
-            "hello-content-2" => vec!["幕后", "延迟加载", "空章节"],
+        // The picker can pass a catalog result ID; return the stable content ID.
+        let (id, titles): (_, &[_]) = match content_id.as_str() {
+            "hello-1" | "hello-content-1" => {
+                ("hello-content-1", &["第一章 你好，书架", "第二章 世界很大"])
+            }
+            "hello-2" | "hello-content-2" => ("hello-content-2", &["幕后", "延迟加载", "空章节"]),
             _ => return None,
         };
         let chapters = titles
-            .into_iter()
+            .iter()
+            .copied()
             .enumerate()
             .map(|(index, title)| DeclaredChapter {
                 title: title.into(),
                 format: "text".into(),
-                content: (content_id == "hello-content-2" && index == 2).then(String::new),
+                content: match (id, index) {
+                    ("hello-content-2", 0) => Some(HELLO_BEHIND_THE_SCENES.into()),
+                    ("hello-content-2", 2) => Some(String::new()),
+                    _ => None,
+                },
             })
             .collect();
         Some(DeclaredContent {
-            id: content_id,
+            id: id.into(),
             mode: ContentMode::Chapters,
             chapters,
         })
@@ -315,7 +300,10 @@ impl Guest for HelloPlugin {
         match (book_id.as_str(), index, alt) {
             ("hello-content-1", 0, false) => Some(Chapter {
                 title: "第一章 你好，书架".into(),
-                content: "你成功加载了一个 wasm 插件！\n\n这本书由 Rust 编写、以 WebAssembly 组件的形式运行在服务器上。\n\n插件在沙箱中运行，只能调用宿主提供的 log 接口。".into(),
+                content: format!(
+                    "你成功加载了一个 wasm 插件！\n\n当前站点名称由配置注入：{}。\n\n这本书由 Rust 编写、以 WebAssembly 组件的形式运行在服务器上。",
+                    config_string(&config, "site-name", "Mandara 示例库")
+                ),
                 format: "text".into(),
             }),
             ("hello-content-1", 0, true) => Some(Chapter {
@@ -325,7 +313,7 @@ impl Guest for HelloPlugin {
             }),
             ("hello-content-1", 1, false) => Some(Chapter {
                 title: "第二章 世界很大".into(),
-                content: "你可以用同样的方式写出自己的书籍来源插件：实现 capabilities、declare（或 search-books/get-book）、chapter-titles 和 get-chapter 即可。\n\n参考 docs/plugins.md。".into(),
+                content: "你可以用同样的方式写出自己的书籍来源插件：实现 capabilities、search-books、get-book、get-content 和 get-chapter 即可。\n\n参考 docs/plugins.md。".into(),
                 format: "text".into(),
             }),
             ("hello-content-1", 1, true) => Some(Chapter {
@@ -335,12 +323,12 @@ impl Guest for HelloPlugin {
             }),
             ("hello-content-2", 0, _) => Some(Chapter {
                 title: "幕后".into(),
-                content: "这个插件的目录是声明式的数据，行为由配置驱动。\n\n每次调用宿主都注入配置，插件内部没有任何跨调用状态。".into(),
+                content: HELLO_BEHIND_THE_SCENES.into(),
                 format: "text".into(),
             }),
             ("hello-content-2", 1, _) => Some(Chapter {
                 title: "延迟加载".into(),
-                content: "声明目录只提供了标题，这段正文在读取时下载。".into(),
+                content: "章节目录只提供了标题，这段正文由宿主单独下载。".into(),
                 format: "text".into(),
             }),
             ("hello-content-2", 2, _) => Some(Chapter {

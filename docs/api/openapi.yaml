@@ -175,27 +175,6 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
 
-  /api/plugins/sync:
-    post:
-      tags: [plugins]
-      summary: Re-sync the catalogs of every enabled declare-capable instance (admin only)
-      operationId: syncPlugins
-      security:
-        - bearerAuth: []
-      responses:
-        "200":
-          description: Number of books (re-)synced
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [synced]
-                properties:
-                  synced:
-                    type: integer
-        "403":
-          $ref: "#/components/responses/Forbidden"
-
   /api/plugins/instances:
     post:
       tags: [plugins]
@@ -206,8 +185,7 @@ paths:
         validated separately through PUT /api/plugins/{id}/config.
         An explicit `id` becomes the source id used in
         `book_files.source`; metadata and content sources are selected by
-        the user, not linked by plugin entries. A declare-capable
-        instance is synced right away.
+        the user.
       operationId: registerInstance
       security:
         - bearerAuth: []
@@ -270,8 +248,7 @@ paths:
       tags: [plugins]
       summary: |
         Enable or disable a plugin instance (admin only). Disabling stops
-        sync/browse/materialize; already materialized chapters stay
-        readable.
+        browsing and acquisition; already materialized chapters stay readable.
       operationId: setInstanceEnabled
       security:
         - bearerAuth: []
@@ -294,33 +271,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PluginInstance"
-        "404":
-          $ref: "#/components/responses/NotFound"
-
-  /api/plugins/instances/{id}/sync:
-    post:
-      tags: [plugins]
-      summary: Re-catalogue one plugin instance (admin only)
-      description: |
-        Re-sync the declared catalog of a single instance into the library
-        (the per-instance 重同步 button in the admin page; the full sync
-        is POST /api/plugins/sync).
-      operationId: syncInstance
-      security:
-        - bearerAuth: []
-      parameters:
-        - $ref: "#/components/parameters/PluginId"
-      responses:
-        "200":
-          description: Number of books (re-)synced for the instance
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [synced]
-                properties:
-                  synced:
-                    type: integer
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -350,7 +300,7 @@ paths:
         Validate and store an instance's configuration (admin only).
         Unknown keys are rejected, required fields enforced, enum indices
         range-checked; errors come back field-by-field for inline form
-        display. A declare-capable instance is re-synced after the change.
+        display.
       operationId: putPluginConfig
       security:
         - bearerAuth: []
@@ -2591,7 +2541,7 @@ components:
     PluginCapability:
       description: A catalog or content operation supported by a plugin.
       type: string
-      enum: [declare, search, lookup, content, book-file, content-list]
+      enum: [search, lookup, content, book-file, content-list]
 
     PluginInstanceMetadata:
       description: Display metadata when available, otherwise only the failure status.
@@ -2614,7 +2564,7 @@ components:
               description: |
                 Interaction hints declared by the plugin (`source-info` export):
                 how the frontend should present this source when acquiring
-                books. `kind` = "search" | "manual-id" | "browse" | ""
+                books. `kind` = "search" | "manual-id" | ""
                 (empty = derive from capabilities).
               type: object
               required: [kind, id_kind]

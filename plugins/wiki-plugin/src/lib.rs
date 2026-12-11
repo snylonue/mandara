@@ -224,10 +224,6 @@ impl Guest for WikiPlugin {
         vec![Capability::Search, Capability::Lookup]
     }
 
-    fn declare(_config: Vec<ConfigValue>) -> Option<Vec<DeclaredBook>> {
-        None // large source: never enumerated eagerly
-    }
-
     fn search_books(
         config: Vec<ConfigValue>,
         query: String,

@@ -30,7 +30,7 @@ use crate::state::{StateStore, StateStoreError};
 //     imported interfaces
 //   - `MandaraPlugin` world handle with `add_to_linker` / `instantiate`
 //     and `call_name`, `call_config_schema`, `call_capabilities`,
-//     `call_declare`, `call_search_books`, `call_get_book`,
+//     `call_search_books`, `call_get_book`,
 //     `call_get_content`, `call_get_chapter`, `call_get_book_file`.
 wasmtime::component::bindgen!({
     path: "wit",
@@ -44,7 +44,7 @@ wasmtime::component::bindgen!({
 });
 
 // The bindgen macro brings the world-scoped types (`ConfigField`,
-// `ConfigValue`, `BookEntry`, `DeclaredBook`, `SearchResult`) into this
+// `ConfigValue`, `BookEntry`, `DeclaredContent`, `SearchResult`) into this
 // module's scope directly, and generates the interface modules
 // (`mandara::plugin::{store, state, http, types}`) with the `Host` traits.
 // `ConfigKind` is only referenced *inside* the types interface, so it
@@ -57,7 +57,6 @@ impl serde::Serialize for Capability {
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
         serializer.serialize_str(match self {
-            Self::Declare => "declare",
             Self::Search => "search",
             Self::Lookup => "lookup",
             Self::Content => "content",
@@ -70,8 +69,9 @@ impl serde::Serialize for Capability {
 /// Host caps (design R4 guards).
 pub const MAX_SEARCH_LIMIT: u32 = 50;
 pub const MAX_SEARCH_OFFSET: u32 = 10_000;
-pub const MAX_DECLARE_BOOKS: usize = 10_000;
-pub const MAX_DECLARE_CHAPTERS: usize = 100_000;
+pub const MAX_CONTENT_OPTIONS: usize = 10_000;
+pub const MAX_SERIES_BOOKS: usize = 10_000;
+pub const MAX_CONTENT_CHAPTERS: usize = 100_000;
 pub const MAX_CHAPTER_CONTENT_BYTES: usize = 2 * 1024 * 1024;
 /// Whole book files from `get-book-file` are capped at this size (the
 /// http size cap usually kicks in first; this guards non-fetched files).
@@ -461,40 +461,6 @@ impl PluginRuntime {
         instance.call_result(bindings.call_capabilities(&mut store).await)
     }
 
-    /// Full static catalog (`declare` capability). Enforced: never more
-    /// than [`MAX_DECLARE_BOOKS`] books / [`MAX_DECLARE_CHAPTERS`]
-    /// chapters (warns beyond 90% of the cap).
-    pub async fn declare(&self, instance: &PluginInstance) -> Result<Option<Vec<DeclaredBook>>> {
-        let (mut store, bindings, config) = self.instantiate_with_config(instance).await?;
-        let declared = instance.call_result(bindings.call_declare(&mut store, &config).await)?;
-        if let Some(books) = &declared {
-            let chapters = books
-                .iter()
-                .filter_map(|b| b.content.as_ref())
-                .map(|c| c.chapters.len())
-                .sum::<usize>();
-            if books.len() > MAX_DECLARE_BOOKS || chapters > MAX_DECLARE_CHAPTERS {
-                return Err(Error::CatalogLimit {
-                    file: instance.file().to_string(),
-                    books: books.len(),
-                    max_books: MAX_DECLARE_BOOKS,
-                    chapters,
-                    max_chapters: MAX_DECLARE_CHAPTERS,
-                });
-            }
-            if books.len() > MAX_DECLARE_BOOKS * 9 / 10 || chapters > MAX_DECLARE_CHAPTERS * 9 / 10
-            {
-                warn!(
-                    plugin = %instance.file(),
-                    books = books.len(),
-                    chapters,
-                    "declare catalog close to the size cap"
-                );
-            }
-        }
-        Ok(declared)
-    }
-
     /// Paginated catalog search (`search` capability). The host clamps
     /// `limit` and `offset` to [`MAX_SEARCH_LIMIT`] / [`MAX_SEARCH_OFFSET`].
     pub async fn search_books(
@@ -571,12 +537,12 @@ impl PluginRuntime {
         )?;
         if options
             .as_ref()
-            .is_some_and(|items| items.len() > MAX_DECLARE_BOOKS)
+            .is_some_and(|items| items.len() > MAX_CONTENT_OPTIONS)
         {
             return Err(Error::ContentLimit {
                 file: instance.file().to_string(),
                 resource: "content options",
-                limit: MAX_DECLARE_BOOKS,
+                limit: MAX_CONTENT_OPTIONS,
             });
         }
         Ok(options)
@@ -595,12 +561,12 @@ impl PluginRuntime {
                 .await,
         )?;
         if let Some(content) = &content
-            && content.chapters.len() > MAX_DECLARE_CHAPTERS
+            && content.chapters.len() > MAX_CONTENT_CHAPTERS
         {
             return Err(Error::ContentLimit {
                 file: instance.file().to_string(),
                 resource: "content chapters",
-                limit: MAX_DECLARE_CHAPTERS,
+                limit: MAX_CONTENT_CHAPTERS,
             });
         }
         Ok(content.map(Into::into))
@@ -620,7 +586,7 @@ impl PluginRuntime {
         )?;
         if let Some(series) = &result {
             SourceSeries::try_from(series.series.clone())?;
-            if series.books.len() > MAX_DECLARE_BOOKS {
+            if series.books.len() > MAX_SERIES_BOOKS {
                 return Err(BookEntryError::Identity("series member limit exceeded".into()).into());
             }
             let mut ids = std::collections::HashSet::new();

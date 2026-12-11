@@ -1,6 +1,6 @@
 // Admin page: plugin instance management.
 //
-// Lists registered instances (enable/disable, delete, re-sync), registers
+// Lists registered instances (enable/disable, delete), registers
 // new instances from the compiled wasm files, and renders the
 // schema-driven configuration form per instance.
 
@@ -259,18 +259,6 @@ export function PluginsPage() {
     }
   }
 
-  async function syncInstance(instance: PluginInstance) {
-    try {
-      const r = await api<{ synced: number }>(`/plugins/instances/${instance.id}/sync`, {
-        method: "POST",
-      });
-      toast.push("success", t("plugin.synced", { n: String(r.synced) }));
-      await load();
-    } catch (e) {
-      toast.push("error", e instanceof Error ? e.message : t("common.failed_verb"));
-    }
-  }
-
   async function deleteInstance(instance: PluginInstance) {
     if (!window.confirm(t("plugin.confirmDelete", { id: instance.id }))) return;
     try {
@@ -344,9 +332,6 @@ export function PluginsPage() {
                   onClick={() => void setEnabled(instance, !instance.enabled)}
                 >
                   {instance.enabled ? t("plugin.disable") : t("plugin.enable")}
-                </button>
-                <button className="btn sm" onClick={() => void syncInstance(instance)}>
-                  {t("plugin.resync")}
                 </button>
                 <button className="btn sm" onClick={() => setConfigFor(instance.id)}>
                   {t("plugin.configure")}

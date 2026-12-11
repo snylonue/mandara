@@ -323,11 +323,11 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn configuration_and_catalog_do_not_require_display_metadata() {
+    async fn configuration_and_lookup_do_not_require_display_metadata() {
         let (_dir, db) = fixture().await;
         let registry = service(&db).await;
         let plugins = registry.service(&db);
-        // The fixture's name export traps if this write fails; config-schema and declare do not write it.
+        // The fixture's name export traps if this write fails; config-schema and get-book do not write it.
         db.get()
             .await
             .unwrap()
@@ -350,8 +350,8 @@ mod tests {
             info.metadata,
             super::super::plugins::InstanceMetadata::Failed
         ));
-        let catalog = plugins.declared_catalog("first").await.unwrap().unwrap();
-        assert!(catalog.books[0].book.title.contains("测试站点"));
+        let book = plugins.get_book("first", "hello-1").await.unwrap().unwrap();
+        assert!(book.title.contains("测试站点"));
     }
 
     #[tokio::test]

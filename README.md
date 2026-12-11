@@ -294,7 +294,6 @@ GET  /api/shares/{token}/chapters/{idx}  -> anonymous read: chapter
 DELETE /api/shares/{token}               (creator/admin)
 
 GET  /api/plugins                        -> loaded plugins
-POST /api/plugins/sync                   (admin) re-sync plugin catalogs
 ```
 
 ## wasm plugins

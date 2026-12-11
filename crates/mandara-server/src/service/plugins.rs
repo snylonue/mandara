@@ -10,16 +10,14 @@
 //!   2. converts the stored config into the WIT `config-value` list in
 //!      schema order,
 //!   3. calls the export with a fresh store (statelessness, design R2),
-//!      injected config (R3) and fuel-metered execution,
-//!   4. enforces capability policy (`capabilities()` decides which exports
-//!      may be called).
+//!      injected config (R3) and fuel-metered execution.
 //!
 //! All durable state lives in SQLite under the host's control.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use futures_util::{StreamExt as _, TryStreamExt as _, stream};
+use futures_util::{StreamExt as _, stream};
 use serde::Serialize;
 
 use mandara_core::source::{
@@ -40,7 +38,7 @@ pub enum SearchItemKind {
 }
 
 /// One search hit, annotated with the library metadata entry it is
-/// already synced into (when it is).
+/// already imported into (when it is).
 #[derive(Serialize)]
 pub struct SearchItem {
     pub kind: SearchItemKind,
@@ -136,16 +134,10 @@ pub enum InstanceMetadata {
     Failed,
 }
 
-impl InstanceMetadata {
-    pub fn supports(&self, capability: Capability) -> bool {
-        matches!(self, Self::Loaded { capabilities, .. } if capabilities.contains(&capability))
-    }
-}
-
 /// A serializable view of the WIT `source-info` record.
 #[derive(Debug, Clone, Serialize)]
 pub struct SourceInfoView {
-    /// `"search"` | `"manual-id"` | `"browse"` | `""` = capability default.
+    /// `"search"` | `"manual-id"` | `""` = capability default.
     pub kind: String,
     /// `"numeric"` | `"slug"` | `"uuid"` | `"free"` …
     pub id_kind: String,
@@ -179,17 +171,6 @@ pub struct ConfigFieldView {
     pub default: Option<String>,
     pub required: bool,
     pub hint: Option<String>,
-}
-
-/// One declared book plus its declared chapters (sync path).
-pub struct DeclaredCatalogBook {
-    pub book: SourceBook,
-    pub content: Option<SourceDeclaredContent>,
-}
-
-pub struct DeclaredCatalog {
-    pub instance: String,
-    pub books: Vec<DeclaredCatalogBook>,
 }
 
 /// Process-local compiled code and registration snapshots; durable data stays in SQLite.
@@ -575,7 +556,7 @@ impl PluginService<'_> {
             .contains(&capability))
     }
 
-    /// `require_enabled` gates sync/browse/import; reading content
+    /// `require_enabled` gates browsing/import; reading content
     /// from a disabled instance stays allowed.
     async fn instance_for_call(
         &self,
@@ -592,53 +573,6 @@ impl PluginService<'_> {
             )));
         }
         self.instance(&row).await
-    }
-
-    /// Declared catalogs of every enabled `declare`-capable instance
-    /// (startup sync / `POST /api/plugins/sync`).
-    pub async fn declared_catalogs(&self) -> Result<Vec<DeclaredCatalog>, ApiError> {
-        stream::iter(self.rows().await?)
-            .then(|row| async move { self.catalog_for_row(row).await })
-            .try_filter_map(|catalog| async move { Ok(catalog) })
-            .try_collect()
-            .await
-    }
-
-    /// Declared catalog of one instance (`None` when it has no `declare`
-    /// capability or is disabled).
-    pub async fn declared_catalog(&self, id: &str) -> Result<Option<DeclaredCatalog>, ApiError> {
-        match self.row(id).await? {
-            Some(row) => self.catalog_for_row(row).await,
-            None => Ok(None),
-        }
-    }
-
-    async fn catalog_for_row(&self, row: InstanceRow) -> Result<Option<DeclaredCatalog>, ApiError> {
-        if !row.enabled || self.wasm(&row.wasm_file).is_none() {
-            return Ok(None);
-        }
-        let instance = self.instance(&row).await?;
-        if !self.supports(&instance, Capability::Declare).await? {
-            return Ok(None);
-        }
-        let declared = self
-            .registry
-            .runtime
-            .declare(&instance)
-            .await?
-            .unwrap_or_default();
-        Ok(Some(DeclaredCatalog {
-            instance: row.id,
-            books: declared
-                .into_iter()
-                .map(|b| -> Result<_, ApiError> {
-                    Ok(DeclaredCatalogBook {
-                        book: SourceBook::try_from(b.book)?,
-                        content: b.content.map(Into::into),
-                    })
-                })
-                .collect::<Result<_, _>>()?,
-        }))
     }
 
     /// Paginated catalog search, validated and projected before leaving the plugin boundary.

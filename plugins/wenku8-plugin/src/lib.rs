@@ -1031,10 +1031,6 @@ impl Guest for Wenku8Plugin {
         vec![Capability::Lookup, Capability::Content]
     }
 
-    fn declare(_config: Vec<ConfigValue>) -> Option<Vec<DeclaredBook>> {
-        None
-    }
-
     fn search_books(
         _config: Vec<ConfigValue>,
         _query: String,

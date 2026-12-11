@@ -142,13 +142,9 @@ components to `data/plugins/`; older builds are not compatible.
   the instance's configuration schema; values are validated when saved.
   Unsaved fields use schema defaults during calls, without rejecting
   missing required fields at registration.
-- `declare`-capable instances are **fully synced** at startup and on
-  `POST /api/plugins/sync` (metadata + title rows; eager bodies for
-  every supplied `content`, including empty strings).
-- `search`/`lookup`-capable instances are **lazy**: nothing is
-  materialized until a user acquires a book through the unified
-  acquisition flow (`POST /api/books` with `plugin_source` +
-  `plugin_book_id` — 获取书籍 → 添加元数据).
+- Users search or look up catalog entries on demand. Books and content are
+  materialized through the unified acquisition flow (`POST /api/books` —
+  获取书籍 → 添加元数据).
 - Metadata and content have independent IDs and interfaces. `get-book`
   returns only metadata; `get-content(content-id)` returns one declaration
   containing identity, loading form and chapter titles with optional bodies. Its `none` means that content ID is unavailable, not a metadata
@@ -192,14 +188,15 @@ Interface file: `crates/mandara-plugin/wit/mandara.wit`, world
 unsupported operations return `none` or an empty result. The `capabilities()`
 export lists the operations the plugin implements.
 
-Protocol v0.16.0 uses `list<capability>` for `capabilities()`. Rebuild all
-components against the current WIT before loading them in the host, including
-older v0.16.0 builds. HTTP instance responses use kebab-case capability names.
+The `declare` export and capability have been removed. Rebuild all
+components against the current WIT before loading them in the host. Existing
+library records are retained. HTTP instance responses use kebab-case
+capability names.
 
 ```wit
 interface types {
     enum content-mode { chapters, file }
-    enum capability { declare, search, lookup, content, book-file, content-list }
+    enum capability { search, lookup, content, book-file, content-list }
     record series-entry {
         id: string, title: string, authors: list<string>,
         description: option<string>, cover-url: option<string>,
@@ -219,7 +216,7 @@ interface types {
     record chapter { title: string, content: string, format: string }
     record declared-chapter { title: string, content: option<string>, format: string }
     record declared-content { id: string, mode: content-mode, chapters: list<declared-chapter> }
-    record declared-book { book: book-entry, content: option<declared-content> }
+    record content-option { id: string, title: string, available: bool }
     variant catalog-entry { single(book-entry), series(series-entry) }
     record search-result { total: u64, items: list<catalog-entry> }
     record series-result { series: series-entry, books: list<book-entry> }
@@ -250,9 +247,8 @@ interface http {
 `get-content` returns `declared-content` with identity, loading form and
 chapter declarations in a single call; `none`
 only means content is unavailable. `declared-content` carries its own ID,
-loading form and optional chapter bodies. A catalog envelope explicitly
-associates metadata and content without requiring their IDs to match. The
-hello plugin demonstrates `hello-1` metadata with `hello-content-1` content.
+loading form and optional chapter bodies. The hello plugin demonstrates
+`hello-1` metadata with `hello-content-1` as the canonical content ID.
 Chapter-mode plugins declare the complete chapter directory in `get-content`
 when content is created. The host saves those chapter declarations with the
 content identity and loading form before acquisition returns. Missing bodies
@@ -276,9 +272,9 @@ World exports:
 | Export | Required by | Purpose |
 |---|---|---|
 | `name()` | always | Human-readable name |
+| `source-info()` | always | Source picker interaction hints |
 | `config-schema()` | always | Config fields the host renders as an admin form |
 | `capabilities()` | always | Supported operations as `list<capability>` |
-| `declare(config)` | always | Small static catalog (`None` for large sources) |
 | `search-books(config, query, offset, limit)` | `search` | Paginated catalog browsing |
 | `get-book(config, book-id)` | `lookup` | Single book (materialize on demand, refresh) |
 | `list-content(config, reference)` | `content-list` | Filenames and selectable content IDs under a user-facing book ID or URL; no metadata import or file download |
@@ -346,7 +342,7 @@ attach a JSON object with catalog-style fields to every `book-entry`
   wholesale.
 
 Host caps: `search-books` limit ≤ 50 / offset ≤ 10 000 (400 beyond);
-`declare` ≤ 10 000 books / 100 000 chapters (error beyond, warn past 90%);
+10 000 content options or series members and 100 000 chapter declarations per response;
 chapter content ≤ 2 MiB per call; book files ≤ 256 MiB (the http size cap
 usually applies first). Guest computation is bounded by 1 billion Wasmtime
 fuel units per call; a runaway guest traps when its fuel is exhausted. Host
@@ -520,9 +516,10 @@ sessions, shares and archived original bytes. Colliding legacy items are kept.
   `content-list`). Users enter a book ID or URL and choose a listed filename. Configurable providers, translation and account login. See
   [Novelia setup and limitations](novelia-plugin.md).
 
-- `plugins/hello-plugin/` — small `declare` + `content`
-  plugin; config-driven (site name, content variant, verbose logging, a
-  deliberate infinite-loop switch for testing fuel exhaustion).
+- `plugins/hello-plugin/` — small `search` + `lookup` + `content` plugin.
+  Search for `Hello` or enter `hello-1` in the acquisition picker. The
+  configuration controls site name, content variant, and verbose logging,
+  with a deliberate infinite-loop switch for testing fuel exhaustion.
 - `plugins/wiki-plugin/` — metadata-only over HTTP: `search` + `lookup`,
   config `base-url`/`api-key`/`site-name`/`page-size`; users choose
   the reader source separately. Try it with `scripts/mock-source.py`.

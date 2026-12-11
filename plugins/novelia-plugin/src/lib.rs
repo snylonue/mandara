@@ -720,9 +720,6 @@ impl Guest for NoveliaPlugin {
             },
         ]
     }
-    fn declare(_config: Vec<ConfigValue>) -> Option<Vec<DeclaredBook>> {
-        None
-    }
     fn search_books(
         config: Vec<ConfigValue>,
         query: String,

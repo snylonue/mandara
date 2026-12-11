@@ -49,6 +49,61 @@ async fn post_multipart(
 }
 
 #[tokio::test]
+async fn hello_is_imported_only_when_acquired() {
+    let f = Fixture::with_plugin_file(Some("hello.wasm")).await;
+    let admin = f.token("admin", Role::Admin);
+    let user = f.token("user", Role::User);
+    let response = request(
+        f.app(),
+        "POST",
+        "/api/plugins/instances",
+        Some(&admin),
+        r#"{"id":"hello","wasm_file":"hello.wasm"}"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let response = request(
+        f.app(),
+        "GET",
+        "/api/plugins/hello/search?q=hello",
+        Some(&user),
+        "",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let results = response_json(response).await;
+    assert_eq!(results["total"], 2);
+    assert_eq!(results["items"][0]["id"], "hello-1");
+    assert_eq!(
+        crate::schema::books::table
+            .count()
+            .get_result::<i64>(&mut f.state.diesel_db.get().await.unwrap())
+            .await
+            .unwrap(),
+        0
+    );
+
+    let response = acquire(
+        &f,
+        &user,
+        &[
+            ("meta_plugin_source", "hello"),
+            ("meta_plugin_book_id", "hello-1"),
+            ("plugin_source", "hello"),
+            ("plugin_book_id", "hello-1"),
+        ],
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let body = response_json(response).await;
+    let entry = &body["books"][0];
+    assert_eq!(entry["book"]["title"], "Hello Mandara（Mandara 示例库）");
+    assert_eq!(entry["files"][0]["external_id"], "hello-content-1");
+    assert_eq!(entry["files"][0]["chapter_count"], 2);
+}
+
+#[tokio::test]
 async fn file_attachment_uses_the_shared_multipart_extractor() {
     let f = Fixture::new().await;
     f.sql("INSERT INTO books(id,title,created_by) VALUES('book','书籍','user');")

@@ -1,4 +1,4 @@
-// Plugin protocol v16: capabilities are a closed enum.
+// Plugin protocol v16: sources are acquired on demand.
 // Plugins adapt upstream data and define opaque, stable IDs.
 // Metadata/content source selection belongs exclusively to the host.
 
@@ -107,13 +107,6 @@ interface types {
         available: bool,
     }
 
-    /// A catalog association between metadata and optional content.
-    /// Their IDs are independent; neither record contains the other.
-    record declared-book {
-        book: book-entry,
-        content: option<declared-content>,
-    }
-
     /// Paginated catalog search result.
     record search-result {
         /// Source-side total number of matches (may be capped by the
@@ -151,8 +144,6 @@ interface types {
 
     /// Catalog and content operations supported by a plugin.
     enum capability {
-        /// Sync the declared catalog at startup and on explicit sync.
-        declare,
         /// Browse the catalog with search-books.
         search,
         /// Lookup metadata by ID for acquisition and refresh.
@@ -175,11 +166,8 @@ interface types {
         ///     (`search-books`; requires the `search` capability);
         ///   - `"manual-id"` — no search; users enter a book id directly
         ///     (requires `lookup`; wenku8-style sources);
-        ///   - `"browse"`    — a declared category tree (`declare`;
-        ///     reserved for future frontends).
         /// The capability default when `""`/unknown: `search` →
-        /// `"search"`, `lookup`-only → `"manual-id"`, `declare`-only →
-        /// `"browse"`.
+        /// `"search"`, `lookup`-only → `"manual-id"`.
         kind: string,
         /// What a manual book id looks like, e.g. `"numeric"`,
         /// `"slug"`, `"uuid"`. Not enforced; only shapes UI hints.
@@ -300,7 +288,7 @@ world mandara-plugin {
     // Types used by this world's exports come from the imported `types`
     // interface; WIT requires an explicit `use` to bring them into the
     // world scope.
-    use types.{config-field, config-value, book-entry, content-mode, chapter, declared-chapter, declared-content, content-option, declared-book, search-result, book-file, source-info, series-entry, series-result, catalog-entry, capability};
+    use types.{config-field, config-value, book-entry, content-mode, chapter, declared-chapter, declared-content, content-option, search-result, book-file, source-info, series-entry, series-result, catalog-entry, capability};
 
     /// Human-readable plugin name, read in the registered instance context.
     export name: func() -> string;
@@ -320,11 +308,6 @@ world mandara-plugin {
     /// Business exports receive validated configuration explicitly, in schema order.
     /// Metadata and schema exports do not receive configuration.
     ///
-    /// Full static catalog, when it is small enough to enumerate eagerly
-    /// (host cap: a few thousand books). `none` when the source is large
-    /// or has no books; use `search-books`/`get-book` instead.
-    export declare: func(config: list<config-value>) -> option<list<declared-book>>;
-
     /// Paginated catalog search (large sources). `query` may be empty to
     /// page through everything; the host clamps `limit`/`offset`.
     export search-books: func(config: list<config-value>, query: string, offset: u32, limit: u32) -> search-result;

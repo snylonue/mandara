@@ -276,20 +276,29 @@ async fn runtime_shares_code_and_binds_storage_to_configuration_snapshots() {
         "Ok(None)"
     );
     assert!(
-        runtime.declare(&first).await.unwrap().unwrap()[0]
-            .book
+        runtime
+            .get_book(&first, "hello-1")
+            .await
+            .unwrap()
+            .unwrap()
             .title
             .contains("站点一")
     );
     assert!(
-        runtime.declare(&updated).await.unwrap().unwrap()[0]
-            .book
+        runtime
+            .get_book(&updated, "hello-1")
+            .await
+            .unwrap()
+            .unwrap()
             .title
             .contains("新站点")
     );
     assert!(
-        runtime.declare(&second).await.unwrap().unwrap()[0]
-            .book
+        runtime
+            .get_book(&second, "hello-1")
+            .await
+            .unwrap()
+            .unwrap()
             .title
             .contains("站点二")
     );
@@ -337,16 +346,13 @@ async fn business_exports_receive_explicit_configuration_parameters() {
         "spin": false,
         "tags": ["显式", "隔离"],
     }));
-    let books = runtime.declare(&configured).await.unwrap().unwrap();
-    assert!(books[0].book.title.contains("参数配置"));
-    assert!(
-        books[0]
-            .book
-            .description
-            .as_ref()
-            .unwrap()
-            .contains("显式、隔离")
-    );
+    let book = runtime
+        .get_book(&configured, "hello-1")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(book.title.contains("参数配置"));
+    assert!(book.description.as_ref().unwrap().contains("显式、隔离"));
     let chapter = runtime
         .get_chapter(&configured, "hello-content-1", 0)
         .await
@@ -368,11 +374,11 @@ async fn metadata_exports_do_not_require_configuration() {
     assert_eq!(runtime.name(&unconfigured).await.unwrap(), "hello");
     assert_eq!(
         runtime.source_info(&unconfigured).await.unwrap().kind,
-        "browse"
+        "search"
     );
     assert_eq!(
         runtime.capabilities(&unconfigured).await.unwrap(),
-        [Capability::Declare, Capability::Content]
+        [Capability::Search, Capability::Lookup, Capability::Content]
     );
     assert_eq!(runtime.config_schema(&unconfigured).await.unwrap().len(), 5);
 }
@@ -484,55 +490,34 @@ async fn config_is_injected_into_calls() {
     .unwrap();
     let plugin = plugin.with_config(config);
 
-    // The declared catalog is shaped by the injected configuration.
-    let declared = runtime.declare(&plugin).await.unwrap().expect("some books");
-    assert_eq!(declared.len(), 2);
-    let first = &declared[0];
-    assert_eq!(first.book.id, "hello-1");
-    let content = first.content.as_ref().unwrap();
-    assert_eq!(content.id, "hello-content-1");
-    assert_ne!(content.id, first.book.id);
-    assert!(matches!(
-        content.mode,
-        mandara_plugin::ContentMode::Chapters
-    ));
-    let loaded = runtime
-        .get_content(&plugin, &content.id)
+    let result = runtime.search_books(&plugin, "HELLO", 0, 1).await.unwrap();
+    assert_eq!(result.total, 2);
+    let [mandara_plugin::CatalogEntry::Single(first)] = result.items.as_slice() else {
+        panic!("expected one book in the first page");
+    };
+    assert_eq!(first.id, "hello-1");
+    assert!(first.title.contains("测试站点"));
+    assert!(first.description.as_deref().unwrap().contains("tag1、tag2"));
+    let page = runtime.search_books(&plugin, "HELLO", 1, 1).await.unwrap();
+    let [mandara_plugin::CatalogEntry::Single(second)] = page.items.as_slice() else {
+        panic!("expected one book in the second page");
+    };
+    assert_eq!(second.id, "hello-2");
+    let by_id = runtime.get_book(&plugin, &first.id).await.unwrap().unwrap();
+    assert_eq!(by_id.title, first.title);
+    let content = runtime
+        .get_content(&plugin, &first.id)
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(loaded.id, content.id);
-    assert_eq!(loaded.mode, mandara_core::model::ContentMode::Chapters);
-    assert_eq!(loaded.chapters.len(), 2);
+    assert_eq!(content.id, "hello-content-1");
+    assert_eq!(content.mode, mandara_core::model::ContentMode::Chapters);
+    assert_eq!(content.chapters.len(), 2);
     assert!(
-        loaded
+        content
             .chapters
             .iter()
             .all(|chapter| chapter.content.is_none())
-    );
-    assert!(
-        runtime
-            .get_content(&plugin, &first.book.id)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    assert!(first.book.title.contains("测试站点"));
-    assert!(
-        first
-            .book
-            .description
-            .as_deref()
-            .unwrap()
-            .contains("tag1、tag2")
-    );
-    assert_eq!(content.chapters.len(), 2);
-    assert!(
-        content.chapters[0]
-            .content
-            .as_deref()
-            .unwrap()
-            .contains("测试站点")
     );
 
     // Chapters serve the injected site name and mode variant.
@@ -541,7 +526,7 @@ async fn config_is_injected_into_calls() {
         .await
         .unwrap()
         .expect("chapter");
-    assert!(ch.content.contains("wasm 插件"));
+    assert!(ch.content.contains("测试站点"));
     let alt = plugin.with_config(
         validate_config(&fields, &serde_json::json!({ "site-name": "x", "mode": 1 })).unwrap(),
     );
@@ -555,14 +540,13 @@ async fn config_is_injected_into_calls() {
     // Unknown book -> None.
     assert!(
         runtime
-            .get_book(&plugin, "hello-1")
+            .get_book(&plugin, "hello-content-1")
             .await
             .unwrap()
             .is_none()
     );
-    // Stubbed search returns an empty result.
     let result = runtime
-        .search_books(&plugin, "", 0, MAX_SEARCH_LIMIT)
+        .search_books(&plugin, "no-match", 0, MAX_SEARCH_LIMIT)
         .await
         .unwrap();
     assert_eq!(result.items.len(), 0);
@@ -571,24 +555,16 @@ async fn config_is_injected_into_calls() {
 #[tokio::test]
 async fn declared_bodies_preserve_absence_and_empty_content() {
     let (runtime, plugin) = load();
-    let declared = runtime.declare(&plugin).await.unwrap().unwrap();
-    let content = declared[1].content.as_ref().unwrap();
-    let chapters = &content.chapters;
-    assert_eq!(chapters.len(), 3);
-    assert!(chapters[0].content.is_some());
-    assert_eq!(chapters[1].content, None);
-    assert_eq!(chapters[2].content.as_deref(), Some(""));
-    let declared_content = runtime
-        .get_content(&plugin, &content.id)
+    let content = runtime
+        .get_content(&plugin, "hello-content-2")
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(
-        declared_content.mode,
-        mandara_core::model::ContentMode::Chapters
-    );
-    assert_eq!(declared_content.chapters[1].content, None);
-    assert_eq!(declared_content.chapters[2].content.as_deref(), Some(""));
+    assert_eq!(content.mode, mandara_core::model::ContentMode::Chapters);
+    assert_eq!(content.chapters.len(), 3);
+    assert!(content.chapters[0].content.is_some());
+    assert_eq!(content.chapters[1].content, None);
+    assert_eq!(content.chapters[2].content.as_deref(), Some(""));
     let empty = runtime
         .get_chapter(&plugin, &content.id, 2)
         .await

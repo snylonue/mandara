@@ -705,7 +705,7 @@ async fn cached_chapters_preserve_plugin_html_without_image_lookups() {
 }
 
 #[tokio::test]
-async fn plugin_collections_keep_creation_order_and_skip_disabled_catalogs() {
+async fn plugin_instances_keep_creation_order_and_include_disabled() {
     let (resources, _, _dir) = download_fixture().await;
     let library = resources.library();
     let plugins = library.plugins();
@@ -739,30 +739,10 @@ async fn plugin_collections_keep_creation_order_and_skip_disabled_catalogs() {
             .collect::<Vec<_>>(),
         vec!["first", "fixture", "last", "missing"]
     );
+    assert!(!infos[2].enabled);
     assert_eq!(infos[3].wasm_file, "missing.wasm");
     assert!(matches!(
         infos[3].metadata,
         crate::service::plugins::InstanceMetadata::Failed
     ));
-    let catalogs = plugins.declared_catalogs().await.unwrap();
-    assert_eq!(
-        catalogs
-            .iter()
-            .map(|catalog| catalog.instance.as_str())
-            .collect::<Vec<_>>(),
-        vec!["first", "fixture"]
-    );
-    assert_eq!(
-        plugins
-            .declared_catalog("first")
-            .await
-            .unwrap()
-            .unwrap()
-            .books
-            .len(),
-        catalogs[0].books.len()
-    );
-    for id in ["last", "missing", "unknown"] {
-        assert!(plugins.declared_catalog(id).await.unwrap().is_none());
-    }
 }

@@ -8,8 +8,6 @@
 //   - "manual-id" — no search (wenku8-style login-walled sources); users
 //     enter a book id directly (`lookup`), with a per-source hint from
 //     `source_info.id_hint`;
-//   - "browse"    — a declared catalog, already synced at startup;
-//     there is nothing to pick.
 // The declared kind wins only when it matches this frontend's
 // capabilities-derived reality; unsupported future kinds degrade to the
 // capability default, so one new plugin cannot break the picker.
@@ -43,11 +41,11 @@ export type SourcePick = {
  * are independent: a source with both `search` and `lookup` capabilities
  * offers ID entry first and search as an explicit alternative,
  * while a `lookup`-only source shows just the manual entry
- * (wenku8-style) and a `declare`-only source offers nothing here.
+ * (wenku8-style).
  */
 export type SourceInteraction = {
   /** The primary interaction (kept for callers that render one mode). */
-  kind: "search" | "manual-id" | "browse";
+  kind: "search" | "manual-id" | "none";
   /** The catalog is browsable with a query box (`search` capability). */
   canSearch: boolean;
   /** A book id can be entered directly (`lookup` capability). */
@@ -68,7 +66,7 @@ export function sourceInteraction(inst: LoadedPluginInstance): SourceInteraction
   const canManualId = capabilities.includes("lookup");
   if (declared === "manual-id") {
     return {
-      kind: canManualId ? "manual-id" : canSearch ? "search" : "browse",
+      kind: canManualId ? "manual-id" : canSearch ? "search" : "none",
       canSearch,
       canManualId,
     };
@@ -79,7 +77,7 @@ export function sourceInteraction(inst: LoadedPluginInstance): SourceInteraction
   if (canManualId) {
     return { kind: "manual-id", canSearch, canManualId };
   }
-  return { kind: "browse", canSearch, canManualId };
+  return { kind: "none", canSearch, canManualId };
 }
 
 /** The search-box placeholder of a source (its declared hint, else the
@@ -308,8 +306,8 @@ export function SourceSearchPane(props: SourceSearchProps) {
           </div>
         </div>
       )}
-      {!contentList && !loading && !error && interaction?.kind === "browse" && sel && (
-        <p className="hint">{t("plugin.browseSynced")}</p>
+      {!contentList && !loading && !error && interaction?.kind === "none" && sel && (
+        <p className="hint">{t("plugin.sourcePickerUnavailable")}</p>
       )}
       <ul className="source-results">
         {items.map((item) => (

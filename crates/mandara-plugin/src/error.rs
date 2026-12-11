@@ -6,16 +6,6 @@ pub enum Error {
     Runtime(#[from] anyhow::Error),
     #[error("invalid plugin book entry: {0}")]
     Entry(#[from] BookEntryError),
-    #[error(
-        "`{file}` declare catalog too large: {books}/{max_books} books, {chapters}/{max_chapters} chapters (caps)"
-    )]
-    CatalogLimit {
-        file: String,
-        books: usize,
-        max_books: usize,
-        chapters: usize,
-        max_chapters: usize,
-    },
     #[error("`{file}` {resource} exceeds the {limit} byte cap")]
     ContentLimit {
         file: String,
