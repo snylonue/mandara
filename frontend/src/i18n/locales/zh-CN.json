@@ -300,7 +300,6 @@
     "pickWasmFile": "选择 wasm 文件…",
     "instanceName": "实例名称",
     "namePlaceholder": "实例名称（留空使用插件名）",
-    "duplicateName": "{{name}}（{{index}}）",
     "rename": "重命名",
     "newName": "新实例名称",
     "saveName": "保存名称",

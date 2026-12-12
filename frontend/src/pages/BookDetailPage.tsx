@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { usePluginNames } from "../usePluginNames";
 import { useTranslation } from "react-i18next";
 import { ApiError, api, downloadBinary } from "../api";
 import { useAuth } from "../auth";
@@ -229,7 +228,7 @@ export function BookDetailPage() {
   const { user } = useAuth();
   const toast = useToast();
   const instances = usePluginInstances();
-  const names = usePluginNames(instances);
+  const sourceNames = new Map(instances.map(({ id, name }) => [id, name]));
   const [detail, setDetail] = useState<BookEntry | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [share, setShare] = useState<ShareInfo | null>(null);
@@ -618,7 +617,7 @@ export function BookDetailPage() {
           <FileSection
             key={f.id}
             file={f}
-            sourceName={names.get(f.source)}
+            sourceName={sourceNames.get(f.source)}
             canManage={user !== null && (user.role === "admin" || f.owner_id === user.id)}
             onChanged={load}
             onShare={makeShare}
@@ -729,7 +728,7 @@ export function BookDetailPage() {
               <p className="hint">
                 {t("book.attachPluginPicked", {
                   title: attachPluginPick.item.title,
-                  plugin: names.get(attachPluginPick.instance.id),
+                  plugin: attachPluginPick.instance.name,
                 })}
               </p>
             )}

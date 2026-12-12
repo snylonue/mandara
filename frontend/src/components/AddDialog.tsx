@@ -3,7 +3,6 @@
 // Unmatched members and manual series creation remain metadata-only.
 
 import { useEffect, useState } from "react";
-import { usePluginNames } from "../usePluginNames";
 import { useTranslation } from "react-i18next";
 import { api } from "../api";
 import { ExtMetaForm, type ExtRecord } from "./ExtMetaForm";
@@ -83,7 +82,6 @@ export function AddDialog({
 }) {
   const { t } = useTranslation();
   const toast = useToast();
-  const names = usePluginNames(instances);
   const [mode, setMode] = useState<AddMode>(initialMode);
   // Book mode: metadata source (①) and content (②).
   const [meta, setMeta] = useState<MetaSource>("file");
@@ -524,7 +522,7 @@ export function AddDialog({
                 {!pluginMetaRef && metadataPane}
                 {pluginMetaRef && <div className="source-selection">
                   <p className="strong">{t("library.selectedBook", { title: pluginMetaRef.item.title })}</p>
-                  <p className="hint">{names.get(pluginMetaRef.instance.id)} · {pluginMetaRef.item.authors.join(" / ")}</p>
+                  <p className="hint">{pluginMetaRef.instance.name} · {pluginMetaRef.item.authors.join(" / ")}</p>
                   <button className="btn link" autoFocus onClick={() => setPluginMetaRef(null)}>{t("library.changeMetadata")}</button>
                 </div>}
               </div>}
@@ -579,8 +577,8 @@ export function AddDialog({
                           <span className="hint">
                             {entry.kind === "plugin"
                               ? (entry.pick!.instance.metadata.capabilities.includes("content-list")
-                                ? names.get(entry.pick!.instance.id)
-                                : `${names.get(entry.pick!.instance.id)} · ${entry.pick!.item.id}`)
+                                ? entry.pick!.instance.name
+                                : `${entry.pick!.instance.name} · ${entry.pick!.item.id}`)
                               : ""}
                             {meta === "file" && entry.file === metadataFile ? ` · ${t("library.fileMetadataSource")}` : ""}
                           </span>

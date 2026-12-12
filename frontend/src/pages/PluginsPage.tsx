@@ -7,7 +7,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
-import { usePluginNames } from "../usePluginNames";
 import { useToast } from "../components/toast";
 import type {
   ConfigError,
@@ -202,7 +201,6 @@ export function PluginsPage() {
   const [instances, setInstances] = useState<PluginInstance[]>([]);
   const [wasmFiles, setWasmFiles] = useState<string[]>([]);
   const [configFor, setConfigFor] = useState<string | null>(null);
-  const names = usePluginNames(instances);
   const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
   const [renaming, setRenaming] = useState(false);
   // register form
@@ -282,7 +280,7 @@ export function PluginsPage() {
   }
 
   async function deleteInstance(instance: PluginInstance) {
-    if (!window.confirm(t("plugin.confirmDelete", { name: names.get(instance.id) }))) return;
+    if (!window.confirm(t("plugin.confirmDelete", { name: instance.name }))) return;
     try {
       await api(`/plugins/instances/${instance.id}`, { method: "DELETE" });
       if (configFor === instance.id) setConfigFor(null);
@@ -336,7 +334,7 @@ export function PluginsPage() {
           <div key={instance.id} className="file-card">
             <div className="file-head">
               <div className="file-title">
-                <span className="file-label">{names.get(instance.id)}</span>
+                <span className="file-label">{instance.name}</span>
                 <span className={`tag ${instance.enabled ? "tag-public" : ""}`}>
                   {instance.enabled ? t("plugin.enabled") : t("plugin.disabled")}
                 </span>

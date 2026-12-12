@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { api } from "../src/api";
@@ -69,7 +69,8 @@ it("registers by display name and renames only the selected duplicate by UUID", 
   expect(api).toHaveBeenCalledWith("/plugins/instances", {
     method: "POST", body: JSON.stringify({ name: "来源 #1", wasm_file: "demo.wasm" }),
   });
-  const card = (await screen.findByText("来源 #1（2）")).closest<HTMLElement>(".file-card")!;
+  await waitFor(() => expect(screen.getAllByText("来源 #1")).toHaveLength(2));
+  const card = screen.getAllByText("来源 #1")[1].closest<HTMLElement>(".file-card")!;
   await user.click(within(card).getByRole("button", { name: "重命名" }));
   const input = within(card).getByLabelText("新实例名称");
   await user.clear(input);

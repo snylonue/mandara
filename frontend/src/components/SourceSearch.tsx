@@ -17,7 +17,6 @@
 //   - book detail "添加内容" (add an independent content item).
 
 import { useEffect, useRef, useState } from "react";
-import { usePluginNames } from "../usePluginNames";
 import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import { Modal } from "./Modal";
@@ -126,7 +125,6 @@ type SourceSearchProps = {
 
 export function SourceSearchPane(props: SourceSearchProps) {
   const { instances, filter, pickLabel } = props;
-  const names = usePluginNames(instances);
   const { t } = useTranslation();
   const options = instances
     .filter((instance): instance is LoadedPluginInstance => instance.metadata.status === "loaded")
@@ -250,7 +248,7 @@ export function SourceSearchPane(props: SourceSearchProps) {
           <option value="">{t("plugin.chooseSource")}</option>
           {options.map((i) => (
             <option key={i.id} value={i.id}>
-              {names.get(i.id)}
+              {i.name}
             </option>
           ))}
         </select>
