@@ -216,6 +216,16 @@ impl PluginRegistry {
         Ok(registry)
     }
 
+    /// A guest call may finish after unregistration. Recheck the registration
+    /// and exclude deletion only while inserting a new library reference.
+    pub(super) async fn pin_registration(&self, id: &str) -> Result<impl Drop + '_, ApiError> {
+        let instances = self.instances.read().await;
+        if !instances.contains_key(id) {
+            return Err(ApiError::not_found("plugin instance"));
+        }
+        Ok(instances)
+    }
+
     pub fn service<'a>(&'a self, db: &'a crate::db::DieselDb) -> PluginService<'a> {
         PluginService { db, registry: self }
     }
@@ -420,21 +430,43 @@ impl PluginService<'_> {
         Ok(())
     }
 
-    /// Delete an instance only after removing its content items (409 otherwise).
+    /// Metadata and content can reference different instances. Neither can
+    /// be reconnected by registering a replacement with the same name.
     pub async fn unregister(&self, id: &str) -> Result<(), ApiError> {
-        use diesel::ExpressionMethods as _;
-        use diesel::QueryDsl as _;
+        use crate::schema::{book_files, books, series};
+        use diesel::{ExpressionMethods as _, QueryDsl as _, dsl::exists};
         use diesel_async::RunQueryDsl as _;
 
         let mut instances = self.registry.instances.write().await;
         let mut conn = self.db.get().await?;
-        let files: Vec<String> = crate::schema::book_files::table
-            .filter(crate::schema::book_files::source.eq(id))
-            .select(crate::schema::book_files::id)
+        // The registry omits registrations whose Wasm file is missing.
+        if !diesel::select(exists(plugin_instances::table.find(id)))
+            .get_result::<bool>(&mut conn)
+            .await?
+        {
+            return Err(ApiError::not_found("plugin instance"));
+        }
+        let files = book_files::table
+            .filter(book_files::source.eq(id))
+            .select(book_files::id)
             .load(&mut conn)
             .await?;
-        if !files.is_empty() {
-            return Err(ApiError::ConflictWithFiles(files));
+        let books = books::table
+            .filter(books::meta_source.eq(id))
+            .select(books::id)
+            .load(&mut conn)
+            .await?;
+        let series = series::table
+            .filter(series::meta_source.eq(id))
+            .select(series::id)
+            .load(&mut conn)
+            .await?;
+        if !files.is_empty() || !books.is_empty() || !series.is_empty() {
+            return Err(ApiError::PluginInstanceInUse {
+                files,
+                books,
+                series,
+            });
         }
         let result = diesel::delete(plugin_instances::table.find(id))
             .execute(&mut conn)

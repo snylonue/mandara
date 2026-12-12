@@ -13,6 +13,7 @@ import type {
   ConfigField,
   ConfigSchema,
   PluginInstance,
+  PluginInstanceInUse,
   ValidationErrorResponse,
 } from "../types";
 
@@ -286,6 +287,13 @@ export function PluginsPage() {
       if (configFor === instance.id) setConfigFor(null);
       await load();
     } catch (e) {
+      if (e instanceof ApiError && e.status === 409 && e.details) {
+        const { files, books, series } = e.details as PluginInstanceInUse;
+        toast.push("warning", t("plugin.instanceInUse", {
+          name: instance.name, files: files.length, books: books.length, series: series.length,
+        }));
+        return;
+      }
       toast.push("error", e instanceof Error ? e.message : t("common.failed_verb"));
     }
   }

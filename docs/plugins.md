@@ -77,7 +77,10 @@ compiling runtime; calls do not repeat that engine-identity check.
 Configuration saves publish a new immutable snapshot while retaining the
 same state store. In-flight calls keep their original configuration snapshot;
 subsequent calls use the saved configuration. Unregistering removes the live
-instance and its database-owned state.
+instance and its database-owned state only if no files use its content and
+no books or series use its metadata. Otherwise the server returns HTTP 409
+with the referencing IDs in `files`, `books` and `series`. Disable the
+instance instead to keep its identity and state.
 
 ## Persistent plugin state
 

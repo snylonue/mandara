@@ -1302,6 +1302,15 @@ export interface components {
             chapters: components["schemas"]["ChapterMeta"][];
             toc: components["schemas"]["TocNode"][];
         };
+        PluginInstanceInUse: {
+            error: string;
+            /** @description IDs of files using the instance for content. */
+            files: string[];
+            /** @description IDs of books using the instance for metadata, independent of their files. */
+            books: string[];
+            /** @description IDs of series using the instance for metadata, including empty series. */
+            series: string[];
+        };
         /** @description One registered plugin instance (source id = `id`) */
         PluginInstance: {
             /** @description Immutable server-generated source UUID (32 lowercase hex digits) */
@@ -1722,16 +1731,13 @@ export interface operations {
                 content?: never;
             };
             404: components["responses"]["NotFound"];
-            /** @description Files still reference the instance (delete them first) */
+            /** @description Library content or metadata still references the instance. The instance and its state are unchanged. */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        error: string;
-                        files: string[];
-                    };
+                    "application/json": components["schemas"]["PluginInstanceInUse"];
                 };
             };
         };

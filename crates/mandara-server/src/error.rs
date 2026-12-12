@@ -15,11 +15,14 @@ pub enum ApiError {
     Forbidden,
     NotFound(String),
     Conflict(String),
-    /// Deleting a metadata entry / plugin instance while it still owns
-    /// files. Carries the file ids so clients can delete them explicitly
-    /// first (metadata and file deletion are deliberately distinct
-    /// operations).
+    /// A metadata entry still owns files that must be removed separately.
     ConflictWithFiles(Vec<String>),
+    /// Independent content and metadata references to a plugin instance.
+    PluginInstanceInUse {
+        files: Vec<String>,
+        books: Vec<String>,
+        series: Vec<String>,
+    },
     /// Structured configuration validation errors (field-by-field, for
     /// inline admin-form display).
     ConfigErrors(mandara_plugin::ConfigErrors),
@@ -61,6 +64,22 @@ impl IntoResponse for ApiError {
                 )
                     .into_response();
             }
+            ApiError::PluginInstanceInUse {
+                files,
+                books,
+                series,
+            } => {
+                return (
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({
+                        "error": "plugin instance is still referenced by the library",
+                        "files": files,
+                        "books": books,
+                        "series": series,
+                    })),
+                )
+                    .into_response();
+            }
             ApiError::ConfigErrors(errors) => {
                 return (
                     StatusCode::BAD_REQUEST,
@@ -94,6 +113,12 @@ impl std::fmt::Display for ApiError {
             ApiError::Conflict(m) => write!(f, "conflict: {m}"),
             ApiError::ConflictWithFiles(files) => {
                 write!(f, "conflict: still has {} file(s)", files.len())
+            }
+            ApiError::PluginInstanceInUse { .. } => {
+                write!(
+                    f,
+                    "conflict: plugin instance is still referenced by the library"
+                )
             }
             ApiError::ConfigErrors(errors) => write!(f, "invalid plugin configuration: {errors}"),
             ApiError::Internal(e) => write!(f, "internal error: {e:#}"),

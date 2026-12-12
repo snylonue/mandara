@@ -263,19 +263,11 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Files still reference the instance (delete them first)
+          description: Library content or metadata still references the instance. The instance and its state are unchanged.
           content:
             application/json:
               schema:
-                type: object
-                required: [error, files]
-                properties:
-                  error:
-                    type: string
-                  files:
-                    type: array
-                    items:
-                      type: string
+                $ref: "#/components/schemas/PluginInstanceInUse"
 
   /api/plugins/instances/{id}/enabled:
     put:
@@ -2562,6 +2554,28 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/TocNode"
+
+    PluginInstanceInUse:
+      type: object
+      required: [error, files, books, series]
+      properties:
+        error:
+          type: string
+        files:
+          description: IDs of files using the instance for content.
+          type: array
+          items:
+            type: string
+        books:
+          description: IDs of books using the instance for metadata, independent of their files.
+          type: array
+          items:
+            type: string
+        series:
+          description: IDs of series using the instance for metadata, including empty series.
+          type: array
+          items:
+            type: string
 
     PluginInstance:
       description: One registered plugin instance (source id = `id`)

@@ -119,6 +119,81 @@ async fn hello_is_imported_only_when_acquired() {
 }
 
 #[tokio::test]
+async fn deletion_protects_independent_plugin_metadata_and_content_sources() {
+    let f = Fixture::with_plugin(true).await;
+    let admin = f.token("admin", Role::Admin);
+    let user = f.token("user", Role::User);
+    let meta = f
+        .state
+        .plugins()
+        .register("fixture.wasm", Some("fixture"))
+        .await
+        .unwrap();
+    let response = acquire(
+        &f,
+        &user,
+        &[
+            ("meta_plugin_source", &meta.id),
+            ("meta_plugin_book_id", "hello-1"),
+            ("plugin_source", "fixture"),
+            ("plugin_book_id", "hello-1"),
+        ],
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let body = response_json(response).await;
+    let entry = &body["books"][0];
+    let book = entry["book"]["id"].as_str().unwrap();
+    let file = entry["files"][0]["id"].as_str().unwrap();
+    for (source, books, files) in [
+        (meta.id.as_str(), json!([book]), json!([])),
+        ("fixture", json!([]), json!([file])),
+    ] {
+        let uri = format!("/api/plugins/instances/{source}");
+        let response = request(f.app(), "DELETE", &uri, Some(&admin), "").await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let conflict = response_json(response).await;
+        assert_eq!(conflict["books"], books);
+        assert_eq!(conflict["files"], files);
+        assert_eq!(conflict["series"], json!([]));
+    }
+    let uri = format!("/api/books/{book}/refresh");
+    assert_eq!(
+        request(f.app(), "POST", &uri, Some(&user), "")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn series_alone_protects_an_unloaded_plugin_until_removed() {
+    let f = Fixture::new().await;
+    let admin = f.token("admin", Role::Admin);
+    f.sql("INSERT INTO plugin_instances (id, wasm_file, enabled) VALUES ('missing', 'missing.wasm', 0);
+           INSERT INTO series (id, title, meta_source, meta_external_id) VALUES ('s', '系列', 'missing', 'external');").await;
+    let uri = "/api/plugins/instances/missing";
+    let response = request(f.app(), "DELETE", uri, Some(&admin), "").await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    assert_eq!(response_json(response).await["series"], json!(["s"]));
+    for path in ["/api/series/s", uri] {
+        assert_eq!(
+            request(f.app(), "DELETE", path, Some(&admin), "")
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+    assert_eq!(
+        request(f.app(), "DELETE", uri, Some(&admin), "")
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
 async fn file_attachment_uses_the_shared_multipart_extractor() {
     let f = Fixture::new().await;
     f.sql("INSERT INTO books(id,title,created_by) VALUES('book','书籍','user');")

@@ -523,6 +523,7 @@ impl<'resources> Library<'resources> {
             SeriesExt::from_value(series.ext.clone().unwrap_or_else(|| serde_json::json!({})))?;
         let id = uuid::Uuid::new_v4().simple().to_string();
         let authors = Authors(series.authors.clone());
+        let _registration = self.plugins.pin_registration(source).await?;
         diesel::insert_into(schema::series::table)
             .values((
                 schema::series::created_at.eq(chrono::Utc::now()),
@@ -590,6 +591,7 @@ impl<'resources> Library<'resources> {
             Some(book_id) => book_id,
             None => {
                 let book_id = uuid::Uuid::new_v4().simple().to_string();
+                let _registration = self.plugins.pin_registration(source).await?;
                 diesel::insert_into(schema::books::table)
                     .values((
                         schema::books::created_at.eq(chrono::Utc::now()),
@@ -1025,6 +1027,7 @@ impl<'resources> Library<'resources> {
             return Ok(file);
         }
         let file_id = uuid::Uuid::new_v4().simple().to_string();
+        let _registration = self.plugins.pin_registration(source).await?;
         diesel::insert_into(schema::book_files::table)
             .values((
                 schema::book_files::created_at.eq(chrono::Utc::now()),
@@ -2692,8 +2695,8 @@ mod tests {
 
     mod collections;
 
-    async fn download_fixture() -> (Arc<TestLibrary>, FileMeta, tempfile::TempDir) {
-        let dir = tempdir("mandara-download-");
+    async fn plugin_fixture() -> (Arc<TestLibrary>, tempfile::TempDir) {
+        let dir = tempdir("mandara-plugin-");
         let path = dir.path().join("library.db");
         crate::db::run_migrations(&path).await.unwrap();
         let db = crate::db::connect_diesel(&path).unwrap();
@@ -2717,18 +2720,22 @@ mod tests {
                 .await
                 .unwrap(),
         );
-        plugins
-            .service(&db)
+        (Arc::new(TestLibrary::new(db, plugins, blobs, images)), dir)
+    }
+
+    async fn download_fixture() -> (Arc<TestLibrary>, FileMeta, tempfile::TempDir) {
+        let (resources, dir) = plugin_fixture().await;
+        let library = resources.library();
+        library
+            .plugins()
             .register_fixture("fixture", "fixture.wasm")
             .await
             .unwrap();
-        plugins
-            .service(&db)
+        library
+            .plugins()
             .set_config("fixture", serde_json::json!({"site-name": "示例"}))
             .await
             .unwrap();
-        let resources = Arc::new(TestLibrary::new(db, plugins, blobs, images));
-        let library = resources.library();
         let book = SourceBook {
             id: "hello-1".into(),
             title: "示例".into(),
@@ -3274,23 +3281,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn explicit_series_groups_books_by_instance_and_opaque_series_id() {
-        let dir = tempdir("mandara-series-");
-        let path = dir.path().join("library.db");
-        crate::db::run_migrations(&path).await.unwrap();
-        let db = crate::db::connect_diesel(&path).unwrap();
-        let blobs = BlobStore::new(dir.path().join("files"));
-        let images = DbImageStore::new(db.clone(), blobs.clone());
-        let runtime = Arc::new(
-            mandara_plugin::PluginRuntime::new(
-                mandara_plugin::FetchPolicy::default(),
-                images.clone(),
-            )
-            .unwrap(),
-        );
-        let plugins = Arc::new(PluginRegistry::load(&db, runtime, vec![]).await.unwrap());
-        let resources = TestLibrary::new(db.clone(), plugins, blobs, images);
+    async fn completed_guest_calls_cannot_create_references_after_unregistration() {
+        let (resources, file, _dir) = download_fixture().await;
         let library = resources.library();
+        let plugins = library.plugins();
+        let source = plugins.register("fixture.wasm", None).await.unwrap().id;
+        let entry = plugins.get_book(&source, "hello-1").await.unwrap().unwrap();
+        let book = SourceBook::try_from(entry).unwrap();
+        let content = plugins
+            .get_content(&source, "hello-1", true)
+            .await
+            .unwrap()
+            .unwrap();
+        plugins.unregister(&source).await.unwrap();
+
+        assert!(matches!(
+            library.resolve_plugin_metadata(&source, None, &book).await,
+            Err(ApiError::NotFound(_))
+        ));
+        assert!(matches!(
+            library
+                .attach_plugin_file(&source, None, &content.id, content.mode, &file.book_id, "")
+                .await,
+            Err(ApiError::NotFound(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn explicit_series_groups_books_by_instance_and_opaque_series_id() {
+        let (resources, _dir) = plugin_fixture().await;
+        let db = &resources.db;
+        let library = resources.library();
+        for id in ["source-a", "source-b"] {
+            library
+                .plugins()
+                .register_fixture(id, "fixture.wasm")
+                .await
+                .unwrap();
+        }
         let mut book = SourceBook {
             id: "opaque-volume-alpha".into(),
             title: "第一卷".into(),

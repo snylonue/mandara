@@ -1,11 +1,38 @@
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
-import { api } from "../src/api";
+import { api, ApiError } from "../src/api";
+import { ToastProvider } from "../src/components/toast";
 import { PluginsPage } from "../src/pages/PluginsPage";
-import type { PluginInstance } from "../src/types";
+import type { PluginInstance, PluginInstanceInUse } from "../src/types";
 
-vi.mock("../src/api", () => ({ api: vi.fn() }));
+vi.mock(import("../src/api"), async (original) => ({ ...await original(), api: vi.fn() }));
+
+it("reports metadata references when deletion is blocked without any files", async () => {
+  const user = userEvent.setup();
+  const instance: PluginInstance = {
+    id: "20996766974d400b88cfbc0df90e1580", name: "书目源", wasm_file: "demo.wasm",
+    enabled: true, metadata: { status: "failed" },
+  };
+  const conflict: PluginInstanceInUse = { error: "in use", files: [], books: ["a", "b"], series: ["s"] };
+  vi.mocked(api).mockImplementation(async (path, init) => {
+    if (path === "/plugins") return [instance];
+    if (path === "/plugins/wasm-files") return [];
+    if (path === `/plugins/instances/${instance.id}` && init?.method === "DELETE") {
+      throw new ApiError(409, conflict.error, conflict);
+    }
+    throw new Error(`Unexpected API call: ${path}`);
+  });
+  const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+  try {
+    render(<ToastProvider><PluginsPage /></ToastProvider>);
+    await user.click(await screen.findByRole("button", { name: "删除" }));
+    expect(await screen.findByText(/无法删除「书目源」.*0 项书籍内容.*2 条书目.*1 个系列/)).toBeTruthy();
+    expect(screen.getByText("书目源")).toBeTruthy();
+  } finally {
+    confirm.mockRestore();
+  }
+});
 
 it("distinguishes a failed metadata read from a loaded instance without capabilities", async () => {
   const loaded: PluginInstance = {
