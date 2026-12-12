@@ -77,6 +77,7 @@ mod tests {
     use crate::test_support::tempdir;
 
     mod original_metadata;
+    mod plugin_instance_names;
     mod plugin_visibility;
 
     #[tokio::test]

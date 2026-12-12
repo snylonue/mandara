@@ -308,17 +308,19 @@ mod tests {
             .set_config("first", serde_json::json!({"site-name":"站点"}))
             .await
             .unwrap();
-        plugins.register("new", "hello.wasm").await.unwrap();
+        let new = plugins.register("hello.wasm", Some("new")).await.unwrap();
         assert_eq!(
-            plugins.config_schema("new").await.unwrap().1,
+            plugins.config_schema(&new.id).await.unwrap().1,
             serde_json::json!({})
         );
-        let state = DbPluginState::new(db.clone(), "new".into());
+        let state = DbPluginState::new(db.clone(), new.id.clone());
         assert_eq!(
             state.get("demo:metadata-called").await.unwrap(),
             Some(vec![])
         );
-        assert!(plugins.register("new", "hello.wasm").await.is_err());
+        let another = plugins.register("hello.wasm", Some("new")).await.unwrap();
+        assert_ne!(new.id, another.id);
+        assert_eq!(new.name, another.name);
         drop(db);
     }
 
@@ -423,10 +425,12 @@ mod tests {
                 .unwrap(),
             0
         );
-        plugins.register("first", "hello.wasm").await.unwrap();
+        let replacement = plugins.register("hello.wasm", Some("first")).await.unwrap();
+        assert_ne!(replacement.id, "first");
+        assert!(stale.set("key", &[1]).await.is_err());
         assert_eq!(
             plugins
-                .get_chapter("first", "state:key", 0)
+                .get_chapter(&replacement.id, "state:key", 0)
                 .await
                 .unwrap()
                 .unwrap()

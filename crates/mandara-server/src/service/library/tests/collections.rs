@@ -710,7 +710,7 @@ async fn plugin_instances_keep_creation_order_and_include_disabled() {
     let library = resources.library();
     let plugins = library.plugins();
     for id in ["last", "first"] {
-        plugins.register(id, "fixture.wasm").await.unwrap();
+        plugins.register_fixture(id, "fixture.wasm").await.unwrap();
         plugins
             .set_config(id, serde_json::json!({"site-name": "示例"}))
             .await

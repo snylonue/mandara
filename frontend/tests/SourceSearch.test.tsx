@@ -6,7 +6,7 @@ import { SourceSearchPane } from "../src/components/SourceSearch";
 import type { LoadedPluginInstance, PluginInstance } from "../src/types";
 
 vi.mock("../src/api", async (original) => ({ ...await original<typeof import("../src/api")>(), api: vi.fn() }));
-const source: LoadedPluginInstance = { id: "bangumi", wasm_file: "test.wasm", enabled: true,
+const source: LoadedPluginInstance = { id: "bangumi", name: "我的书目", wasm_file: "test.wasm", enabled: true,
   metadata: { status: "loaded", name: "bangumi", capabilities: ["search", "lookup"], source_info: { kind: "", id_kind: "" } } };
 const item = { kind: "book", id: "123", title: "示例书籍", authors: ["作者"], description: "一段很长的简介", book_id: null };
 beforeEach(() => { vi.clearAllMocks(); vi.mocked(api).mockResolvedValue({ total: 1, items: [item] }); });
@@ -17,8 +17,8 @@ function pane(instances: PluginInstance[] = [source]) {
 }
 
 it("only offers sources with loaded metadata", () => {
-  pane([source, { id: "missing", wasm_file: "missing.wasm", enabled: true, metadata: { status: "failed" } }]);
-  expect(screen.getByRole("option", { name: "bangumi", exact: true })).toBeTruthy();
+  pane([source, { id: "missing", name: "缺失", wasm_file: "missing.wasm", enabled: true, metadata: { status: "failed" } }]);
+  expect(screen.getByRole("option", { name: "我的书目", exact: true })).toBeTruthy();
   expect(screen.getAllByRole("option")).toHaveLength(2);
 });
 
@@ -27,7 +27,7 @@ it("prioritizes ID lookup without issuing an empty search and supports Enter", a
   await user.selectOptions(screen.getByRole("combobox"), source.id);
   expect(api).not.toHaveBeenCalled();
   expect(screen.queryByPlaceholderText("搜索书名 / 作者…")).toBeNull();
-  expect(screen.getByRole("option", { name: "bangumi", exact: true })).toBeTruthy();
+  expect(screen.getByRole("option", { name: "我的书目", exact: true })).toBeTruthy();
   expect((screen.getByRole("button", { name: "查找" }) as HTMLButtonElement).disabled).toBe(true);
   await user.type(screen.getByLabelText("输入书籍 ID"), "123{Enter}");
   await screen.findByText(item.title);

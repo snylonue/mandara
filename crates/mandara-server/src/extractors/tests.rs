@@ -89,7 +89,7 @@ impl Fixture {
         if let Some(wasm_file) = wasm_file {
             plugins
                 .service(&diesel_db)
-                .register("fixture", wasm_file)
+                .register_fixture("fixture", wasm_file)
                 .await
                 .unwrap();
         }
@@ -156,73 +156,86 @@ async fn response_json(response: Response) -> Value {
 }
 
 #[tokio::test]
-async fn plugin_registration_generates_an_id_only_when_omitted() {
-    let fixture = Fixture::with_plugin(true).await;
-    let token = fixture.token("admin", Role::Admin);
-    for (body, expected) in [
+async fn plugin_names_are_editable_and_never_used_as_ids() {
+    let f = Fixture::with_plugin_file(Some("demo#1.wasm")).await;
+    let admin = f.token("admin", Role::Admin);
+    let user = f.token("user", Role::User);
+    let mut ids = std::collections::HashSet::new();
+    for (body, name) in [
+        (json!({"wasm_file":"demo#1.wasm"}), "hello"),
+        (json!({"wasm_file":"demo#1.wasm", "name":"   "}), "hello"),
         (
-            json!({"wasm_file": "fixture.wasm", "id": "fixture-3"}),
-            Ok("fixture-3"),
-        ),
-        (json!({"wasm_file": "fixture.wasm"}), Ok("fixture-2")),
-        (json!({"wasm_file": "fixture.wasm"}), Ok("fixture-4")),
-        (
-            json!({"wasm_file": "fixture.wasm", "id": "fixture-2"}),
-            Err("instance id `fixture-2` is already in use"),
+            json!({"wasm_file":"demo#1.wasm", "name":" 书源 / #1 "}),
+            "书源 / #1",
         ),
         (
-            json!({"wasm_file": "fixture.wasm", "id": ""}),
-            Err("instance id must not be empty"),
+            json!({"wasm_file":"demo#1.wasm", "name":"书源 / #1"}),
+            "书源 / #1",
         ),
     ] {
         let response = request(
-            fixture.app(),
+            f.app(),
             "POST",
             "/api/plugins/instances",
-            Some(&token),
-            &body.to_string(),
-        )
-        .await;
-        match expected {
-            Ok(id) => {
-                assert_eq!(response.status(), StatusCode::CREATED);
-                assert_eq!(response_json(response).await["id"], id);
-            }
-            Err(error) => {
-                assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-                assert_eq!(response_json(response).await["error"], error);
-            }
-        }
-    }
-}
-
-#[tokio::test]
-async fn plugin_registration_preserves_long_explicit_and_generated_ids() {
-    let base = "wasm".repeat(20);
-    let wasm_file = format!("{base}.wasm");
-    let fixture = Fixture::with_plugin_file(Some(&wasm_file)).await;
-    let token = fixture.token("admin", Role::Admin);
-    let explicit_id = "custom".repeat(15);
-    let suffixed_id = format!("{base}-2");
-    for (body, expected_id) in [
-        (
-            json!({"wasm_file": wasm_file, "id": explicit_id}),
-            explicit_id.as_str(),
-        ),
-        (json!({"wasm_file": wasm_file}), base.as_str()),
-        (json!({"wasm_file": wasm_file}), suffixed_id.as_str()),
-    ] {
-        let response = request(
-            fixture.app(),
-            "POST",
-            "/api/plugins/instances",
-            Some(&token),
+            Some(&admin),
             &body.to_string(),
         )
         .await;
         assert_eq!(response.status(), StatusCode::CREATED);
-        assert_eq!(response_json(response).await["id"], expected_id);
+        let info = response_json(response).await;
+        assert_eq!(info["name"], name);
+        assert_eq!(info["metadata"]["name"], "hello");
+        let id = info["id"].as_str().unwrap();
+        let uuid = uuid::Uuid::parse_str(id).unwrap();
+        assert_eq!(uuid.get_version_num(), 4);
+        assert_eq!(id, uuid.simple().to_string());
+        assert!(ids.insert(uuid));
     }
+    let rejected = request(
+        f.app(),
+        "POST",
+        "/api/plugins/instances",
+        Some(&admin),
+        r##"{"id":"local","wasm_file":"demo#1.wasm"}"##,
+    )
+    .await;
+    assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let id = ids.iter().next().unwrap().simple().to_string();
+    let path = format!("/api/plugins/instances/{id}");
+    let rename = r#"{"name":" 新名称 "}"#;
+    for (token, body, status) in [
+        (&user, rename, StatusCode::FORBIDDEN),
+        (&admin, r#"{"name":"   "}"#, StatusCode::BAD_REQUEST),
+        (&admin, rename, StatusCode::NO_CONTENT),
+    ] {
+        assert_eq!(
+            request(f.app(), "PATCH", &path, Some(token), body)
+                .await
+                .status(),
+            status
+        );
+    }
+    let list = response_json(request(f.app(), "GET", "/api/plugins", Some(&user), "").await).await;
+    let renamed = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == id)
+        .unwrap();
+    assert_eq!(renamed["name"], "新名称");
+    assert_eq!(renamed["metadata"]["name"], "hello");
+    assert_eq!(
+        request(f.app(), "DELETE", &path, Some(&admin), "")
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        request(f.app(), "PATCH", &path, Some(&admin), rename)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
 }
 
 #[tokio::test]
@@ -250,6 +263,7 @@ async fn plugin_list_distinguishes_missing_wasm_from_loaded_metadata() {
         by_id("missing"),
         &json!({
             "id": "missing",
+            "name": "missing.wasm",
             "wasm_file": "missing.wasm",
             "enabled": true,
             "metadata": {"status": "failed"},
@@ -606,6 +620,7 @@ async fn protected_routes_authenticate_before_parsing_request_data() {
         ("GET", "/api/plugins/wasm-files"),
         ("POST", "/api/plugins/instances"),
         ("DELETE", "/api/plugins/instances/id"),
+        ("PATCH", "/api/plugins/instances/id"),
         ("PUT", "/api/plugins/instances/id/enabled"),
         ("GET", "/api/plugins/id/config-schema"),
         ("PUT", "/api/plugins/id/config"),

@@ -19,9 +19,16 @@ the full design. This guide is for plugin authors.
   id (the source id in `book_files.source`), stored config, and enable
   flag. One wasm file can back several instances (e.g. one "web source"
   plugin pointed at two sites). Instances are registered via the admin UI
-  or `POST /api/plugins/instances`; instance IDs default to the component
-  basename with numeric suffixes on collision, or an admin-chosen stable ID (needed when metadata plugins point at content
-  plugins).
+  or `POST /api/plugins/instances` with `wasm_file` and an optional `name`.
+  The server assigns an immutable UUID (32 lowercase hex digits). Use the
+  returned `id` in API paths, `plugin_source` and `meta_plugin_source`.
+  Display names may repeat. `PATCH /api/plugins/instances/{id}` with a
+  non-blank `name` changes only the display name, not configuration, state
+  or source associations. The guest's `name()` remains `metadata.name`.
+
+  On upgrade, the host assigns UUIDs to existing registrations and keeps
+  their previous IDs as display names. Library and state references migrate
+  together. External clients must refresh IDs via `GET /api/plugins`.
 - **Capabilities** — `capabilities()` declares which catalog patterns the
   plugin implements (see below). The host keys all policy off this list.
 - **Guest memory** — a fresh store per call; business exports receive
@@ -137,8 +144,10 @@ components to `data/plugins/`; older builds are not compatible.
 - Startup: wasm files are compiled without executing plugin code. Existing
   instances are restored from `plugin_instances`; plugin information is read
   only in an instance context, with its own state store.
-- Registration only selects a Wasm file and creates an instance (with an
-  optional explicit ID). Configuration starts as `{}`. The UI then reads
+- Registration selects a Wasm file and creates an instance. If the display
+  name is omitted or blank, the host saves the plugin name at registration,
+  falling back to the Wasm filename if metadata cannot be read.
+  Configuration starts as `{}`. The UI then reads
   the instance's configuration schema; values are validated when saved.
   Unsaved fields use schema defaults during calls, without rejecting
   missing required fields at registration.

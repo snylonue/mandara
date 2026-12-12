@@ -11,10 +11,10 @@ vi.mock("../src/api", async (importOriginal) => ({
 }));
 
 const source: LoadedPluginInstance = {
-  id: "wenku8", wasm_file: "wenku8.wasm", enabled: true,
+  id: "wenku8", name: "轻小说文库", wasm_file: "wenku8.wasm", enabled: true,
   metadata: { status: "loaded", name: "轻小说文库", capabilities: ["lookup", "content"], source_info: { kind: "manual-id", id_kind: "opaque" } },
 };
-const metadataOnly: LoadedPluginInstance = { ...source, id: "bangumi", metadata: { ...source.metadata, name: "Bangumi", capabilities: ["lookup"] } };
+const metadataOnly: LoadedPluginInstance = { ...source, id: "bangumi", name: "Bangumi", metadata: { ...source.metadata, name: "Bangumi", capabilities: ["lookup"] } };
 const item: PluginSearchItem = { kind: "book", id: "3617:v1", title: "示例小说 第一卷", authors: ["作者"], book_id: null };
 let submitted: FormData[];
 const onAdded = vi.fn();

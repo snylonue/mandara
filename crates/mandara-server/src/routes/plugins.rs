@@ -40,10 +40,9 @@ pub async fn wasm_files(
 // POST /api/plugins/instances (admin) -------------------------------------------
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RegisterInstance {
-    /// Optional explicit instance id (= source id in `book_files.source`;
-    /// defaults to the component basename plus a numeric suffix). Must be unique.
-    pub id: Option<String>,
+    pub name: Option<String>,
     pub wasm_file: String,
 }
 
@@ -54,18 +53,26 @@ fn default_config() -> serde_json::Value {
 pub async fn register_instance(
     AdminUser(_admin): AdminUser,
     State(st): State<St>,
-    Json(RegisterInstance { id, wasm_file }): Json<RegisterInstance>,
+    Json(RegisterInstance { name, wasm_file }): Json<RegisterInstance>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let plugins = st.plugins();
-    let id = match id {
-        Some(id) if id.is_empty() => {
-            return Err(ApiError::bad_request("instance id must not be empty"));
-        }
-        Some(id) => id,
-        None => plugins.generate_id(&wasm_file).await?,
-    };
-    let info = plugins.register(&id, &wasm_file).await?;
+    let info = st.plugins().register(&wasm_file, name.as_deref()).await?;
     Ok((axum::http::StatusCode::CREATED, Json(info)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenameInstance {
+    name: String,
+}
+
+pub async fn rename_instance(
+    AdminUser(_admin): AdminUser,
+    State(st): State<St>,
+    Path(id): Path<String>,
+    Json(req): Json<RenameInstance>,
+) -> Result<impl IntoResponse, ApiError> {
+    st.plugins().rename(&id, &req.name).await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
 // DELETE /api/plugins/instances/{id} (admin) -------------------------------------

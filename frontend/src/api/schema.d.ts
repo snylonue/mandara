@@ -143,9 +143,8 @@ export interface paths {
          *     basename returned by GET /api/plugins/wasm-files. Registration creates
          *     an instance with empty configuration; configuration is entered and
          *     validated separately through PUT /api/plugins/{id}/config.
-         *     An explicit `id` becomes the source id used in
-         *     `book_files.source`; metadata and content sources are selected by
-         *     the user.
+         *     The server assigns an immutable UUID. Use the returned `id` as the
+         *     source for metadata and content, never the display name.
          */
         post: operations["registerInstance"];
         delete?: never;
@@ -168,7 +167,8 @@ export interface paths {
         delete: operations["deleteInstance"];
         options?: never;
         head?: never;
-        patch?: never;
+        /** Rename a plugin instance without changing its identity (admin only) */
+        patch: operations["renameInstance"];
         trace?: never;
     };
     "/api/plugins/instances/{id}/enabled": {
@@ -1062,7 +1062,7 @@ export interface components {
             external_id: string;
             /** @enum {string} */
             format: "epub" | "txt" | "plugin";
-            /** @description Short human label for this edition */
+            /** @description Edition label, defaulting to the current instance name for plugin content */
             label: string;
             visibility: components["schemas"]["Visibility"];
             owner_id: string | null;
@@ -1270,6 +1270,7 @@ export interface components {
             id: string;
             /** @enum {string} */
             format: "epub" | "txt" | "plugin";
+            /** @description Edition label, defaulting to the current instance name for plugin content */
             label: string;
             chapter_count: number;
         };
@@ -1303,8 +1304,10 @@ export interface components {
         };
         /** @description One registered plugin instance (source id = `id`) */
         PluginInstance: {
-            /** @description Source id used in `book_files.source` */
+            /** @description Immutable server-generated source UUID (32 lowercase hex digits) */
             id: string;
+            /** @description Editable, non-unique instance display name, independent of plugin metadata */
+            name: string;
             /** @description Basename of the wasm component backing this instance */
             wasm_file: string;
             /** @description Persisted enable setting, independent of metadata status */
@@ -1422,6 +1425,15 @@ export interface components {
         };
     };
     responses: {
+        /** @description Missing or unexpected instance fields, including a client-supplied id */
+        InvalidInstanceBody: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "text/plain": string;
+            };
+        };
         /** @description Structured config validation errors (field-by-field for inline form display) */
         ValidationError: {
             headers: {
@@ -1495,7 +1507,7 @@ export interface components {
         SeriesId: string;
         /** @description Share token */
         ShareToken: string;
-        /** @description Plugin instance id (source id) */
+        /** @description Immutable plugin instance UUID (source id), not its display name */
         PluginId: string;
     };
     requestBodies: never;
@@ -1669,8 +1681,8 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    /** @description Explicit instance id (default: component basename, then -2, -3, etc.) */
-                    id?: string;
+                    /** @description Optional display name, trimmed. Blank or omitted uses the plugin name at registration, falling back to the Wasm filename. Names need not be unique. */
+                    name?: string;
                     wasm_file: string;
                 };
             };
@@ -1685,8 +1697,9 @@ export interface operations {
                     "application/json": components["schemas"]["PluginInstance"];
                 };
             };
-            400: components["responses"]["ValidationError"];
+            400: components["responses"]["BadRequest"];
             403: components["responses"]["Forbidden"];
+            422: components["responses"]["InvalidInstanceBody"];
         };
     };
     deleteInstance: {
@@ -1694,7 +1707,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Plugin instance id (source id) */
+                /** @description Immutable plugin instance UUID (source id), not its display name */
                 id: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -1723,12 +1736,44 @@ export interface operations {
             };
         };
     };
+    renameInstance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Immutable plugin instance UUID (source id), not its display name */
+                id: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description Non-blank display name. Whitespace is trimmed; duplicates are allowed. */
+                    name: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Instance renamed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["InvalidInstanceBody"];
+        };
+    };
     setInstanceEnabled: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                /** @description Plugin instance id (source id) */
+                /** @description Immutable plugin instance UUID (source id), not its display name */
                 id: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -1758,7 +1803,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Plugin instance id (source id) */
+                /** @description Immutable plugin instance UUID (source id), not its display name */
                 id: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -1782,7 +1827,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Plugin instance id (source id) */
+                /** @description Immutable plugin instance UUID (source id), not its display name */
                 id: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -1817,7 +1862,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description Plugin instance id (source id) */
+                /** @description Immutable plugin instance UUID (source id), not its display name */
                 id: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -1846,7 +1891,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description Plugin instance id (source id) */
+                /** @description Immutable plugin instance UUID (source id), not its display name */
                 id: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -1874,7 +1919,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description Plugin instance id (source id) */
+                /** @description Immutable plugin instance UUID (source id), not its display name */
                 id: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -1901,7 +1946,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description Plugin instance id (source id) */
+                /** @description Immutable plugin instance UUID (source id), not its display name */
                 id: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -1927,7 +1972,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Plugin instance id (source id) */
+                /** @description Immutable plugin instance UUID (source id), not its display name */
                 id: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -1962,7 +2007,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description Plugin instance id (source id) */
+                /** @description Immutable plugin instance UUID (source id), not its display name */
                 id: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -2045,7 +2090,7 @@ export interface operations {
                      * @enum {string}
                      */
                     visibility?: "private" | "public";
-                    /** @description Short human label for this edition (e.g. "proofread") */
+                    /** @description Edition label, defaulting to the current instance name for plugin content (e.g. "proofread") */
                     label?: string;
                     /**
                      * @description Attach the content to this existing metadata entry

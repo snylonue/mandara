@@ -58,14 +58,16 @@ async fn hello_is_imported_only_when_acquired() {
         "POST",
         "/api/plugins/instances",
         Some(&admin),
-        r#"{"id":"hello","wasm_file":"hello.wasm"}"#,
+        r#"{"name":"示例源","wasm_file":"hello.wasm"}"#,
     )
     .await;
     assert_eq!(response.status(), StatusCode::CREATED);
+    let info = response_json(response).await;
+    let id = info["id"].as_str().unwrap();
     let response = request(
         f.app(),
         "GET",
-        "/api/plugins/hello/search?q=hello",
+        &format!("/api/plugins/{id}/search?q=hello"),
         Some(&user),
         "",
     )
@@ -87,9 +89,9 @@ async fn hello_is_imported_only_when_acquired() {
         &f,
         &user,
         &[
-            ("meta_plugin_source", "hello"),
+            ("meta_plugin_source", id),
             ("meta_plugin_book_id", "hello-1"),
-            ("plugin_source", "hello"),
+            ("plugin_source", id),
             ("plugin_book_id", "hello-1"),
         ],
         false,
@@ -101,6 +103,19 @@ async fn hello_is_imported_only_when_acquired() {
     assert_eq!(entry["book"]["title"], "Hello Mandara（Mandara 示例库）");
     assert_eq!(entry["files"][0]["external_id"], "hello-content-1");
     assert_eq!(entry["files"][0]["chapter_count"], 2);
+    let file = &entry["files"][0];
+    assert_eq!(file["source"], id);
+    assert_eq!(file["label"], "示例源");
+    f.state.plugins().rename(id, "新名称").await.unwrap();
+    let stored = f
+        .state
+        .library()
+        .get_file(file["id"].as_str().unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.source, id);
+    assert_eq!(stored.label, "新名称");
 }
 
 #[tokio::test]

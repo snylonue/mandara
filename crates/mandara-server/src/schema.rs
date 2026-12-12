@@ -80,6 +80,7 @@ diesel::table! {
         config -> Text,
         enabled -> BigInt,
         created_at -> diesel::sql_types::TimestamptzSqlite,
+        name -> Text,
     }
 }
 

@@ -99,14 +99,14 @@ function SharedContent({ token, fileId, view }: { token: string; fileId: string;
       <section className="detail-section">
         <h2>{t("book.filesTitle", { count: files.length })}</h2>
         {files.map((file) => {
-          const label = file.label || (file.source === "local" ? file.format : file.source);
+          const label = file.label || file.format;
           return (
             <div className="file-card" key={file.id}>
               <div className="file-head">
                 <div className="file-title">
                   <span className="fmt-badge">{file.format}</span>
                   <span className="file-label">{label}</span>
-                  {file.source && <span className="tag">{file.source}</span>}
+                  {file.source !== "local" && <span className="tag">{t("book.pluginTag")}</span>}
                   <span className="hint">{t("common.chaptersTotal", { count: file.chapter_count })}</span>
                 </div>
                 <Link className={file.id === fileId ? "btn sm primary" : "btn sm"}

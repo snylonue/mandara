@@ -50,7 +50,7 @@ pub fn router(state: St, max_upload_mb: u64, frontend_dir: &Path) -> std::io::Re
         .route("/api/plugins/instances", post(plugins::register_instance))
         .route(
             "/api/plugins/instances/{id}",
-            delete(plugins::delete_instance),
+            delete(plugins::delete_instance).patch(plugins::rename_instance),
         )
         .route(
             "/api/plugins/instances/{id}/enabled",

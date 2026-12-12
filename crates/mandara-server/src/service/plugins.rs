@@ -14,7 +14,7 @@
 //!
 //! All durable state lives in SQLite under the host's control.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use futures_util::{StreamExt as _, stream};
@@ -29,6 +29,8 @@ use mandara_plugin::{
 };
 
 use crate::error::ApiError;
+use crate::schema::plugin_instances;
+use diesel::SelectableHelper as _;
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -105,12 +107,20 @@ impl TryFrom<mandara_plugin::SearchResult> for SearchResponse {
 }
 
 /// One row of `plugin_instances`.
-#[derive(Debug, Clone)]
-pub struct InstanceRow {
-    pub id: String,
-    pub wasm_file: String,
-    pub config: serde_json::Value,
-    pub enabled: bool,
+#[derive(diesel::Queryable, diesel::Selectable)]
+#[diesel(table_name = plugin_instances)]
+struct InstanceRow {
+    id: String,
+    name: String,
+    wasm_file: String,
+    config: String,
+    enabled: i64,
+}
+
+impl InstanceRow {
+    fn config(&self) -> serde_json::Value {
+        serde_json::from_str(&self.config).unwrap_or_else(|_| serde_json::json!({}))
+    }
 }
 
 /// Instance as seen by `GET /api/plugins` (no config values — they may
@@ -118,6 +128,7 @@ pub struct InstanceRow {
 #[derive(Debug, Serialize)]
 pub struct InstanceInfo {
     pub id: String,
+    pub name: String,
     pub wasm_file: String,
     pub enabled: bool,
     pub metadata: InstanceMetadata,
@@ -224,7 +235,7 @@ impl PluginService<'_> {
         Ok(self.registry.runtime.instance(
             row.id.clone(),
             wasm,
-            row.config.clone(),
+            row.config(),
             super::plugin_state::DbPluginState::new(self.db.clone(), row.id.clone()),
         )?)
     }
@@ -255,27 +266,11 @@ impl PluginService<'_> {
         use diesel::QueryDsl as _;
         use diesel_async::RunQueryDsl as _;
 
-        let mut conn = self.db.get().await?;
-        let rows: Vec<(String, String, String, i64)> = crate::schema::plugin_instances::table
-            .order(crate::schema::plugin_instances::created_at.asc())
-            .select((
-                crate::schema::plugin_instances::id,
-                crate::schema::plugin_instances::wasm_file,
-                crate::schema::plugin_instances::config,
-                crate::schema::plugin_instances::enabled,
-            ))
-            .load(&mut conn)
-            .await?;
-        rows.into_iter()
-            .map(|(id, wasm_file, config, enabled)| {
-                Ok(InstanceRow {
-                    id,
-                    wasm_file,
-                    config: serde_json::from_str(&config).unwrap_or_else(|_| serde_json::json!({})),
-                    enabled: enabled != 0,
-                })
-            })
-            .collect()
+        Ok(plugin_instances::table
+            .order(plugin_instances::created_at.asc())
+            .select(InstanceRow::as_select())
+            .load(&mut self.db.get().await?)
+            .await?)
     }
 
     async fn row(&self, id: &str) -> Result<Option<InstanceRow>, ApiError> {
@@ -283,24 +278,12 @@ impl PluginService<'_> {
         use diesel::QueryDsl as _;
         use diesel_async::RunQueryDsl as _;
 
-        let mut conn = self.db.get().await?;
-        let row: Option<(String, String, String, i64)> = crate::schema::plugin_instances::table
+        Ok(plugin_instances::table
             .find(id)
-            .select((
-                crate::schema::plugin_instances::id,
-                crate::schema::plugin_instances::wasm_file,
-                crate::schema::plugin_instances::config,
-                crate::schema::plugin_instances::enabled,
-            ))
-            .first(&mut conn)
+            .select(InstanceRow::as_select())
+            .first(&mut self.db.get().await?)
             .await
-            .optional()?;
-        Ok(row.map(|(id, wasm_file, config, enabled)| InstanceRow {
-            id,
-            wasm_file,
-            config: serde_json::from_str(&config).unwrap_or_else(|_| serde_json::json!({})),
-            enabled: enabled != 0,
-        }))
+            .optional()?)
     }
 
     fn wasm(&self, wasm_file: &str) -> Option<Arc<CompiledPlugin>> {
@@ -325,10 +308,21 @@ impl PluginService<'_> {
                 InstanceMetadata::Failed
             }
         };
+        let name = if row.name.is_empty() {
+            match &metadata {
+                InstanceMetadata::Loaded { name, .. } if !name.trim().is_empty() => {
+                    name.trim().to_owned()
+                }
+                _ => row.wasm_file.clone(),
+            }
+        } else {
+            row.name.clone()
+        };
         InstanceInfo {
             id: row.id.clone(),
+            name,
             wasm_file: row.wasm_file.clone(),
-            enabled: row.enabled,
+            enabled: row.enabled != 0,
             metadata,
         }
     }
@@ -344,79 +338,86 @@ impl PluginService<'_> {
 
     // ---- instance management (admin) -------------------------------------
 
-    /// Pick an instance ID without reserving it. Registration handles conflicts.
-    pub async fn generate_id(&self, wasm_file: &str) -> Result<String, ApiError> {
-        use crate::schema::plugin_instances as instances;
-        use diesel::BoolExpressionMethods as _;
-        use diesel::ExpressionMethods as _;
-        use diesel::QueryDsl as _;
-        use diesel_async::RunQueryDsl as _;
-
-        let stem = wasm_file.strip_suffix(".wasm").unwrap_or(wasm_file);
-        let base = if stem.is_empty() { "plugin" } else { stem };
-        // Under the primary key's binary collation, [base-, base.) is the
-        // literal base- prefix range, even when base contains wildcard characters.
-        let lower = format!("{base}-");
-        let upper = format!("{base}.");
-        let existing: HashSet<_> = instances::table
-            .filter(
-                instances::id
-                    .eq(base)
-                    .or(instances::id.ge(&lower).and(instances::id.lt(&upper))),
-            )
-            .select(instances::id)
-            .load::<String>(&mut self.db.get().await?)
-            .await?
-            .into_iter()
-            .collect();
-        if !existing.contains(base) {
-            return Ok(base.into());
-        }
-        Ok((2_u64..)
-            .map(|n| format!("{base}-{n}"))
-            .find(|candidate| !existing.contains(candidate))
-            .expect("finite instance list"))
+    pub async fn register(
+        &self,
+        wasm_file: &str,
+        name: Option<&str>,
+    ) -> Result<InstanceInfo, ApiError> {
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        self.insert_instance(&id, wasm_file, name.unwrap_or_default().trim())
+            .await
     }
 
-    /// Register an instance before executing plugin code. Configuration is
-    /// empty until saved through the configuration endpoint.
-    pub async fn register(&self, id: &str, wasm_file: &str) -> Result<InstanceInfo, ApiError> {
+    #[cfg(test)]
+    pub async fn register_fixture(
+        &self,
+        id: &str,
+        wasm_file: &str,
+    ) -> Result<InstanceInfo, ApiError> {
+        self.insert_instance(id, wasm_file, id).await
+    }
+
+    /// Register before executing guest code: even name() can access instance state.
+    async fn insert_instance(
+        &self,
+        id: &str,
+        wasm_file: &str,
+        name: &str,
+    ) -> Result<InstanceInfo, ApiError> {
+        use diesel::{ExpressionMethods as _, QueryDsl as _};
+        use diesel_async::RunQueryDsl as _;
+
         self.wasm(wasm_file).ok_or_else(|| {
             ApiError::bad_request(format!("no wasm file `{wasm_file}` is loaded"))
         })?;
         let mut instances = self.registry.instances.write().await;
-        let mut conn = self.db.get().await?;
-        use diesel::ExpressionMethods as _;
-        use diesel_async::RunQueryDsl as _;
-        let result = diesel::insert_into(crate::schema::plugin_instances::table)
+        diesel::insert_into(plugin_instances::table)
             .values((
-                crate::schema::plugin_instances::id.eq(id),
-                crate::schema::plugin_instances::created_at.eq(chrono::Utc::now()),
-                crate::schema::plugin_instances::wasm_file.eq(wasm_file),
+                plugin_instances::id.eq(id),
+                plugin_instances::name.eq(name),
+                plugin_instances::created_at.eq(chrono::Utc::now()),
+                plugin_instances::wasm_file.eq(wasm_file),
             ))
-            .execute(&mut conn)
-            .await;
-        if matches!(
-            &result,
-            Err(diesel::result::Error::DatabaseError(
-                diesel::result::DatabaseErrorKind::UniqueViolation,
-                _
-            ))
-        ) {
-            return Err(ApiError::bad_request(format!(
-                "instance id `{id}` is already in use"
-            )));
-        }
-        result?;
-        drop(conn);
+            .execute(&mut self.db.get().await?)
+            .await?;
         let row = self
             .row(id)
             .await?
             .ok_or_else(|| ApiError::not_found("plugin instance"))?;
-        let instance = self.bind_instance(&row)?;
-        instances.insert(row.id.clone(), instance);
+        instances.insert(row.id.clone(), self.bind_instance(&row)?);
         drop(instances);
-        Ok(self.instance_info(&row).await)
+        let info = self.instance_info(&row).await;
+        if name.is_empty() {
+            // Snapshot the default for library reads without running Wasm. A
+            // concurrent rename while reading metadata must take precedence.
+            diesel::update(
+                plugin_instances::table
+                    .find(id)
+                    .filter(plugin_instances::name.eq("")),
+            )
+            .set(plugin_instances::name.eq(&info.name))
+            .execute(&mut self.db.get().await?)
+            .await?;
+        }
+        Ok(info)
+    }
+
+    pub async fn rename(&self, id: &str, name: &str) -> Result<(), ApiError> {
+        use diesel::{ExpressionMethods as _, QueryDsl as _};
+        use diesel_async::RunQueryDsl as _;
+
+        let name = name.trim();
+        if name.is_empty() {
+            return Err(ApiError::bad_request("instance name must not be blank"));
+        }
+        let changed = diesel::update(plugin_instances::table.find(id))
+            .set(plugin_instances::name.eq(name))
+            .execute(&mut self.db.get().await?)
+            .await?;
+        if changed == 0 {
+            return Err(ApiError::not_found("plugin instance"));
+        }
+        Ok(())
     }
 
     /// Delete an instance only after removing its content items (409 otherwise).
@@ -435,7 +436,7 @@ impl PluginService<'_> {
         if !files.is_empty() {
             return Err(ApiError::ConflictWithFiles(files));
         }
-        let result = diesel::delete(crate::schema::plugin_instances::table.find(id))
+        let result = diesel::delete(plugin_instances::table.find(id))
             .execute(&mut conn)
             .await?;
         if result == 0 {
@@ -451,8 +452,8 @@ impl PluginService<'_> {
         use diesel_async::RunQueryDsl as _;
 
         let mut conn = self.db.get().await?;
-        let result = diesel::update(crate::schema::plugin_instances::table.find(id))
-            .set(crate::schema::plugin_instances::enabled.eq(i64::from(enabled)))
+        let result = diesel::update(plugin_instances::table.find(id))
+            .set(plugin_instances::enabled.eq(i64::from(enabled)))
             .execute(&mut conn)
             .await?;
         if result == 0 {
@@ -492,8 +493,8 @@ impl PluginService<'_> {
                 "plugin instance changed while saving configuration",
             ));
         }
-        diesel::update(crate::schema::plugin_instances::table.find(id))
-            .set(crate::schema::plugin_instances::config.eq(config.to_string()))
+        diesel::update(plugin_instances::table.find(id))
+            .set(plugin_instances::config.eq(config.to_string()))
             .execute(&mut self.db.get().await?)
             .await?;
         instances.insert(id.to_string(), current.with_config(config));
@@ -538,7 +539,7 @@ impl PluginService<'_> {
                 hint: f.hint.clone(),
             })
             .collect();
-        Ok((fields, row.config))
+        Ok((fields, row.config()))
     }
 
     // ---- capability-gated calls ------------------------------------------
@@ -567,7 +568,7 @@ impl PluginService<'_> {
             .row(id)
             .await?
             .ok_or_else(|| ApiError::not_found("plugin instance"))?;
-        if require_enabled && !row.enabled {
+        if require_enabled && row.enabled == 0 {
             return Err(ApiError::bad_request(format!(
                 "plugin instance `{id}` is disabled"
             )));

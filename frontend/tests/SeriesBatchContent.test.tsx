@@ -13,7 +13,7 @@ let viewer: User | null;
 const date = "2026-10-01T00:00:00Z";
 const series: SeriesBrief = { id: "saved-series", title: "现有系列", authors: ["原作者"], description: "原简介", cover_url: null,
   ext: {}, volume_count: 3, created_by: "reader", created_at: date };
-const source: PluginInstance = { id: "wenku8", wasm_file: "wenku8.wasm", enabled: true,
+const source: PluginInstance = { id: "wenku8", name: "文库", wasm_file: "wenku8.wasm", enabled: true,
   metadata: { status: "loaded", name: "文库", capabilities: ["lookup", "content"], source_info: { kind: "manual-id", id_kind: "" } } };
 function file(bookId: string): FileMeta {
   return { id: "file-" + bookId, book_id: bookId, source: "local", external_id: "file-" + bookId,

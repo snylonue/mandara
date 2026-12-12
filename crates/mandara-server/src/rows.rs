@@ -44,7 +44,7 @@ type FileColumns = (
     book_files::source,
     book_files::external_id,
     book_files::format,
-    book_files::label,
+    diesel::expression::SqlLiteral<diesel::sql_types::Text>,
     book_files::visibility,
     book_files::owner_id,
     book_files::chapter_count,
@@ -61,7 +61,13 @@ pub fn file_columns() -> FileColumns {
         book_files::source,
         book_files::external_id,
         book_files::format,
-        book_files::label,
+        // Resolve default labels at read time, including for anonymous shares.
+        // Explicit version labels and local uploads never follow plugin renames.
+        diesel::dsl::sql(
+            "CASE WHEN book_files.source <> 'local' AND book_files.label = ''
+            THEN COALESCE((SELECT name FROM plugin_instances WHERE id = book_files.source), '')
+            ELSE book_files.label END",
+        ),
         book_files::visibility,
         book_files::owner_id,
         book_files::chapter_count,

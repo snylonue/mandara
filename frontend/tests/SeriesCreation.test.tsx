@@ -6,9 +6,9 @@ import { AddDialog } from "../src/components/AddDialog";
 import type { LoadedPluginInstance, PluginSearchItem } from "../src/types";
 
 vi.mock("../src/api", async (importOriginal) => ({ ...await importOriginal<typeof import("../src/api")>(), api: vi.fn() }));
-const metadataSource: LoadedPluginInstance = { id: "bangumi", wasm_file: "bangumi.wasm", enabled: true,
+const metadataSource: LoadedPluginInstance = { id: "bangumi", name: "Bangumi", wasm_file: "bangumi.wasm", enabled: true,
   metadata: { status: "loaded", name: "Bangumi", capabilities: ["lookup"], source_info: { kind: "manual-id", id_kind: "" } } };
-const contentSource: LoadedPluginInstance = { ...metadataSource, id: "wenku8", metadata: { ...metadataSource.metadata, name: "文库", capabilities: ["lookup", "content"] } };
+const contentSource: LoadedPluginInstance = { ...metadataSource, id: "wenku8", name: "文库", metadata: { ...metadataSource.metadata, name: "文库", capabilities: ["lookup", "content"] } };
 const book = (id: string, title: string): PluginSearchItem => ({ kind: "book", id, title, authors: ["作者"], book_id: null });
 const metadataSeries = { kind: "series", id: "metadata-series", title: "元数据系列", authors: ["作者"], book_id: null };
 const contentSeries = { ...metadataSeries, id: "content-series", title: "正文系列" };

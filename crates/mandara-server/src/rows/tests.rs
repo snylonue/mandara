@@ -19,6 +19,7 @@ fn connection() -> SqliteConnection {
             volume_no INTEGER, ext TEXT, meta_source TEXT, meta_external_id TEXT);
         CREATE TABLE series (id TEXT, title TEXT, authors TEXT, description TEXT,
             cover_url TEXT, created_by TEXT, created_at TEXT, ext TEXT);
+        CREATE TABLE plugin_instances (id TEXT PRIMARY KEY, name TEXT NOT NULL);
         CREATE TABLE book_files (id TEXT, book_id TEXT, source TEXT, external_id TEXT,
             format TEXT, label TEXT, visibility TEXT, owner_id TEXT, chapter_count INTEGER,
             created_at TEXT, content_mode TEXT, orig_ext TEXT, orig_sha256 TEXT, orig_size INTEGER);

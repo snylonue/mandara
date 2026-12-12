@@ -393,7 +393,6 @@ impl<'resources> Library<'resources> {
         let book_id = &file.book_id;
         let format = detect_format(&book_file.filename);
         let toc_json = serde_json::to_string(&parsed.toc).unwrap_or_else(|_| "[]".into());
-        let label = format!("{source} 下载");
         // Cache the fetched bytes as the file's original: the source may
         // disappear later; download/reparse should not depend on it.
         let original = files::store_original(self.blobs, format.as_ref(), &book_file.bytes).await?;
@@ -403,7 +402,6 @@ impl<'resources> Library<'resources> {
         diesel::update(schema::book_files::table.find(file_id))
             .set((
                 schema::book_files::format.eq(format),
-                schema::book_files::label.eq(&label),
                 schema::book_files::toc.eq(toc_json),
                 FileChapterCount { chapter_count },
                 schema::book_files::orig_ext.eq(&original.ext),
@@ -442,7 +440,6 @@ impl<'resources> Library<'resources> {
 
         let mut file = file.clone();
         file.format = format;
-        file.label = label;
         file.chapter_count = chapter_count;
         file.original = Some(original);
         let chapters = (0..chapter_count)
@@ -1001,6 +998,7 @@ impl<'resources> Library<'resources> {
                         &content.id,
                         content.mode,
                         &planned.book_id,
+                        label,
                     )
                     .await?;
                 let file = self.import_plugin_content(&file, &content).await?;
@@ -1030,6 +1028,7 @@ impl<'resources> Library<'resources> {
         content_id: &str,
         mode: ContentMode,
         book_id: &str,
+        label: &str,
     ) -> Result<FileMeta, ApiError> {
         if let Some(file) = self.plugin_file(source, content_id, book_id).await? {
             return Ok(file);
@@ -1047,7 +1046,7 @@ impl<'resources> Library<'resources> {
                 schema::book_files::visibility.eq(mandara_core::Visibility::Public),
                 schema::book_files::owner_id.eq(owner),
                 FileChapterCount { chapter_count: 0 },
-                schema::book_files::label.eq(format!("{source} 虚拟")),
+                schema::book_files::label.eq(label),
             ))
             .execute(&mut self.diesel_db.get().await?)
             .await?;
@@ -2729,7 +2728,7 @@ mod tests {
         );
         plugins
             .service(&db)
-            .register("fixture", "fixture.wasm")
+            .register_fixture("fixture", "fixture.wasm")
             .await
             .unwrap();
         plugins
@@ -2760,6 +2759,7 @@ mod tests {
                 "hello-content-1",
                 ContentMode::Chapters,
                 &book_id,
+                "",
             )
             .await
             .unwrap();
@@ -3222,7 +3222,7 @@ mod tests {
             .unwrap();
         library
             .plugins()
-            .register("second", "fixture.wasm")
+            .register_fixture("second", "fixture.wasm")
             .await
             .unwrap();
         library
@@ -3237,6 +3237,7 @@ mod tests {
                 "hello-content-1",
                 ContentMode::Chapters,
                 &first.book_id,
+                "校对版",
             )
             .await
             .unwrap();
@@ -3252,6 +3253,11 @@ mod tests {
             .unwrap();
         assert_ne!(first.id, second.id);
         assert_eq!(first.book_id, second.book_id);
+        library.plugins().rename("second", "新来源").await.unwrap();
+        assert_eq!(
+            library.get_file(&second.id).await.unwrap().unwrap().label,
+            "校对版"
+        );
         library.queue_download(&first);
         library.queue_download(&first);
         library.queue_download(&second);

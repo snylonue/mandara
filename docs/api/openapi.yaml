@@ -183,9 +183,8 @@ paths:
         basename returned by GET /api/plugins/wasm-files. Registration creates
         an instance with empty configuration; configuration is entered and
         validated separately through PUT /api/plugins/{id}/config.
-        An explicit `id` becomes the source id used in
-        `book_files.source`; metadata and content sources are selected by
-        the user.
+        The server assigns an immutable UUID. Use the returned `id` as the
+        source for metadata and content, never the display name.
       operationId: registerInstance
       security:
         - bearerAuth: []
@@ -196,10 +195,11 @@ paths:
             schema:
               type: object
               required: [wasm_file]
+              additionalProperties: false
               properties:
-                id:
+                name:
                   type: string
-                  description: 'Explicit instance id (default: component basename, then -2, -3, etc.)'
+                  description: Optional display name, trimmed. Blank or omitted uses the plugin name at registration, falling back to the Wasm filename. Names need not be unique.
                 wasm_file:
                   type: string
       responses:
@@ -210,11 +210,45 @@ paths:
               schema:
                 $ref: "#/components/schemas/PluginInstance"
         "400":
-          $ref: "#/components/responses/ValidationError"
+          $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/InvalidInstanceBody"
 
   /api/plugins/instances/{id}:
+    patch:
+      tags: [plugins]
+      summary: Rename a plugin instance without changing its identity (admin only)
+      operationId: renameInstance
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PluginId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  description: Non-blank display name. Whitespace is trimmed; duplicates are allowed.
+      responses:
+        "204":
+          description: Instance renamed
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/InvalidInstanceBody"
     delete:
       tags: [plugins]
       summary: Delete a plugin instance (admin only)
@@ -625,7 +659,7 @@ paths:
                     Metadata-only additions create no file, so visibility has no effect.
                 label:
                   type: string
-                  description: Short human label for this edition (e.g. "proofread")
+                  description: Edition label, defaulting to the current instance name for plugin content (e.g. "proofread")
                 book_id:
                   type: string
                   description: |
@@ -1741,9 +1775,10 @@ components:
       name: id
       in: path
       required: true
-      description: Plugin instance id (source id)
+      description: Immutable plugin instance UUID (source id), not its display name
       schema:
         type: string
+        pattern: '^[0-9a-f]{32}$'
 
   securitySchemes:
     bearerAuth:
@@ -1752,6 +1787,12 @@ components:
       bearerFormat: JWT
 
   responses:
+    InvalidInstanceBody:
+      description: Missing or unexpected instance fields, including a client-supplied id
+      content:
+        text/plain:
+          schema:
+            type: string
     ValidationError:
       description: Structured config validation errors (field-by-field for inline form display)
       content:
@@ -2024,7 +2065,7 @@ components:
           type: string
           enum: [epub, txt, plugin]
         label:
-          description: Short human label for this edition
+          description: Edition label, defaulting to the current instance name for plugin content
           type: string
         visibility:
           $ref: "#/components/schemas/Visibility"
@@ -2455,6 +2496,7 @@ components:
           type: string
           enum: [epub, txt, plugin]
         label:
+          description: Edition label, defaulting to the current instance name for plugin content
           type: string
         chapter_count:
           type: integer
@@ -2524,10 +2566,14 @@ components:
     PluginInstance:
       description: One registered plugin instance (source id = `id`)
       type: object
-      required: [id, wasm_file, enabled, metadata]
+      required: [id, name, wasm_file, enabled, metadata]
       properties:
         id:
-          description: Source id used in `book_files.source`
+          description: Immutable server-generated source UUID (32 lowercase hex digits)
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+        name:
+          description: Editable, non-unique instance display name, independent of plugin metadata
           type: string
         wasm_file:
           description: Basename of the wasm component backing this instance

@@ -8,7 +8,7 @@ import { SeriesContentMatch } from "../src/components/SeriesContentMatch";
 import type { PluginContentOption, LoadedPluginInstance } from "../src/types";
 
 vi.mock("../src/api", async (original) => ({ ...await original<typeof import("../src/api")>(), api: vi.fn() }));
-const source: LoadedPluginInstance = { id: "novelia", wasm_file: "novelia.wasm", enabled: true,
+const source: LoadedPluginInstance = { id: "novelia", name: "Novelia", wasm_file: "novelia.wasm", enabled: true,
   metadata: { status: "loaded", name: "Novelia", capabilities: ["search", "lookup", "content", "book-file", "content-list"],
     source_info: { kind: "", id_kind: "" } } };
 const options: PluginContentOption[] = [

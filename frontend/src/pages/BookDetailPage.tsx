@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
+import { usePluginNames } from "../usePluginNames";
 import { useTranslation } from "react-i18next";
 import { ApiError, api, downloadBinary } from "../api";
 import { useAuth } from "../auth";
@@ -44,11 +45,13 @@ const fmtPercent = (s: ReadingProgress) => {
 /// also allows ownerless public catalogs, but never other users' uploads.
 function FileSection({
   file,
+  sourceName,
   canManage,
   onChanged,
   onShare,
 }: {
   file: FileMeta;
+  sourceName?: string;
   canManage: boolean;
   onChanged: () => Promise<void>;
   onShare: (fileId: string, kind: "book" | "session", sessionId?: string) => Promise<void>;
@@ -111,11 +114,11 @@ function FileSection({
       <div className="file-head">
         <div className="file-title">
           <Link to={`/read/${file.id}`} className="file-label">
-            {file.label || (file.source === "local" ? file.format : file.source)}
+            {file.label || file.format}
           </Link>
           <span className={`fmt-badge fmt-${file.format}`}>{file.format}</span>
           {file.source !== "local" && (
-            <span className="tag" title={t("book.contentSourceLine", { source: file.source, external: file.external_id })}>
+            <span className="tag" title={t("book.contentSourceLine", { source: sourceName || file.label || t("book.pluginTag"), external: file.external_id })}>
               {t("book.pluginTag")}
             </span>
           )}
@@ -226,6 +229,7 @@ export function BookDetailPage() {
   const { user } = useAuth();
   const toast = useToast();
   const instances = usePluginInstances();
+  const names = usePluginNames(instances);
   const [detail, setDetail] = useState<BookEntry | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [share, setShare] = useState<ShareInfo | null>(null);
@@ -614,6 +618,7 @@ export function BookDetailPage() {
           <FileSection
             key={f.id}
             file={f}
+            sourceName={names.get(f.source)}
             canManage={user !== null && (user.role === "admin" || f.owner_id === user.id)}
             onChanged={load}
             onShare={makeShare}
@@ -724,7 +729,7 @@ export function BookDetailPage() {
               <p className="hint">
                 {t("book.attachPluginPicked", {
                   title: attachPluginPick.item.title,
-                  plugin: attachPluginPick.instance.metadata.name,
+                  plugin: names.get(attachPluginPick.instance.id),
                 })}
               </p>
             )}

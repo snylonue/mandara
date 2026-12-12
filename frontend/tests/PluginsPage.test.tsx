@@ -1,4 +1,5 @@
 import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { api } from "../src/api";
 import { PluginsPage } from "../src/pages/PluginsPage";
@@ -9,6 +10,7 @@ vi.mock("../src/api", () => ({ api: vi.fn() }));
 it("distinguishes a failed metadata read from a loaded instance without capabilities", async () => {
   const loaded: PluginInstance = {
     id: "empty",
+    name: "空插件",
     wasm_file: "empty.wasm",
     enabled: false,
     metadata: {
@@ -20,6 +22,7 @@ it("distinguishes a failed metadata read from a loaded instance without capabili
   };
   const failed: PluginInstance = {
     id: "missing",
+    name: "我的书源",
     wasm_file: "missing.wasm",
     enabled: true,
     metadata: { status: "failed" },
@@ -37,6 +40,44 @@ it("distinguishes a failed metadata read from a loaded instance without capabili
   expect(within(loadedCard).getByText("已停用")).toBeTruthy();
   const failedCard = screen.getByText("插件信息读取失败").closest<HTMLElement>(".file-card")!;
   expect(within(failedCard).getByText("已启用")).toBeTruthy();
-  expect(within(failedCard).getByText("missing.wasm", { selector: ".file-label" })).toBeTruthy();
+  expect(within(failedCard).getByText("我的书源", { selector: ".file-label" })).toBeTruthy();
   expect(within(failedCard).getByRole("button", { name: "删除" })).toBeTruthy();
+});
+
+it("registers by display name and renames only the selected duplicate by UUID", async () => {
+  const user = userEvent.setup();
+  const instance: PluginInstance = {
+    id: "20996766974d400b88cfbc0df90e1580", name: "来源 #1", wasm_file: "demo.wasm",
+    enabled: true, metadata: { status: "failed" },
+  };
+  const instances = [instance];
+  const otherId = "b892cc7fd5da48099a6765859e5c3a73";
+  vi.mocked(api).mockImplementation(async (path, init) => {
+    if (path === "/plugins") return [...instances];
+    if (path === "/plugins/wasm-files") return [instance.wasm_file];
+    if (init?.method === "POST") {
+      instances.push({ ...instance, id: otherId });
+      return instances[1];
+    }
+    if (init?.method === "PATCH") return;
+    throw new Error(`Unexpected API call: ${path}`);
+  });
+  render(<PluginsPage />);
+  await user.selectOptions(screen.getByRole("combobox"), await screen.findByRole("option", { name: "demo.wasm" }));
+  await user.type(screen.getByLabelText("实例名称"), "来源 #1");
+  await user.click(screen.getByRole("button", { name: "注册" }));
+  expect(api).toHaveBeenCalledWith("/plugins/instances", {
+    method: "POST", body: JSON.stringify({ name: "来源 #1", wasm_file: "demo.wasm" }),
+  });
+  const card = (await screen.findByText("来源 #1（2）")).closest<HTMLElement>(".file-card")!;
+  await user.click(within(card).getByRole("button", { name: "重命名" }));
+  const input = within(card).getByLabelText("新实例名称");
+  await user.clear(input);
+  await user.type(input, "新名称 / ?{Enter}");
+  expect(api).toHaveBeenCalledWith(`/plugins/instances/${otherId}`, {
+    method: "PATCH", body: JSON.stringify({ name: "新名称 / ?" }),
+  });
+  expect(await within(card).findByText("新名称 / ?")).toBeTruthy();
+  expect(screen.getByText("来源 #1")).toBeTruthy();
+  expect(screen.queryByText(otherId)).toBeNull();
 });
