@@ -53,6 +53,36 @@ fn connection() -> SqliteConnection {
 }
 
 #[test]
+fn only_unlabelled_plugin_files_use_the_instance_name() {
+    let conn = &mut connection();
+    for id in ["local", "plugin"] {
+        diesel::insert_into(plugin_instances::table)
+            .values((
+                plugin_instances::id.eq(id),
+                plugin_instances::name.eq("示例源"),
+            ))
+            .execute(conn)
+            .unwrap();
+    }
+    for (source, label, expected) in [
+        ("local", "", ""),
+        ("missing", "", ""),
+        ("plugin", "校对版", "校对版"),
+        ("plugin", "", "示例源"),
+    ] {
+        diesel::update(book_files::table)
+            .set((book_files::source.eq(source), book_files::label.eq(label)))
+            .execute(conn)
+            .unwrap();
+        let file = book_files::table
+            .select(file_columns())
+            .first::<FileMeta>(conn)
+            .unwrap();
+        assert_eq!(file.label, expected);
+    }
+}
+
+#[test]
 fn reads_domain_values_without_field_adapters() {
     use crate::schema::{book_files, books, chapters, shares, users};
     let conn = &mut connection();

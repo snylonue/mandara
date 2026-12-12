@@ -51,15 +51,6 @@ diesel::define_sql_function! {
     ) -> diesel::sql_types::Nullable<diesel::sql_types::Text>;
 }
 
-// Same, for NOT NULL columns.
-diesel::define_sql_function! {
-    #[sql_name = "COALESCE"]
-    fn coalesce_opt_nn(
-        x: diesel::sql_types::Nullable<diesel::sql_types::Text>,
-        y: diesel::sql_types::Text,
-    ) -> diesel::sql_types::Text;
-}
-
 diesel::define_sql_function! {
     #[sql_name = "COALESCE"]
     fn coalesce_visibility(
@@ -116,7 +107,7 @@ use diesel_async::RunQueryDsl as _;
 use crate::error::ApiError;
 use crate::rows::{
     BOOK_COLUMNS, CHAPTER_META_COLUMNS, ChapterRow, SERIES_COLUMNS, SeriesCount, U32Value,
-    file_columns,
+    coalesce_opt_nn, file_columns,
 };
 use crate::service::plugins::{
     PluginRegistry, PluginService, SearchItem, SearchItemKind, SearchResponse,
