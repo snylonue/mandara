@@ -19,7 +19,7 @@ fn connection() -> SqliteConnection {
             volume_no INTEGER, ext TEXT, meta_source TEXT, meta_external_id TEXT);
         CREATE TABLE series (id TEXT, title TEXT, authors TEXT, description TEXT,
             cover_url TEXT, created_by TEXT, created_at TEXT, ext TEXT);
-        CREATE TABLE plugin_instances (id TEXT PRIMARY KEY, name TEXT NOT NULL);
+        CREATE TABLE sources (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL);
         CREATE TABLE book_files (id TEXT, book_id TEXT, source TEXT, external_id TEXT,
             format TEXT, label TEXT, visibility TEXT, owner_id TEXT, chapter_count INTEGER,
             created_at TEXT, content_mode TEXT, orig_ext TEXT, orig_sha256 TEXT, orig_size INTEGER);
@@ -56,10 +56,11 @@ fn connection() -> SqliteConnection {
 fn only_unlabelled_plugin_files_use_the_instance_name() {
     let conn = &mut connection();
     for id in ["local", "plugin"] {
-        diesel::insert_into(plugin_instances::table)
+        diesel::insert_into(sources::table)
             .values((
-                plugin_instances::id.eq(id),
-                plugin_instances::name.eq("示例源"),
+                sources::id.eq(id),
+                sources::kind.eq(id),
+                sources::name.eq("示例源"),
             ))
             .execute(conn)
             .unwrap();

@@ -242,7 +242,7 @@ async fn plugin_names_are_editable_and_never_used_as_ids() {
 async fn plugin_list_distinguishes_missing_wasm_from_loaded_metadata() {
     let fixture = Fixture::with_plugin(true).await;
     fixture
-        .sql("INSERT INTO plugin_instances (id, wasm_file, enabled) VALUES ('missing', 'missing.wasm', 1);")
+        .sql("INSERT INTO sources (id, kind, wasm_file, enabled) VALUES ('missing', 'plugin', 'missing.wasm', 1);")
         .await;
     let token = fixture.token("user", Role::User);
     let response = request(fixture.app(), "GET", "/api/plugins", Some(&token), "").await;
@@ -754,7 +754,8 @@ async fn chapter_detail_endpoints_return_only_stored_directories() {
     }
     // An unavailable source must not block either read endpoint.
     fixture
-        .sql("UPDATE book_files SET source='unavailable' WHERE id='stored';")
+        .sql("INSERT INTO sources(id, kind, wasm_file) VALUES ('unavailable', 'plugin', 'missing.wasm');
+              UPDATE book_files SET source='unavailable' WHERE id='stored';")
         .await;
     for (uri, auth) in [
         ("/api/files/stored", Some(token.as_str())),

@@ -1,9 +1,9 @@
 # Source identity and deletion in SQLite
 
-**Design proposal for review.** Replace `plugin_instances` with one `sources`
-table. Give local uploads a permanent source with ID `local`. Let SQLite reject
-both deleting a referenced source and creating a reference to a deleted one.
-Keep the existing HTTP contract and remove `pin_registration` from imports.
+[Migration 0030](<../crates/mandara-server/migrations/0030_source_foreign_keys.sql>)
+replaces `plugin_instances` with `sources`. SQLite enforces both directions:
+a referenced source cannot be deleted, and a deleted source cannot acquire new
+references. The HTTP contract is unchanged.
 
 ## Why a source is not necessarily a plugin
 
@@ -27,60 +27,16 @@ Only plugin-owned state should disappear on deletion. Library records must
 neither disappear nor silently lose provenance. Disabling a source keeps all
 references, configuration and state intact.
 
-## Proposed schema
+## Schema
 
-Illustrative target DDL, not an executable upgrade. Keep the existing plugin
-columns and defaults. The built-in row has no Wasm file or editable name.
+A `CHECK` binds each source kind to its ID and allowed fields. Only the
+permanent `local` row has a null `wasm_file`. Triggers prevent deleting,
+replacing or modifying that row, or changing any source ID or kind. Plugin
+queries filter by kind before treating `wasm_file` as non-null.
 
-```sql
-CREATE TABLE sources (
-    id         TEXT PRIMARY KEY NOT NULL,
-    kind       TEXT NOT NULL CHECK (kind IN ('local', 'plugin')),
-    name       TEXT NOT NULL DEFAULT '',
-    wasm_file  TEXT,
-    config     TEXT NOT NULL DEFAULT '{}',
-    enabled    INTEGER NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
-    CHECK (
-        (kind = 'local' AND id = 'local' AND wasm_file IS NULL
-         AND name = '' AND config = '{}' AND enabled = 1)
-        OR
-        (kind = 'plugin' AND id <> 'local' AND wasm_file IS NOT NULL)
-    )
-);
-
-INSERT INTO sources (id, kind) VALUES ('local', 'local');
-
-CREATE TRIGGER sources_keep_local BEFORE DELETE ON sources
-WHEN OLD.kind = 'local'
-BEGIN SELECT RAISE(ABORT, 'cannot delete the local source'); END;
-
-CREATE TRIGGER sources_keep_identity BEFORE UPDATE OF id, kind ON sources
-WHEN NEW.id <> OLD.id OR NEW.kind <> OLD.kind
-BEGIN SELECT RAISE(ABORT, 'source identity is immutable'); END;
-```
-
-The primary key and `CHECK` permit only one local row. The delete trigger
-protects it even in an empty library. The following are column definitions
-for the respective child tables; preserve their other constraints.
-
-```sql
--- book_files
-source TEXT NOT NULL REFERENCES sources(id) ON DELETE RESTRICT
-
--- books and series, each independently
-meta_source TEXT REFERENCES sources(id) ON DELETE RESTRICT
-    CHECK (meta_source IS NULL OR meta_source <> 'local')
-
--- plugin_state
-instance_id TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE
-    CHECK (instance_id <> 'local')
-```
-
-Add indexes starting with `book_files.source` and `books.meta_source` for
-reference checks. The existing file index starts with `book_id`. The series
-provenance index and plugin state primary key already start with the relevant
-source column.
+Indexes beginning with `book_files.source` and `books.meta_source` complement
+the existing series provenance index and plugin state primary key. The
+book-first file index still serves lookups of content within a book.
 
 ## Runtime behavior
 
@@ -101,48 +57,42 @@ a consistent result across statements.
   `series` for a conflict, or `204` after commit. Evict the runtime instance
   only after successful commit. The queries explain a conflict; the foreign
   keys enforce the rule even if another writer skips the queries.
-- **Import:** run guest calls outside the write transaction. If the reference
-  commits first, deletion is blocked. If deletion commits first, the stale
-  insert fails. Report a missing source only after confirming which parent
-  disappeared; do not translate every constraint or busy error to `404`/`409`.
-  Foreign keys do not make a multi-step import atomic: group writes that must
-  succeed together in a transaction.
-- **Locking:** remove the registry read guards around library inserts. Keep
-  synchronization for in-memory instance changes. Set `PRAGMA foreign_keys = ON`
-  on every writing connection. This protects persisted references, not
-  cross-process synchronization of compiled plugins.
+- **Import:** resolve guest calls, parse files and prepare content-addressed
+  blobs before taking the write lock. Write metadata, series, files and the
+  initial chapter cache on one connection in an immediate transaction. Queue
+  downloads only after commit. A series import commits all selected members
+  together. Plugin state and prepared blobs are independent of the library
+  transaction.
+- **Races:** if the reference commits first, deletion is blocked. If deletion
+  commits first, the stale insert fails. Only a foreign-key violation followed
+  by confirmation of the missing plugin in the same transaction becomes a
+  missing-source response. Other constraint and busy errors remain distinct.
+- **Locking:** the registry lock protects in-memory instance changes, not
+  library writes. Both the migration runner and every pooled connection enable
+  `PRAGMA foreign_keys`. This protects persisted references, not cross-process
+  synchronization of compiled plugins.
 
 ## Upgrade from migration 0029
 
-1. Back up the database. Preflight every non-local content source and every
-   non-null metadata source against the plugin rows, not the Wasm directory.
-   **Proposed policy:** abort with affected IDs if a parent is missing. Never
-   guess by name, erase provenance or reclassify a file as a local upload.
-2. Create `sources`, seed `local`, and copy all registrations as plugins
-   without regenerating IDs. Preserve names, configuration, enabled flags,
-   timestamps, external IDs and binary state. Rebuild the referencing tables
-   with the new constraints in a single migration transaction.
-3. Protect dependent data during table replacement. With foreign keys enabled,
-   dropping a parent can cascade deletes. Copy the dependent graph before
-   dropping old tables, drop children first and restore parents first. Include
-   chapters, original-file references, covers, reading progress, shares and
-   share membership. Recreate indexes and triggers, especially plugin visibility
-   and original-file consistency checks. Do not toggle `foreign_keys` inside
-   the transaction.
-4. Fail the upgrade on any `PRAGMA foreign_key_check` result or data mismatch.
-   Compare child IDs and counts as well: a cascade can remove rows without
-   leaving broken references. Regenerate the Diesel schema and verify the
-   nullable Wasm column is handled only at the plugin query boundary.
-
-## Decisions for review
-
-- **One table or two?** One table avoids managing two rows per registration.
-  A separate `sources` parent and `plugin_instances` child would isolate
-  plugin-only fields and may be preferable if another source kind is planned.
-  In that model deletion must target the parent, not just the plugin child.
-- **Orphan policy:** blocking the upgrade protects data but can prevent startup.
-  If uninterrupted upgrades are required, design an explicit unresolved-source
-  representation rather than inventing runnable registrations.
+1. Stop other writers and allow space for a backup, the temporary table copies
+   and SQLite's journal. On startup the server uses `VACUUM INTO` to snapshot
+   an existing database containing `plugin_instances` beside the database as
+   `<database>.pre-0030-<sha256>.bak`. Identical snapshots share a filename
+   across retries. This includes committed WAL data but not external blobs.
+   Protect the backup like the original database.
+2. The migration checks every non-local file source, non-null metadata source
+   and state owner against registrations, not the Wasm directory. It aborts
+   with affected child and source IDs on invalid references. Restore the
+   original registrations from a trusted backup before retrying. Do not guess
+   by display name, erase provenance or reclassify a file as a local upload.
+3. In one transaction, copy registrations without changing IDs and snapshot
+   the dependent graph. Empty unchanged child tables leaf-first before dropping
+   the four referencing tables. Restore parents first, including original-file
+   references, covers, cached chapters, progress, shares and membership. Keep
+   foreign keys enabled throughout. Recreate the automatic share membership
+   trigger only after restoring explicit memberships.
+4. Compare counts and complete rows, including IDs, against the snapshots.
+   Any mismatch or `foreign_key_check` result rolls back the migration.
 
 ## Acceptance cases
 

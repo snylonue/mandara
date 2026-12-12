@@ -127,7 +127,7 @@ mod tests {
             .unwrap();
         let db = crate::db::connect_diesel(&dir.path().join("test.db")).unwrap();
         db.get().await.unwrap().batch_execute(
-            "INSERT INTO plugin_instances (id, wasm_file) VALUES ('first','hello.wasm'), ('second','hello.wasm');",
+            "INSERT INTO sources (id, kind, wasm_file) VALUES ('first','plugin','hello.wasm'), ('second','plugin','hello.wasm');",
         ).await.unwrap();
         (dir, db)
     }

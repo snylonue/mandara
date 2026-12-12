@@ -1,7 +1,16 @@
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 
-use crate::schema::{book_files, books, plugin_instances, plugin_state, series};
+use crate::schema::{book_files, books, plugin_state, series};
+
+diesel::table! {
+    plugin_instances (id) {
+        id -> Text,
+        name -> Text,
+        config -> Text,
+        enabled -> BigInt,
+    }
+}
 
 #[test]
 fn upgrade_preserves_independent_sources_state_and_local_uploads() {

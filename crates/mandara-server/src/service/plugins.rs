@@ -2,7 +2,7 @@
 //! library.
 //!
 //! The service compiles every `data/plugins/*.wasm` once and registers one
-//! *instance* per row of `plugin_instances` (id = source id, wasm file +
+//! *instance* per plugin row of `sources` (id = source id, wasm file +
 //! validated config + enabled flag; one wasm file can back several
 //! instances). Every call into a plugin:
 //!
@@ -29,8 +29,8 @@ use mandara_plugin::{
 };
 
 use crate::error::ApiError;
-use crate::schema::plugin_instances;
-use diesel::SelectableHelper as _;
+use crate::schema::sources;
+use diesel::{NullableExpressionMethods as _, SelectableHelper as _};
 
 #[derive(Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -106,12 +106,19 @@ impl TryFrom<mandara_plugin::SearchResult> for SearchResponse {
     }
 }
 
-/// One row of `plugin_instances`.
+/// Only plugin rows have a Wasm filename, guaranteed by the sources CHECK.
+#[diesel::dsl::auto_type]
+pub(super) fn plugin_sources() -> _ {
+    use diesel::{ExpressionMethods as _, QueryDsl as _};
+    sources::table.filter(sources::kind.eq("plugin"))
+}
+
 #[derive(diesel::Queryable, diesel::Selectable)]
-#[diesel(table_name = plugin_instances)]
+#[diesel(table_name = sources)]
 struct InstanceRow {
     id: String,
     name: String,
+    #[diesel(select_expression = sources::wasm_file.assume_not_null())]
     wasm_file: String,
     config: String,
     enabled: i64,
@@ -216,16 +223,6 @@ impl PluginRegistry {
         Ok(registry)
     }
 
-    /// A guest call may finish after unregistration. Recheck the registration
-    /// and exclude deletion only while inserting a new library reference.
-    pub(super) async fn pin_registration(&self, id: &str) -> Result<impl Drop + '_, ApiError> {
-        let instances = self.instances.read().await;
-        if !instances.contains_key(id) {
-            return Err(ApiError::not_found("plugin instance"));
-        }
-        Ok(instances)
-    }
-
     pub fn service<'a>(&'a self, db: &'a crate::db::DieselDb) -> PluginService<'a> {
         PluginService { db, registry: self }
     }
@@ -276,20 +273,20 @@ impl PluginService<'_> {
         use diesel::QueryDsl as _;
         use diesel_async::RunQueryDsl as _;
 
-        Ok(plugin_instances::table
-            .order(plugin_instances::created_at.asc())
+        Ok(plugin_sources()
+            .order(sources::created_at.asc())
             .select(InstanceRow::as_select())
             .load(&mut self.db.get().await?)
             .await?)
     }
 
     async fn row(&self, id: &str) -> Result<Option<InstanceRow>, ApiError> {
-        use diesel::OptionalExtension as _;
         use diesel::QueryDsl as _;
+        use diesel::{ExpressionMethods as _, OptionalExtension as _};
         use diesel_async::RunQueryDsl as _;
 
-        Ok(plugin_instances::table
-            .find(id)
+        Ok(plugin_sources()
+            .filter(sources::id.eq(id))
             .select(InstanceRow::as_select())
             .first(&mut self.db.get().await?)
             .await
@@ -381,12 +378,13 @@ impl PluginService<'_> {
             ApiError::bad_request(format!("no wasm file `{wasm_file}` is loaded"))
         })?;
         let mut instances = self.registry.instances.write().await;
-        diesel::insert_into(plugin_instances::table)
+        diesel::insert_into(sources::table)
             .values((
-                plugin_instances::id.eq(id),
-                plugin_instances::name.eq(name),
-                plugin_instances::created_at.eq(chrono::Utc::now()),
-                plugin_instances::wasm_file.eq(wasm_file),
+                sources::id.eq(id),
+                sources::kind.eq("plugin"),
+                sources::name.eq(name),
+                sources::created_at.eq(chrono::Utc::now()),
+                sources::wasm_file.eq(wasm_file),
             ))
             .execute(&mut self.db.get().await?)
             .await?;
@@ -401,11 +399,11 @@ impl PluginService<'_> {
             // Snapshot the default for library reads without running Wasm. A
             // concurrent rename while reading metadata must take precedence.
             diesel::update(
-                plugin_instances::table
-                    .find(id)
-                    .filter(plugin_instances::name.eq("")),
+                plugin_sources()
+                    .filter(sources::id.eq(id))
+                    .filter(sources::name.eq("")),
             )
-            .set(plugin_instances::name.eq(&info.name))
+            .set(sources::name.eq(&info.name))
             .execute(&mut self.db.get().await?)
             .await?;
         }
@@ -420,8 +418,8 @@ impl PluginService<'_> {
         if name.is_empty() {
             return Err(ApiError::bad_request("instance name must not be blank"));
         }
-        let changed = diesel::update(plugin_instances::table.find(id))
-            .set(plugin_instances::name.eq(name))
+        let changed = diesel::update(plugin_sources().filter(sources::id.eq(id)))
+            .set(sources::name.eq(name))
             .execute(&mut self.db.get().await?)
             .await?;
         if changed == 0 {
@@ -439,41 +437,45 @@ impl PluginService<'_> {
 
         let mut instances = self.registry.instances.write().await;
         let mut conn = self.db.get().await?;
-        // The registry omits registrations whose Wasm file is missing.
-        if !diesel::select(exists(plugin_instances::table.find(id)))
-            .get_result::<bool>(&mut conn)
-            .await?
-        {
-            return Err(ApiError::not_found("plugin instance"));
-        }
-        let files = book_files::table
-            .filter(book_files::source.eq(id))
-            .select(book_files::id)
-            .load(&mut conn)
-            .await?;
-        let books = books::table
-            .filter(books::meta_source.eq(id))
-            .select(books::id)
-            .load(&mut conn)
-            .await?;
-        let series = series::table
-            .filter(series::meta_source.eq(id))
-            .select(series::id)
-            .load(&mut conn)
-            .await?;
-        if !files.is_empty() || !books.is_empty() || !series.is_empty() {
-            return Err(ApiError::PluginInstanceInUse {
-                files,
-                books,
-                series,
-            });
-        }
-        let result = diesel::delete(plugin_instances::table.find(id))
-            .execute(&mut conn)
-            .await?;
-        if result == 0 {
-            return Err(ApiError::not_found("plugin instance"));
-        }
+        conn.immediate_transaction::<_, ApiError, _>(async |conn| {
+            // The registry omits registrations whose Wasm file is missing.
+            if !diesel::select(exists(plugin_sources().filter(sources::id.eq(id))))
+                .get_result::<bool>(conn)
+                .await?
+            {
+                return Err(ApiError::not_found("plugin instance"));
+            }
+            let files = book_files::table
+                .filter(book_files::source.eq(id))
+                .select(book_files::id)
+                .load(conn)
+                .await?;
+            let books = books::table
+                .filter(books::meta_source.eq(id))
+                .select(books::id)
+                .load(conn)
+                .await?;
+            let series = series::table
+                .filter(series::meta_source.eq(id))
+                .select(series::id)
+                .load(conn)
+                .await?;
+            if !files.is_empty() || !books.is_empty() || !series.is_empty() {
+                return Err(ApiError::PluginInstanceInUse {
+                    files,
+                    books,
+                    series,
+                });
+            }
+            let result = diesel::delete(plugin_sources().filter(sources::id.eq(id)))
+                .execute(conn)
+                .await?;
+            if result == 0 {
+                return Err(ApiError::not_found("plugin instance"));
+            }
+            Ok(())
+        })
+        .await?;
         instances.remove(id);
         Ok(())
     }
@@ -484,8 +486,8 @@ impl PluginService<'_> {
         use diesel_async::RunQueryDsl as _;
 
         let mut conn = self.db.get().await?;
-        let result = diesel::update(plugin_instances::table.find(id))
-            .set(plugin_instances::enabled.eq(i64::from(enabled)))
+        let result = diesel::update(plugin_sources().filter(sources::id.eq(id)))
+            .set(sources::enabled.eq(i64::from(enabled)))
             .execute(&mut conn)
             .await?;
         if result == 0 {
@@ -525,10 +527,13 @@ impl PluginService<'_> {
                 "plugin instance changed while saving configuration",
             ));
         }
-        diesel::update(plugin_instances::table.find(id))
-            .set(plugin_instances::config.eq(config.to_string()))
+        let changed = diesel::update(plugin_sources().filter(sources::id.eq(id)))
+            .set(sources::config.eq(config.to_string()))
             .execute(&mut self.db.get().await?)
             .await?;
+        if changed == 0 {
+            return Err(ApiError::not_found("plugin instance"));
+        }
         instances.insert(id.to_string(), current.with_config(config));
         drop(instances);
         let row = self

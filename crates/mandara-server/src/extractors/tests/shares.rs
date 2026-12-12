@@ -3,7 +3,8 @@ use diesel::QueryDsl as _;
 
 async fn fixture() -> Fixture {
     let f = Fixture::new().await;
-    f.sql("INSERT INTO books (id,title,cover_url) VALUES ('book','示例','https://example.test/cover.png'),('other-book','其他书',NULL);
+    f.sql("INSERT INTO sources(id,kind,wasm_file) VALUES ('书源乙','plugin','reader.wasm');
+        INSERT INTO books (id,title,cover_url) VALUES ('book','示例','https://example.test/cover.png'),('other-book','其他书',NULL);
         INSERT INTO book_files (id,book_id,source,external_id,format,visibility,owner_id,chapter_count,label) VALUES
         ('a','book','local','a','epub','private','user',1,'精校版'),
         ('b','book','书源乙','b','plugin','public',NULL,1,'在线版'),

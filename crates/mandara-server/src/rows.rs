@@ -1,7 +1,7 @@
 //! Query projections and conversions for rows whose shape differs from domain models.
 
 use crate::schema::{
-    book_files, books, chapters, plugin_instances, reading_sessions, series, shares, users,
+    book_files, books, chapters, reading_sessions, series, shares, sources, users,
 };
 use anyhow::{Context as _, ensure};
 use chrono::{DateTime, Utc};
@@ -51,9 +51,10 @@ pub fn file_columns() -> _ {
     };
 
     // Resolve only unlabelled plugin editions at read time, including for shares.
-    let instance_name = plugin_instances::table
-        .filter(plugin_instances::id.eq(book_files::source))
-        .select(plugin_instances::name)
+    let instance_name = sources::table
+        .filter(sources::kind.eq("plugin"))
+        .filter(sources::id.eq(book_files::source))
+        .select(sources::name)
         .single_value();
     let label = diesel::dsl::case_when(
         book_files::source.ne("local").and(book_files::label.eq("")),

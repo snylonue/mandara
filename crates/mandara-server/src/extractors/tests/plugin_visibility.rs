@@ -119,6 +119,55 @@ async fn hello_is_imported_only_when_acquired() {
 }
 
 #[tokio::test]
+async fn local_is_permanent_and_not_a_plugin_even_in_an_empty_library() {
+    let f = Fixture::new().await;
+    let admin = f.token("admin", Role::Admin);
+    let listed = request(f.app(), "GET", "/api/plugins", Some(&admin), "").await;
+    assert_eq!(response_json(listed).await, json!([]));
+    for (method, path, body) in [
+        (
+            "PATCH",
+            "/api/plugins/instances/local",
+            r#"{"name":"上传"}"#,
+        ),
+        (
+            "PUT",
+            "/api/plugins/instances/local/enabled",
+            r#"{"enabled":false}"#,
+        ),
+        ("GET", "/api/plugins/local/config-schema", ""),
+        ("PUT", "/api/plugins/local/config", "{}"),
+        ("DELETE", "/api/plugins/instances/local", ""),
+    ] {
+        assert_eq!(
+            request(f.app(), method, path, Some(&admin), body)
+                .await
+                .status(),
+            StatusCode::NOT_FOUND,
+            "{method} {path}"
+        );
+    }
+    let mut conn = f.state.diesel_db.get().await.unwrap();
+    for invalid in [
+        "DELETE FROM sources WHERE id='local'",
+        "UPDATE sources SET created_at='changed' WHERE id='local'",
+        "INSERT OR REPLACE INTO sources(id, kind) VALUES ('local', 'local')",
+        "INSERT INTO sources(id, kind) VALUES ('other', 'local')",
+        "INSERT INTO sources(id, kind) VALUES ('bad', 'plugin')",
+    ] {
+        assert!(conn.batch_execute(invalid).await.is_err(), "{invalid}");
+    }
+    assert_eq!(
+        crate::schema::sources::table
+            .select(crate::schema::sources::id)
+            .load::<String>(&mut conn)
+            .await
+            .unwrap(),
+        ["local"]
+    );
+}
+
+#[tokio::test]
 async fn deletion_protects_independent_plugin_metadata_and_content_sources() {
     let f = Fixture::with_plugin(true).await;
     let admin = f.token("admin", Role::Admin);
@@ -146,6 +195,11 @@ async fn deletion_protects_independent_plugin_metadata_and_content_sources() {
     let entry = &body["books"][0];
     let book = entry["book"]["id"].as_str().unwrap();
     let file = entry["files"][0]["id"].as_str().unwrap();
+    f.sql(
+        "INSERT INTO plugin_state(instance_id, key, value)
+           SELECT id, 'retained', X'FF' FROM sources WHERE kind='plugin';",
+    )
+    .await;
     for (source, books, files) in [
         (meta.id.as_str(), json!([book]), json!([])),
         ("fixture", json!([]), json!([file])),
@@ -158,6 +212,16 @@ async fn deletion_protects_independent_plugin_metadata_and_content_sources() {
         assert_eq!(conflict["files"], files);
         assert_eq!(conflict["series"], json!([]));
     }
+    use diesel::ExpressionMethods as _;
+    assert_eq!(
+        crate::schema::plugin_state::table
+            .filter(crate::schema::plugin_state::key.eq("retained"))
+            .count()
+            .get_result::<i64>(&mut f.state.diesel_db.get().await.unwrap())
+            .await
+            .unwrap(),
+        2
+    );
     let uri = format!("/api/books/{book}/refresh");
     assert_eq!(
         request(f.app(), "POST", &uri, Some(&user), "")
@@ -168,10 +232,58 @@ async fn deletion_protects_independent_plugin_metadata_and_content_sources() {
 }
 
 #[tokio::test]
+async fn a_late_chapter_failure_rolls_back_both_sources_and_the_file() {
+    let f = Fixture::with_plugin(true).await;
+    let meta = f
+        .state
+        .plugins()
+        .register("fixture.wasm", None)
+        .await
+        .unwrap();
+    f.sql(
+        "CREATE TRIGGER reject_chapter BEFORE INSERT ON chapters WHEN NEW.idx=1
+           BEGIN SELECT RAISE(ABORT, 'test chapter failure'); END;",
+    )
+    .await;
+    let response = acquire(
+        &f,
+        &f.token("user", Role::User),
+        &[
+            ("meta_plugin_source", &meta.id),
+            ("meta_plugin_book_id", "hello-1"),
+            ("plugin_source", "fixture"),
+            ("plugin_book_id", "hello-1"),
+        ],
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let mut conn = f.state.diesel_db.get().await.unwrap();
+    assert_eq!(
+        crate::schema::books::table
+            .count()
+            .get_result::<i64>(&mut conn)
+            .await
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        crate::schema::chapters::table
+            .count()
+            .get_result::<i64>(&mut conn)
+            .await
+            .unwrap(),
+        0
+    );
+    f.state.plugins().unregister(&meta.id).await.unwrap();
+    f.state.plugins().unregister("fixture").await.unwrap();
+}
+
+#[tokio::test]
 async fn series_alone_protects_an_unloaded_plugin_until_removed() {
     let f = Fixture::new().await;
     let admin = f.token("admin", Role::Admin);
-    f.sql("INSERT INTO plugin_instances (id, wasm_file, enabled) VALUES ('missing', 'missing.wasm', 0);
+    f.sql("INSERT INTO sources (id, kind, wasm_file, enabled) VALUES ('missing', 'plugin', 'missing.wasm', 0);
            INSERT INTO series (id, title, meta_source, meta_external_id) VALUES ('s', '系列', 'missing', 'external');").await;
     let uri = "/api/plugins/instances/missing";
     let response = request(f.app(), "DELETE", uri, Some(&admin), "").await;

@@ -145,8 +145,9 @@ components to `data/plugins/`; older builds are not compatible.
 ## Lifecycle
 
 - Startup: wasm files are compiled without executing plugin code. Existing
-  instances are restored from `plugin_instances`; plugin information is read
-  only in an instance context, with its own state store.
+  instances are restored from the `plugin` rows in [`sources`](<source-foreign-keys.md>).
+  The permanent `local` upload source is not a plugin. Plugin information is
+  read only in an instance context, with its own state store.
 - Registration selects a Wasm file and creates an instance. If the display
   name is omitted or blank, the host saves the plugin name at registration,
   falling back to the Wasm filename if metadata cannot be read.
