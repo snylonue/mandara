@@ -487,7 +487,7 @@ impl PluginRuntime {
             .data_mut()
             .resources
             .push(instance.data.state.clone())
-            .map_err(anyhow::Error::from)?;
+            .context("bind plugin state")?;
         // The store owns the entry until this call ends. The guest cannot retain it.
         Ok((store, bindings, config, Resource::new_borrow(state.rep())))
     }
