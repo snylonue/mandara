@@ -4,13 +4,13 @@
 //! The service compiles every `data/plugins/*.wasm` once and registers one
 //! *instance* per plugin row of `sources` (id = source id, wasm file +
 //! validated config + enabled flag; one wasm file can back several
-//! instances). Every call into a plugin:
+//! instances). Introspection needs only the compiled component. Every business call:
 //!
 //!   1. loads the instance row,
 //!   2. converts the stored config into the WIT `config-value` list in
 //!      schema order,
 //!   3. calls the export with a fresh store (statelessness, design R2),
-//!      injected config (R3) and fuel-metered execution.
+//!      explicit configuration and borrowed state, with fuel-metered execution.
 //!
 //! All durable state lives in SQLite under the host's control.
 
@@ -236,12 +236,9 @@ pub struct PluginService<'a> {
 
 impl PluginService<'_> {
     fn bind_instance(&self, row: &InstanceRow) -> Result<PluginInstance, ApiError> {
-        let wasm = self.wasm(&row.wasm_file).ok_or_else(|| {
-            ApiError::bad_request(format!("wasm file '{}' is not loaded", row.wasm_file))
-        })?;
         Ok(self.registry.runtime.instance(
             row.id.clone(),
-            wasm,
+            self.wasm(&row.wasm_file)?.clone(),
             row.config(),
             super::plugin_state::DbPluginState::new(self.db.clone(), row.id.clone()),
         )?)
@@ -293,22 +290,25 @@ impl PluginService<'_> {
             .optional()?)
     }
 
-    fn wasm(&self, wasm_file: &str) -> Option<Arc<CompiledPlugin>> {
-        self.registry.wasm_by_file.get(wasm_file).cloned()
+    fn wasm(&self, wasm_file: &str) -> Result<&Arc<CompiledPlugin>, ApiError> {
+        self.registry
+            .wasm_by_file
+            .get(wasm_file)
+            .ok_or_else(|| ApiError::bad_request(format!("wasm file '{wasm_file}' is not loaded")))
     }
 
-    async fn instance_metadata(&self, row: &InstanceRow) -> Result<InstanceMetadata, ApiError> {
-        let instance = self.instance(row).await?;
+    async fn metadata(&self, wasm_file: &str) -> Result<InstanceMetadata, ApiError> {
+        let wasm = self.wasm(wasm_file)?;
         let runtime = &self.registry.runtime;
         Ok(InstanceMetadata::Loaded {
-            name: runtime.name(&instance).await?,
-            capabilities: runtime.capabilities(&instance).await?,
-            source_info: SourceInfoView::from(&runtime.source_info(&instance).await?),
+            name: runtime.name(wasm).await?,
+            capabilities: runtime.capabilities(wasm).await?,
+            source_info: SourceInfoView::from(&runtime.source_info(wasm).await?),
         })
     }
 
     async fn instance_info(&self, row: &InstanceRow) -> InstanceInfo {
-        let metadata = match self.instance_metadata(row).await {
+        let metadata = match self.metadata(&row.wasm_file).await {
             Ok(metadata) => metadata,
             Err(error) => {
                 tracing::warn!(instance = %row.id, %error, "could not read plugin display metadata");
@@ -364,49 +364,39 @@ impl PluginService<'_> {
         self.insert_instance(id, wasm_file, id).await
     }
 
-    /// Register before executing guest code: even name() can access instance state.
+    /// Resolve the final display name before taking the lock or writing a row.
     async fn insert_instance(
         &self,
         id: &str,
         wasm_file: &str,
         name: &str,
     ) -> Result<InstanceInfo, ApiError> {
-        use diesel::{ExpressionMethods as _, QueryDsl as _};
+        use diesel::ExpressionMethods as _;
         use diesel_async::RunQueryDsl as _;
 
-        self.wasm(wasm_file).ok_or_else(|| {
-            ApiError::bad_request(format!("no wasm file `{wasm_file}` is loaded"))
-        })?;
+        let row = InstanceRow {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            wasm_file: wasm_file.to_owned(),
+            config: "{}".into(),
+            enabled: 1,
+        };
+        let instance = self.bind_instance(&row)?;
+        let info = self.instance_info(&row).await;
         let mut instances = self.registry.instances.write().await;
         diesel::insert_into(sources::table)
             .values((
                 sources::id.eq(id),
                 sources::kind.eq("plugin"),
-                sources::name.eq(name),
+                sources::name.eq(&info.name),
+                sources::enabled.eq(row.enabled),
+                sources::config.eq(&row.config),
                 sources::created_at.eq(chrono::Utc::now()),
                 sources::wasm_file.eq(wasm_file),
             ))
             .execute(&mut self.db.get().await?)
             .await?;
-        let row = self
-            .row(id)
-            .await?
-            .ok_or_else(|| ApiError::not_found("plugin instance"))?;
-        instances.insert(row.id.clone(), self.bind_instance(&row)?);
-        drop(instances);
-        let info = self.instance_info(&row).await;
-        if name.is_empty() {
-            // Snapshot the default for library reads without running Wasm. A
-            // concurrent rename while reading metadata must take precedence.
-            diesel::update(
-                plugin_sources()
-                    .filter(sources::id.eq(id))
-                    .filter(sources::name.eq("")),
-            )
-            .set(sources::name.eq(&info.name))
-            .execute(&mut self.db.get().await?)
-            .await?;
-        }
+        instances.insert(row.id, instance);
         Ok(info)
     }
 
@@ -512,7 +502,11 @@ impl PluginService<'_> {
             .await?
             .ok_or_else(|| ApiError::not_found("plugin instance"))?;
         let instance = self.instance(&row).await?;
-        let schema = self.registry.runtime.config_schema(&instance).await?;
+        let schema = self
+            .registry
+            .runtime
+            .config_schema(instance.compiled())
+            .await?;
         let config = validate_config(&schema, &config)?;
         use diesel::ExpressionMethods as _;
         use diesel::QueryDsl as _;
@@ -552,8 +546,8 @@ impl PluginService<'_> {
             .row(id)
             .await?
             .ok_or_else(|| ApiError::not_found("plugin instance"))?;
-        let instance = self.instance(&row).await?;
-        let schema = self.registry.runtime.config_schema(&instance).await?;
+        let wasm = self.wasm(&row.wasm_file)?;
+        let schema = self.registry.runtime.config_schema(wasm).await?;
         let fields = schema
             .iter()
             .map(|f| ConfigFieldView {
@@ -589,7 +583,7 @@ impl PluginService<'_> {
         Ok(self
             .registry
             .runtime
-            .capabilities(instance)
+            .capabilities(instance.compiled())
             .await?
             .contains(&capability))
     }

@@ -109,13 +109,7 @@ struct HelloPlugin;
 
 impl Guest for HelloPlugin {
     fn name() -> String {
-        // Metadata probes demonstrate that these calls also have instance state.
-        mandara::plugin::state::set("demo:metadata-called", &[])
-            .expect("metadata state is available");
-        mandara::plugin::state::get("demo:name")
-            .expect("metadata state is available")
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .unwrap_or_else(|| "hello".into())
+        "hello".into()
     }
 
     fn source_info() -> SourceInfo {
@@ -128,9 +122,9 @@ impl Guest for HelloPlugin {
     }
 
     /// Schema of per-instance configuration. The host renders this schema
-    /// as an admin form and injects the values at the start of every call.
+    /// as an admin form and injects the values at the start of every business call.
     fn config_schema() -> Vec<ConfigField> {
-        let mut fields = vec![
+        vec![
             ConfigField {
                 key: "site-name".into(),
                 label: "站点名称".into(),
@@ -174,14 +168,7 @@ impl Guest for HelloPlugin {
                 required: false,
                 hint: Some("逗号分隔，会附在书目描述中".into()),
             },
-        ];
-        if mandara::plugin::state::get("demo:no-default")
-            .expect("metadata state is available")
-            .is_some()
-        {
-            fields[0].default = None;
-        }
-        fields
+        ]
     }
 
     fn capabilities() -> Vec<Capability> {
@@ -190,6 +177,7 @@ impl Guest for HelloPlugin {
 
     fn search_books(
         config: Vec<ConfigValue>,
+        _state: &State,
         query: String,
         offset: u32,
         limit: u32,
@@ -217,15 +205,23 @@ impl Guest for HelloPlugin {
         }
     }
 
-    fn get_book(config: Vec<ConfigValue>, book_id: String) -> Option<BookEntry> {
+    fn get_book(config: Vec<ConfigValue>, _state: &State, book_id: String) -> Option<BookEntry> {
         books(&config).into_iter().find(|book| book.id == book_id)
     }
 
-    fn list_content(_config: Vec<ConfigValue>, _reference: String) -> Option<Vec<ContentOption>> {
+    fn list_content(
+        _config: Vec<ConfigValue>,
+        _state: &State,
+        _reference: String,
+    ) -> Option<Vec<ContentOption>> {
         None
     }
 
-    fn get_content(_config: Vec<ConfigValue>, content_id: String) -> Option<DeclaredContent> {
+    fn get_content(
+        _config: Vec<ConfigValue>,
+        _state: &State,
+        content_id: String,
+    ) -> Option<DeclaredContent> {
         // The picker can pass a catalog result ID; return the stable content ID.
         let (id, titles): (_, &[_]) = match content_id.as_str() {
             "hello-1" | "hello-content-1" => {
@@ -255,24 +251,26 @@ impl Guest for HelloPlugin {
         })
     }
 
-    fn get_chapter(config: Vec<ConfigValue>, book_id: String, index: u32) -> Option<Chapter> {
+    fn get_chapter(
+        config: Vec<ConfigValue>,
+        state: &State,
+        book_id: String,
+        index: u32,
+    ) -> Option<Chapter> {
         // An undeclared probe used by host tests and state API examples.
         if let Some(key) = book_id.strip_prefix("state:") {
             let content = match index {
-                0 => format!("{:?}", mandara::plugin::state::get(key)),
+                0 => format!("{:?}", state.get(key)),
                 1 => format!(
                     "{:?}",
-                    mandara::plugin::state::set(
+                    state.set(
                         key,
                         config_string(&config, "site-name", "Mandara 示例库").as_bytes(),
                     )
                 ),
-                2 => format!("{:?}", mandara::plugin::state::delete(key)),
-                3 => format!(
-                    "{:?}",
-                    mandara::plugin::state::set(key, &vec![0; 256 * 1024 + 1])
-                ),
-                4 => format!("{:?}", mandara::plugin::state::set(key, &[])),
+                2 => format!("{:?}", state.delete(key)),
+                3 => format!("{:?}", state.set(key, &vec![0; 256 * 1024 + 1])),
+                4 => format!("{:?}", state.set(key, &[])),
                 _ => return None,
             };
             return Some(Chapter {
@@ -340,11 +338,19 @@ impl Guest for HelloPlugin {
         }
     }
 
-    fn get_series(_config: Vec<ConfigValue>, _series_id: String) -> Option<SeriesResult> {
+    fn get_series(
+        _config: Vec<ConfigValue>,
+        _state: &State,
+        _series_id: String,
+    ) -> Option<SeriesResult> {
         None
     }
 
-    fn get_book_file(_config: Vec<ConfigValue>, _book_id: String) -> Option<BookFile> {
+    fn get_book_file(
+        _config: Vec<ConfigValue>,
+        _state: &State,
+        _book_id: String,
+    ) -> Option<BookFile> {
         // No `book-file` capability: the host never calls this. Stub.
         None
     }

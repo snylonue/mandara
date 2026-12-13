@@ -1,4 +1,4 @@
-//! Durable, instance-scoped storage for the plugin state import.
+//! Durable, instance-scoped storage for the borrowed plugin state resource.
 
 use std::sync::Arc;
 
@@ -267,93 +267,89 @@ mod tests {
                 include_bytes!("../../../mandara-plugin/tests/fixtures/hello.wasm"),
             )
             .unwrap();
-        super::super::plugins::PluginRegistry::load(db, runtime, vec![wasm])
+        // A valid component with no Mandara exports fails introspection.
+        let incompatible = runtime
+            .compile("incompatible.wasm", b"(component)")
+            .unwrap();
+        super::super::plugins::PluginRegistry::load(db, runtime, vec![wasm, incompatible])
             .await
             .unwrap()
     }
 
     #[tokio::test]
-    async fn plugin_information_uses_state_only_after_registration() {
+    async fn registration_inserts_the_final_name_without_a_follow_up_write() {
+        use crate::schema::sources;
+        use crate::service::plugins::InstanceMetadata;
+
         let (_dir, db) = fixture().await;
-        let first = DbPluginState::new(db.clone(), "first".into());
-        let second = DbPluginState::new(db.clone(), "second".into());
         let registry = service(&db).await;
         let plugins = registry.service(&db);
-        // Constructing the compiled-file registry must not call exports.
-        assert_eq!(first.get("demo:metadata-called").await.unwrap(), None);
-        assert_eq!(second.get("demo:metadata-called").await.unwrap(), None);
-        first.set("demo:name", b"first-instance").await.unwrap();
-        second.set("demo:name", b"second-instance").await.unwrap();
+        db.get()
+            .await
+            .unwrap()
+            .batch_execute(
+                "CREATE TRIGGER reject_blank_name BEFORE INSERT ON sources WHEN NEW.name = ''
+             BEGIN SELECT RAISE(ABORT, 'blank name'); END;
+             CREATE TRIGGER reject_rename BEFORE UPDATE OF name ON sources
+             BEGIN SELECT RAISE(ABORT, 'unexpected rename'); END;",
+            )
+            .await
+            .unwrap();
+        for (file, requested, expected) in [
+            ("hello.wasm", None, "hello"),
+            ("hello.wasm", Some("   "), "hello"),
+            ("hello.wasm", Some(" 自定义 "), "自定义"),
+            ("incompatible.wasm", None, "incompatible.wasm"),
+            ("incompatible.wasm", Some("保留名称"), "保留名称"),
+        ] {
+            let info = plugins.register(file, requested).await.unwrap();
+            assert_eq!(info.name, expected);
+            assert_eq!(
+                matches!(info.metadata, InstanceMetadata::Loaded { .. }),
+                file == "hello.wasm"
+            );
+            let stored = sources::table
+                .find(&info.id)
+                .select(sources::name)
+                .first::<String>(&mut db.get().await.unwrap())
+                .await
+                .unwrap();
+            assert_eq!(stored, expected);
+        }
+        assert_eq!(
+            plugin_state::table
+                .count()
+                .get_result::<i64>(&mut db.get().await.unwrap())
+                .await
+                .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn introspection_is_independent_of_instance_state() {
+        let (_dir, db) = fixture().await;
+        let registry = service(&db).await;
+        let plugins = registry.service(&db);
+        let first = DbPluginState::new(db.clone(), "first".into());
+        first.set("demo:name", b"not a plugin name").await.unwrap();
         first.set("demo:no-default", &[]).await.unwrap();
-        let infos = plugins.infos().await.unwrap();
-        for (id, expected) in [("first", "first-instance"), ("second", "second-instance")] {
-            let info = infos.iter().find(|i| i.id == id).unwrap();
-            assert!(matches!(
-                &info.metadata,
-                super::super::plugins::InstanceMetadata::Loaded { name, .. } if name == expected
+        for info in plugins.infos().await.unwrap() {
+            assert!(matches!(info.metadata,
+                super::super::plugins::InstanceMetadata::Loaded { name, .. } if name == "hello"
             ));
         }
         let (fields, config) = plugins.config_schema("first").await.unwrap();
         assert_eq!(config, serde_json::json!({}));
         assert!(fields[0].required);
-        assert!(fields[0].default.is_none());
-        // Missing required fields are rejected only when saving configuration.
-        assert!(
-            plugins
-                .set_config("first", serde_json::json!({}))
-                .await
-                .is_err()
-        );
+        assert_eq!(fields[0].default.as_deref(), Some("Mandara 示例库"));
         plugins
-            .set_config("first", serde_json::json!({"site-name":"站点"}))
-            .await
-            .unwrap();
-        let new = plugins.register("hello.wasm", Some("new")).await.unwrap();
-        assert_eq!(
-            plugins.config_schema(&new.id).await.unwrap().1,
-            serde_json::json!({})
-        );
-        let state = DbPluginState::new(db.clone(), new.id.clone());
-        assert_eq!(
-            state.get("demo:metadata-called").await.unwrap(),
-            Some(vec![])
-        );
-        let another = plugins.register("hello.wasm", Some("new")).await.unwrap();
-        assert_ne!(new.id, another.id);
-        assert_eq!(new.name, another.name);
-        drop(db);
-    }
-
-    #[tokio::test]
-    async fn configuration_and_lookup_do_not_require_display_metadata() {
-        let (_dir, db) = fixture().await;
-        let registry = service(&db).await;
-        let plugins = registry.service(&db);
-        // The fixture's name export traps if this write fails; config-schema and get-book do not write it.
-        db.get()
-            .await
-            .unwrap()
-            .batch_execute(
-                "CREATE TRIGGER reject_plugin_name_probe BEFORE INSERT ON plugin_state
-                 WHEN NEW.instance_id = 'first' AND NEW.key = 'demo:metadata-called'
-                 BEGIN SELECT RAISE(ABORT, 'reject metadata probe'); END;",
-            )
-            .await
-            .unwrap();
-
-        let (fields, config) = plugins.config_schema("first").await.unwrap();
-        assert!(fields.iter().any(|field| field.key == "site-name"));
-        assert_eq!(config, serde_json::json!({}));
-        let info = plugins
             .set_config("first", serde_json::json!({"site-name": "测试站点"}))
             .await
             .unwrap();
-        assert!(matches!(
-            info.metadata,
-            super::super::plugins::InstanceMetadata::Failed
-        ));
         let book = plugins.get_book("first", "hello-1").await.unwrap().unwrap();
         assert!(book.title.contains("测试站点"));
+        assert_eq!(first.get("demo:metadata-called").await.unwrap(), None);
     }
 
     #[tokio::test]

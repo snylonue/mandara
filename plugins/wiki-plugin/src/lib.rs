@@ -226,6 +226,7 @@ impl Guest for WikiPlugin {
 
     fn search_books(
         config: Vec<ConfigValue>,
+        _state: &State,
         query: String,
         offset: u32,
         limit: u32,
@@ -262,7 +263,7 @@ impl Guest for WikiPlugin {
         }
     }
 
-    fn get_book(config: Vec<ConfigValue>, book_id: String) -> Option<BookEntry> {
+    fn get_book(config: Vec<ConfigValue>, _state: &State, book_id: String) -> Option<BookEntry> {
         let base = config_string(&config, "base-url", DEFAULT_BASE_URL);
         let url = format!("{base}/api/books/{book_id}");
         match http_get(&config, &url) {
@@ -287,19 +288,36 @@ impl Guest for WikiPlugin {
         }
     }
 
-    fn list_content(_config: Vec<ConfigValue>, _reference: String) -> Option<Vec<ContentOption>> {
+    fn list_content(
+        _config: Vec<ConfigValue>,
+        _state: &State,
+        _reference: String,
+    ) -> Option<Vec<ContentOption>> {
         None
     }
 
-    fn get_content(_config: Vec<ConfigValue>, _content_id: String) -> Option<DeclaredContent> {
+    fn get_content(
+        _config: Vec<ConfigValue>,
+        _state: &State,
+        _content_id: String,
+    ) -> Option<DeclaredContent> {
         None
     }
 
-    fn get_chapter(_config: Vec<ConfigValue>, _book_id: String, _index: u32) -> Option<Chapter> {
+    fn get_chapter(
+        _config: Vec<ConfigValue>,
+        _state: &State,
+        _book_id: String,
+        _index: u32,
+    ) -> Option<Chapter> {
         None // no `content` capability; host never calls this
     }
 
-    fn get_series(config: Vec<ConfigValue>, series_id: String) -> Option<SeriesResult> {
+    fn get_series(
+        config: Vec<ConfigValue>,
+        _state: &State,
+        series_id: String,
+    ) -> Option<SeriesResult> {
         let base = config_string(&config, "base-url", DEFAULT_BASE_URL);
         let url = format!("{base}/api/series/{}", urlencode(&series_id));
         match http_get(&config, &url) {
@@ -313,7 +331,11 @@ impl Guest for WikiPlugin {
         }
     }
 
-    fn get_book_file(_config: Vec<ConfigValue>, _book_id: String) -> Option<BookFile> {
+    fn get_book_file(
+        _config: Vec<ConfigValue>,
+        _state: &State,
+        _book_id: String,
+    ) -> Option<BookFile> {
         None // no `book-file` capability; host never calls this
     }
 }

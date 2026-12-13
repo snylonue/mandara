@@ -32,8 +32,8 @@ the full design. This guide is for plugin authors.
 - **Capabilities** — `capabilities()` declares which catalog patterns the
   plugin implements (see below). The host keys all policy off this list.
 - **Guest memory** — a fresh store per call; business exports receive
-  configuration as an explicit parameter. Metadata exports receive none.
-  Globals do not survive calls. Use the instance-scoped `state` import for durable plugin data;
+  configuration and a borrowed `state` resource. Metadata exports receive neither.
+  Globals do not survive calls. Use the state object for durable plugin data;
   materialized books and chapter bodies remain the host library cache.
 
 Wenku8 and Novelia cache rendered illustration figures, including local image
@@ -56,23 +56,17 @@ The Rust host separates four lifetimes:
   neither executes guest exports.
 - `PluginInstance` binds a registered ID, compiled code, stored configuration,
   and its state store, but does not retain the executor or host services.
-  The server restores these objects at startup and creates them after
-  inserting a new registration.
-- `HostState` holds only shared instance-ID/file strings, the instance-bound
-  state-store handle, a cheap clone of `HostServices`, and per-call image
-  accounting. It retains neither the complete instance nor its compiled
-  component or configuration. The runtime derives positional configuration
-  locally and passes it directly to the business export.
-  Identity handles share their strings without copying them per call, and the
-  state handle is cloned from the bound instance, never constructed per call.
-  Cloning services shares the HTTP connection pool and the image-store handle.
+  The server restores these objects at startup and publishes new instances
+  only after inserting their registration.
+- `CallContext` holds a per-call resource table, log identity, shared HTTP and
+  image services, and per-call image accounting. Only business calls put the
+  instance's state-store handle into the table. The guest borrows that handle
+  for one call; dropping the call store releases it, not the persisted values.
 
-Guest exports are async methods on `PluginRuntime`, for example
-`runtime.get_chapter(&instance, content_id, index).await`. Calls receive the bound
-instance, never separately selected configuration and storage. The call store
-uses the compiled component's engine directly, while the runtime supplies
-the linker and shared host services. Components are bound through their
-compiling runtime; calls do not repeat that engine-identity check.
+Metadata queries such as `runtime.name(&compiled).await` need only a compiled
+component. Business calls such as `runtime.get_chapter(&instance, content_id,
+index).await` take a bound instance, never separately selected configuration
+and storage. Use the same `PluginRuntime` that compiled the component.
 
 Configuration saves publish a new immutable snapshot while retaining the
 same state store. In-flight calls keep their original configuration snapshot;
@@ -84,13 +78,16 @@ instance instead to keep its identity and state.
 
 ## Persistent plugin state
 
-The state import extends protocol v0.13.0 without changing existing exports:
+Business exports borrow a host-owned state resource. Guests cannot construct
+this object or keep it across calls.
 
 ```wit
-interface state {
-    get: func(key: string) -> result<option<list<u8>>, string>;
-    set: func(key: string, value: list<u8>) -> result<_, string>;
-    delete: func(key: string) -> result<bool, string>;
+interface storage {
+    resource state {
+        get: func(key: string) -> result<option<list<u8>>, string>;
+        set: func(key: string, value: list<u8>) -> result<_, string>;
+        delete: func(key: string) -> result<bool, string>;
+    }
 }
 ```
 
@@ -114,43 +111,38 @@ still-running calls cannot recreate state for a deleted instance.
   quotas; the Wasm host does not impose a value size limit.
   A failed or over-quota write preserves the previous value.
 - Validation, quota, and storage errors are `Err(string)`, not guest traps.
-  Every export, including `name`, `config-schema`, `capabilities`, and
-  `source-info`, runs with the registered instance's state store. Loading a
-  Wasm file only compiles it and does not execute guest functions.
 
-Rust guest example (choose serialization appropriate for the data):
+Rust guest example (pass `state` from a business export to the helper):
 
 ```rust
-use mandara::plugin::state;
-
-fn cached_index(key: &str, fetch: impl FnOnce() -> Result<Vec<u8>, String>)
+fn cached_index(state: &State, key: &str, fetch: impl FnOnce() -> Result<Vec<u8>, String>)
     -> Result<Vec<u8>, String>
 {
-    if let Some(bytes) = state::get(key)? {
+    if let Some(bytes) = state.get(key)? {
         return Ok(bytes);
     }
     let bytes = fetch()?;
-    state::set(key, &bytes)?;
+    state.set(key, &bytes)?;
     Ok(bytes)
 }
 
 // Explicit invalidation:
-// state::delete("chapter-index:123")?;
+// state.delete("chapter-index:123")?;
 ```
 
-Protocol v0.15.0 removes the string payload from `http.fetch`'s `invalid-url`
-error. Rebuild all guests with `./scripts/build-plugins.sh` and redeploy the
-components to `data/plugins/`; older builds are not compatible.
+Rebuild all guests with `./scripts/build-plugins.sh` and deploy them alongside
+the updated host. Older components are not ABI-compatible. Existing plugin
+state needs no conversion for this interface change.
 
 ## Lifecycle
 
 - Startup: wasm files are compiled without executing plugin code. Existing
   instances are restored from the `plugin` rows in [`sources`](<source-foreign-keys.md>).
-  The permanent `local` upload source is not a plugin. Plugin information is
-  read only in an instance context, with its own state store.
-- Registration selects a Wasm file and creates an instance. If the display
-  name is omitted or blank, the host saves the plugin name at registration,
-  falling back to the Wasm filename if metadata cannot be read.
+  The permanent `local` upload source is not a plugin.
+- Registration reads display metadata from the compiled component before
+  writing the instance. An omitted or blank display name uses the plugin name,
+  falling back to the Wasm filename if metadata fails or the name is blank.
+  The host inserts the final name together with the registration in one write.
   Configuration starts as `{}`. The UI then reads
   the instance's configuration schema; values are validated when saved.
   Unsaved fields use schema defaults during calls, without rejecting
@@ -288,19 +280,18 @@ World exports:
 | `source-info()` | always | Source picker interaction hints |
 | `config-schema()` | always | Config fields the host renders as an admin form |
 | `capabilities()` | always | Supported operations as `list<capability>` |
-| `search-books(config, query, offset, limit)` | `search` | Paginated catalog browsing |
-| `get-book(config, book-id)` | `lookup` | Single book (materialize on demand, refresh) |
-| `list-content(config, reference)` | `content-list` | Filenames and selectable content IDs under a user-facing book ID or URL; no metadata import or file download |
-| `get-content(config, content-id)` | content acquisition | Identity, loading form and chapter declarations together |
-| `get-series(config, series-id)` | `lookup` | Series metadata plus independently addressable member books |
-| `get-chapter(config, content-id, index)` | `content` | One chapter body |
-| `get-book-file(config, content-id)` | `book-file` | Whole book file (epub/txt download) |
+| `search-books(config, state, query, offset, limit)` | `search` | Paginated catalog browsing |
+| `get-book(config, state, book-id)` | `lookup` | Single book (materialize on demand, refresh) |
+| `list-content(config, state, reference)` | `content-list` | Filenames and selectable content IDs under a user-facing book ID or URL; no metadata import or file download |
+| `get-content(config, state, content-id)` | content acquisition | Identity, loading form and chapter declarations together |
+| `get-series(config, state, series-id)` | `lookup` | Series metadata plus independently addressable member books |
+| `get-chapter(config, state, content-id, index)` | `content` | One chapter body |
+| `get-book-file(config, state, content-id)` | `book-file` | Whole book file (epub/txt download) |
 
-**Explicit configuration.** Business exports take `config: list<config-value>`
-as their first parameter, in `config-schema` field order. `name`, `source-info`,
-`capabilities`, and `config-schema` remain parameterless. Configuration is not
-a host import. The package remains v0.13.0, but these signatures change the
-component ABI: rebuild every plugin before using it with the updated host.
+**Explicit parameters.** Business exports take `config: list<config-value>`
+in schema order, then `state: borrow<state>` (`&State` in Rust), followed by
+operation-specific arguments. `name`, `source-info`, `capabilities`, and
+`config-schema` remain parameterless and have no access to instance storage.
 
 **One volume = one book (v0.9.0).** A plugin adapts its source into
 explicit series and individual books. `get-series` returns series metadata
@@ -501,7 +492,7 @@ fn site_name(config: &[ConfigValue]) -> String {
 }
 ```
 
-Metadata and schema queries do not receive configuration. `HostState` stores
+Metadata and schema queries do not receive configuration. `CallContext` stores
 no configuration, and there is no `config` import or `configure` function.
 Configuration snapshots and persistent state remain instance-owned.
 

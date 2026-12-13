@@ -223,6 +223,7 @@ impl Guest for ReaderPlugin {
 
     fn search_books(
         config: Vec<ConfigValue>,
+        _state: &State,
         query: String,
         offset: u32,
         limit: u32,
@@ -258,7 +259,7 @@ impl Guest for ReaderPlugin {
         }
     }
 
-    fn get_book(config: Vec<ConfigValue>, book_id: String) -> Option<BookEntry> {
+    fn get_book(config: Vec<ConfigValue>, _state: &State, book_id: String) -> Option<BookEntry> {
         let base = config_string(&config, "base-url", DEFAULT_BASE_URL);
         let url = format!("{base}/api/books/{book_id}");
         match http_get(&url) {
@@ -282,11 +283,19 @@ impl Guest for ReaderPlugin {
         }
     }
 
-    fn list_content(_config: Vec<ConfigValue>, _reference: String) -> Option<Vec<ContentOption>> {
+    fn list_content(
+        _config: Vec<ConfigValue>,
+        _state: &State,
+        _reference: String,
+    ) -> Option<Vec<ContentOption>> {
         None
     }
 
-    fn get_content(config: Vec<ConfigValue>, content_id: String) -> Option<DeclaredContent> {
+    fn get_content(
+        config: Vec<ConfigValue>,
+        _state: &State,
+        content_id: String,
+    ) -> Option<DeclaredContent> {
         let base = config_string(&config, "base-url", DEFAULT_BASE_URL);
         let max = config_number(&config, "max-chapters", 3);
         let url = format!("{base}/api/books/{content_id}/content?max={max}");
@@ -335,7 +344,12 @@ impl Guest for ReaderPlugin {
         }
     }
 
-    fn get_chapter(config: Vec<ConfigValue>, book_id: String, index: u32) -> Option<Chapter> {
+    fn get_chapter(
+        config: Vec<ConfigValue>,
+        _state: &State,
+        book_id: String,
+        index: u32,
+    ) -> Option<Chapter> {
         let base = config_string(&config, "base-url", DEFAULT_BASE_URL);
         let url = format!("{base}/api/books/{book_id}/chapters/{index}");
         match http_get(&url) {
@@ -363,7 +377,11 @@ impl Guest for ReaderPlugin {
         }
     }
 
-    fn get_series(config: Vec<ConfigValue>, series_id: String) -> Option<SeriesResult> {
+    fn get_series(
+        config: Vec<ConfigValue>,
+        _state: &State,
+        series_id: String,
+    ) -> Option<SeriesResult> {
         let base = config_string(&config, "base-url", DEFAULT_BASE_URL);
         let url = format!("{base}/api/series/{}", urlencode(&series_id));
         match http_get(&url) {
@@ -377,7 +395,11 @@ impl Guest for ReaderPlugin {
         }
     }
 
-    fn get_book_file(config: Vec<ConfigValue>, book_id: String) -> Option<BookFile> {
+    fn get_book_file(
+        config: Vec<ConfigValue>,
+        _state: &State,
+        book_id: String,
+    ) -> Option<BookFile> {
         let base = config_string(&config, "base-url", DEFAULT_BASE_URL);
         let url = format!("{base}/api/books/{book_id}/download");
         match http_get(&url) {

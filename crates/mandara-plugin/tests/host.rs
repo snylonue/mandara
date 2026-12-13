@@ -53,7 +53,7 @@ async fn state_probe(
 }
 
 #[tokio::test]
-async fn state_imports_survive_fresh_guest_calls_and_are_scoped() {
+async fn borrowed_state_survives_fresh_guest_calls_and_is_scoped() {
     let (runtime, compiled) = compile(FetchPolicy::default());
     let store = Arc::new(TestState::default());
     let first = runtime
@@ -120,7 +120,7 @@ async fn state_imports_survive_fresh_guest_calls_and_are_scoped() {
 }
 
 #[tokio::test]
-async fn state_imports_delegate_key_and_value_policy() {
+async fn borrowed_state_delegates_key_and_value_policy() {
     let (runtime, compiled) = compile(FetchPolicy::default());
     let store = Arc::new(TestState::default());
     let plugin = runtime
@@ -157,11 +157,7 @@ impl FailingState {
 }
 #[async_trait::async_trait]
 impl mandara_plugin::StateStore for FailingState {
-    async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, mandara_plugin::StateStoreError> {
-        // Allow schema introspection; the probe exercises errors on business keys.
-        if key == "demo:no-default" {
-            return Ok(None);
-        }
+    async fn get(&self, _: &str) -> Result<Option<Vec<u8>>, mandara_plugin::StateStoreError> {
         Err(self.error())
     }
     async fn set(&self, _: &str, _: &[u8]) -> Result<(), mandara_plugin::StateStoreError> {
@@ -258,7 +254,7 @@ async fn runtime_shares_code_and_binds_storage_to_configuration_snapshots() {
         .unwrap();
     // Compilation and binding must not execute metadata exports.
     assert!(store.0.lock().unwrap().is_empty());
-    assert_eq!(runtime.name(&third).await.unwrap(), "hello");
+    assert_eq!(runtime.name(third.compiled()).await.unwrap(), "hello");
     assert!(!first.same_registration(&second));
     assert_eq!(
         state_probe(&runtime, &first, "key", 1, "value").await,
@@ -310,6 +306,7 @@ async fn runtime_shares_code_and_binds_storage_to_configuration_snapshots() {
     let foreign = Arc::new(
         PluginRuntime::new(FetchPolicy::default(), Arc::new(TestImages::default())).unwrap(),
     );
+    assert!(foreign.name(&compiled).await.is_err());
     assert!(
         foreign
             .instance("invalid", compiled, serde_json::json!({}), state())
@@ -328,7 +325,7 @@ async fn instances_do_not_retain_the_executor_or_shared_host_services() {
         .instance("test", compiled, serde_json::json!({}), state())
         .unwrap();
     let updated = instance.with_config(serde_json::json!({"site-name":"测试站点"}));
-    assert_eq!(runtime.name(&instance).await.unwrap(), "hello");
+    assert_eq!(runtime.name(instance.compiled()).await.unwrap(), "hello");
     drop(runtime);
     assert!(weak_runtime.upgrade().is_none());
     assert!(weak_images.upgrade().is_none());
@@ -368,24 +365,20 @@ async fn business_exports_receive_explicit_configuration_parameters() {
 }
 
 #[tokio::test]
-async fn metadata_exports_do_not_require_configuration() {
-    let (runtime, instance) = load();
-    let unconfigured = instance.with_config(serde_json::Value::Null);
-    assert_eq!(runtime.name(&unconfigured).await.unwrap(), "hello");
+async fn metadata_exports_run_before_registration_without_state_or_configuration() {
+    let (runtime, compiled) = compile(FetchPolicy::default());
+    assert_eq!(runtime.name(&compiled).await.unwrap(), "hello");
+    assert_eq!(runtime.source_info(&compiled).await.unwrap().kind, "search");
     assert_eq!(
-        runtime.source_info(&unconfigured).await.unwrap().kind,
-        "search"
-    );
-    assert_eq!(
-        runtime.capabilities(&unconfigured).await.unwrap(),
+        runtime.capabilities(&compiled).await.unwrap(),
         [Capability::Search, Capability::Lookup, Capability::Content]
     );
-    assert_eq!(runtime.config_schema(&unconfigured).await.unwrap().len(), 5);
+    assert_eq!(runtime.config_schema(&compiled).await.unwrap().len(), 5);
 }
 
 #[tokio::test]
 async fn config_schema_roundtrip() {
-    let (runtime, plugin) = load();
+    let (runtime, plugin) = compile(FetchPolicy::default());
     let fields = runtime.config_schema(&plugin).await.unwrap();
     let keys: Vec<&str> = fields.iter().map(|f| f.key.as_str()).collect();
     assert_eq!(keys, vec!["site-name", "mode", "verbose", "spin", "tags"]);
@@ -400,7 +393,7 @@ async fn config_schema_roundtrip() {
 
 #[tokio::test]
 async fn config_validation_accepts_defaults_and_rejects_bad_values() {
-    let (runtime, plugin) = load();
+    let (runtime, plugin) = compile(FetchPolicy::default());
     let fields = runtime.config_schema(&plugin).await.unwrap();
 
     // Empty config -> healthy defaults (a default satisfies `required`).
@@ -482,7 +475,7 @@ async fn config_validation_accepts_defaults_and_rejects_bad_values() {
 #[tokio::test]
 async fn config_is_injected_into_calls() {
     let (runtime, plugin) = load();
-    let fields = runtime.config_schema(&plugin).await.unwrap();
+    let fields = runtime.config_schema(plugin.compiled()).await.unwrap();
     let config = validate_config(
         &fields,
         &serde_json::json!({ "site-name": "测试站点", "tags": ["tag1", "tag2"] }),
@@ -589,7 +582,7 @@ async fn runaway_plugin_yields_to_other_calls_and_is_trapped_by_fuel() {
     let plugin = runtime
         .instance("spin", compiled, serde_json::json!({}), state())
         .unwrap();
-    let fields = runtime.config_schema(&plugin).await.unwrap();
+    let fields = runtime.config_schema(plugin.compiled()).await.unwrap();
     // `spin: true` makes the guest loop forever inside get_chapter.
     let config = validate_config(
         &fields,
@@ -602,7 +595,7 @@ async fn runaway_plugin_yields_to_other_calls_and_is_trapped_by_fuel() {
     tokio::select! {
         biased;
         result = &mut spin => panic!("spinning guest did not yield: {result:?}"),
-        result = runtime.name(&plugin) => assert_eq!(result.unwrap(), "hello"),
+        result = runtime.name(plugin.compiled()) => assert_eq!(result.unwrap(), "hello"),
     }
     let err = spin.await.expect_err("spin must trap");
     match err {

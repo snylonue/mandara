@@ -615,9 +615,10 @@ fn collect_image_urls(inner: &str) -> Vec<String> {
 /// content-addressed image store; returns a figure with its local URL and
 /// intrinsic dimensions. `None` on any failure — callers fall back to the
 /// remote URL so a broken CDN only degrades rendering.
-fn store_image_figure(config: &[ConfigValue], url: &str) -> Option<String> {
+fn store_image_figure(config: &[ConfigValue], state: &State, url: &str) -> Option<String> {
     let key = format!("image:v2:{url}");
-    if let Some(html) = mandara::plugin::state::get(&key)
+    if let Some(html) = state
+        .get(&key)
         .ok()
         .flatten()
         .and_then(|bytes| String::from_utf8(bytes).ok())
@@ -638,16 +639,16 @@ fn store_image_figure(config: &[ConfigValue], url: &str) -> Option<String> {
         imagesize::blob_size(&body).ok(),
     );
     // Cache only successfully stored images; quota/backend errors are non-fatal.
-    if mandara::plugin::state::set(&key, html.as_bytes()).is_err() {
+    if state.set(&key, html.as_bytes()).is_err() {
         mandara::plugin::store::log("Wenku8 image cache write failed");
     }
     Some(html)
 }
 
 /// Render stored plate images, retaining remote URLs when downloads fail.
-fn stored_image_list(config: &[ConfigValue], urls: &[String]) -> String {
+fn stored_image_list(config: &[ConfigValue], state: &State, urls: &[String]) -> String {
     urls.iter()
-        .map(|url| store_image_figure(config, url).unwrap_or_else(|| figure_html(url, None)))
+        .map(|url| store_image_figure(config, state, url).unwrap_or_else(|| figure_html(url, None)))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -1033,6 +1034,7 @@ impl Guest for Wenku8Plugin {
 
     fn search_books(
         _config: Vec<ConfigValue>,
+        _state: &State,
         _query: String,
         _offset: u32,
         _limit: u32,
@@ -1046,7 +1048,11 @@ impl Guest for Wenku8Plugin {
         }
     }
 
-    fn get_series(config: Vec<ConfigValue>, series_id: String) -> Option<SeriesResult> {
+    fn get_series(
+        config: Vec<ConfigValue>,
+        _state: &State,
+        series_id: String,
+    ) -> Option<SeriesResult> {
         let book = normalize_book_id(
             series_id
                 .strip_prefix("wenku8:series:")
@@ -1093,19 +1099,27 @@ impl Guest for Wenku8Plugin {
         Some(SeriesResult { series, books })
     }
 
-    fn get_book(config: Vec<ConfigValue>, book_id: String) -> Option<BookEntry> {
+    fn get_book(config: Vec<ConfigValue>, state: &State, book_id: String) -> Option<BookEntry> {
         let (book, _) = parse_volume_id(&book_id)?;
-        Self::get_series(config, book)?
+        Self::get_series(config, state, book)?
             .books
             .into_iter()
             .find(|b| b.id == book_id)
     }
 
-    fn list_content(_config: Vec<ConfigValue>, _reference: String) -> Option<Vec<ContentOption>> {
+    fn list_content(
+        _config: Vec<ConfigValue>,
+        _state: &State,
+        _reference: String,
+    ) -> Option<Vec<ContentOption>> {
         None
     }
 
-    fn get_content(config: Vec<ConfigValue>, content_id: String) -> Option<DeclaredContent> {
+    fn get_content(
+        config: Vec<ConfigValue>,
+        _state: &State,
+        content_id: String,
+    ) -> Option<DeclaredContent> {
         let (book, anchor) = parse_volume_id(&content_id)?;
         let info = fetch_toc(&config, &book)?;
         let volume = info
@@ -1129,7 +1143,12 @@ impl Guest for Wenku8Plugin {
         })
     }
 
-    fn get_chapter(config: Vec<ConfigValue>, book_id: String, index: u32) -> Option<Chapter> {
+    fn get_chapter(
+        config: Vec<ConfigValue>,
+        state: &State,
+        book_id: String,
+        index: u32,
+    ) -> Option<Chapter> {
         let (book, anchor) = parse_volume_id(&book_id)?;
         let base = config_string(&config, "base-url", DEFAULT_BASE_URL);
         let info = fetch_toc(&config, &book)?;
@@ -1150,7 +1169,7 @@ impl Guest for Wenku8Plugin {
             // 插图 chapter: the plate URLs become `<figure><img>`s directly
             // (stored in the host's image store; failures keep the remote
             // URL). The host sanitizes `format: "html"` bodies before storage.
-            stored_image_list(&config, &collect_image_urls(&inner))
+            stored_image_list(&config, state, &collect_image_urls(&inner))
         } else {
             // Prose: plain text → final HTML (blank-line paragraphs,
             // newlines as `<br/>`, plate marks → `<figure>`). Matches the
@@ -1160,7 +1179,7 @@ impl Guest for Wenku8Plugin {
             prose_to_html_with_images(
                 &text,
                 || volume_illustration_urls(&config, &base, &book, &info.volumes, entry.volume),
-                |url| store_image_figure(&config, url),
+                |url| store_image_figure(&config, state, url),
             )
         };
         // Content must be non-empty to be a real chapter (the host skips
@@ -1175,7 +1194,11 @@ impl Guest for Wenku8Plugin {
         })
     }
 
-    fn get_book_file(_config: Vec<ConfigValue>, _book_id: String) -> Option<BookFile> {
+    fn get_book_file(
+        _config: Vec<ConfigValue>,
+        _state: &State,
+        _book_id: String,
+    ) -> Option<BookFile> {
         None // wenku8 txt/epub downloads require login; chapter mode only
     }
 }

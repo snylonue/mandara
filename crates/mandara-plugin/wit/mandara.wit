@@ -182,7 +182,7 @@ interface types {
 
 /// Functions provided by the host (the mandara server).
 interface store {
-    /// Append a line to the server log, tagged with the instance id.
+    /// Append a line tagged with the instance ID or, during introspection, the filename.
     log: func(message: string);
 
     /// Store image bytes in the server's content-addressed image store.
@@ -202,13 +202,16 @@ interface store {
 /// Persistent state scoped by the host to the calling plugin instance.
 /// Values survive calls and restarts until overwritten or deleted; no TTL
 /// or versions. Operations are individually atomic, not read/modify/write.
-interface state {
-    /// Missing keys return none; an empty byte buffer is a stored value.
-    get: func(key: string) -> result<option<list<u8>>, string>;
-    /// Replace the entire value. Concurrent writes are last-writer-wins.
-    set: func(key: string, value: list<u8>) -> result<_, string>;
-    /// Return true only when a stored key was removed.
-    delete: func(key: string) -> result<bool, string>;
+interface storage {
+    /// Host-owned handle, borrowed only for the duration of a business call.
+    resource state {
+        /// Missing keys return none; an empty byte buffer is a stored value.
+        get: func(key: string) -> result<option<list<u8>>, string>;
+        /// Replace the entire value. Concurrent writes are last-writer-wins.
+        set: func(key: string, value: list<u8>) -> result<_, string>;
+        /// Return true only when a stored key was removed.
+        delete: func(key: string) -> result<bool, string>;
+    }
 }
 
 /// Outbound HTTP (see docs/plugin-http-api-design.md §3.1).
@@ -278,11 +281,12 @@ interface http {
 /// wasm file can back several instances with different configurations),
 /// validates configuration against `config-schema`, and materializes
 /// books/chapters into the central library. Guest memory is per-call;
-/// the state import provides durable, instance-scoped storage.
+/// only business calls receive access to durable, instance-scoped storage.
 world mandara-plugin {
     import types;
     import store;
-    import state;
+    import storage;
+    use storage.{state};
     import http;
 
     // Types used by this world's exports come from the imported `types`
@@ -290,7 +294,7 @@ world mandara-plugin {
     // world scope.
     use types.{config-field, config-value, book-entry, content-mode, chapter, declared-chapter, declared-content, content-option, search-result, book-file, source-info, series-entry, series-result, catalog-entry, capability};
 
-    /// Human-readable plugin name, read in the registered instance context.
+    /// Human-readable plugin name, available before registration.
     export name: func() -> string;
 
     /// How users acquire books from this plugin (interaction kind +
@@ -305,34 +309,34 @@ world mandara-plugin {
     /// Operations implemented by this plugin. Unlisted operations are unsupported.
     export capabilities: func() -> list<capability>;
 
-    /// Business exports receive validated configuration explicitly, in schema order.
-    /// Metadata and schema exports do not receive configuration.
+    /// Business exports receive configuration in schema order and borrow instance state.
+    /// Metadata and schema exports receive neither configuration nor state.
     ///
     /// Paginated catalog search (large sources). `query` may be empty to
     /// page through everything; the host clamps `limit`/`offset`.
-    export search-books: func(config: list<config-value>, query: string, offset: u32, limit: u32) -> search-result;
+    export search-books: func(config: list<config-value>, state: borrow<state>, query: string, offset: u32, limit: u32) -> search-result;
 
     /// Single book by id (materialize-on-demand, refresh). `none` = not
     /// found.
-    export get-book: func(config: list<config-value>, book-id: string) -> option<book-entry>;
+    export get-book: func(config: list<config-value>, state: borrow<state>, book-id: string) -> option<book-entry>;
 
     /// List content choices under a user-facing book ID or URL (`content-list`).
     /// none = book unavailable; some([]) = book has no files. No downloads.
-    export list-content: func(config: list<config-value>, reference: string) -> option<list<content-option>>;
+    export list-content: func(config: list<config-value>, state: borrow<state>, reference: string) -> option<list<content-option>>;
 
     /// Declare content identity, loading form and chapters together.
     /// none = content unavailable; this says nothing about metadata.
     /// The host persists the form at acquisition; plugins own fallback.
-    export get-content: func(config: list<config-value>, content-id: string) -> option<declared-content>;
+    export get-content: func(config: list<config-value>, state: borrow<state>, content-id: string) -> option<declared-content>;
 
     /// Series lookup; IDs may be different from upstream website IDs.
-    export get-series: func(config: list<config-value>, series-id: string) -> option<series-result>;
+    export get-series: func(config: list<config-value>, state: borrow<state>, series-id: string) -> option<series-result>;
 
     /// Fetch one chapter of `content-id` by index. `none` means not found.
-    export get-chapter: func(config: list<config-value>, content-id: string, index: u32) -> option<chapter>;
+    export get-chapter: func(config: list<config-value>, state: borrow<state>, content-id: string, index: u32) -> option<chapter>;
 
     /// Fetch a whole book file (epub/txt download, `book-file` capability).
     /// `none` = unavailable; the host reports missing content, never
     /// changes content mode. Any upstream fallback belongs in this export.
-    export get-book-file: func(config: list<config-value>, content-id: string) -> option<book-file>;
+    export get-book-file: func(config: list<config-value>, state: borrow<state>, content-id: string) -> option<book-file>;
 }

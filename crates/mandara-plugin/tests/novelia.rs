@@ -122,7 +122,7 @@ async fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
         .instance("novelia", compiled, json!({}), common::state())
         .unwrap();
     assert_eq!(
-        runtime.capabilities(&plugin).await.unwrap(),
+        runtime.capabilities(plugin.compiled()).await.unwrap(),
         [
             Capability::Search,
             Capability::Lookup,
@@ -131,8 +131,11 @@ async fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
             Capability::ContentList,
         ]
     );
-    assert_eq!(runtime.source_info(&plugin).await.unwrap().kind, "search");
-    let schema = runtime.config_schema(&plugin).await.unwrap();
+    assert_eq!(
+        runtime.source_info(plugin.compiled()).await.unwrap().kind,
+        "search"
+    );
+    let schema = runtime.config_schema(plugin.compiled()).await.unwrap();
     assert!(
         !schema
             .iter()
@@ -434,7 +437,7 @@ async fn live_guest_reads_chapters_and_volume_id_content() {
     let plugin = runtime
         .instance("novelia", compiled, json!({}), common::state())
         .unwrap();
-    let schema = runtime.config_schema(&plugin).await.unwrap();
+    let schema = runtime.config_schema(plugin.compiled()).await.unwrap();
     let username = std::env::var("NOVELIA_TEST_USERNAME").unwrap_or_default();
     let password = std::env::var("NOVELIA_TEST_PASSWORD").unwrap_or_default();
     let config = validate_config(
