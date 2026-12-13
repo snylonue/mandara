@@ -78,51 +78,37 @@ fn decode(bytes: &[u8]) -> Result<String> {
 /// Split text into chapters. Lines that look like chapter headings start a
 /// new chapter; everything else is appended to the current one.
 fn split_chapters(text: &str, filename: &str) -> (String, Vec<ParsedChapter>) {
-    let mut chapters: Vec<ParsedChapter> = Vec::new();
-    let mut cur_title = String::new();
-    let mut cur = String::new();
-    let mut heading_seen = false;
-
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if is_heading(trimmed) && char_count(trimmed) <= 60 {
-            if heading_seen {
-                let content = std::mem::take(&mut cur);
-                chapters.push(ParsedChapter {
-                    linear: true,
-                    title: std::mem::take(&mut cur_title),
-                    content: htmlize::text_to_html(&content),
-                });
-            }
-            heading_seen = true;
-            cur_title = trimmed.to_string();
-        } else if heading_seen {
-            cur.push_str(line);
-            cur.push('\n');
-        }
-    }
-    if heading_seen {
-        let content = std::mem::take(&mut cur);
-        chapters.push(ParsedChapter {
-            linear: true,
-            title: std::mem::take(&mut cur_title),
-            content: htmlize::text_to_html(&content),
-        });
-    }
-
     let title = filename
         .rsplit_once('.')
         .map(|(stem, _)| stem)
         .unwrap_or(filename)
         .to_string();
-
-    if chapters.is_empty() {
-        chapters.push(ParsedChapter {
-            linear: true,
-            title: title.clone(),
-            content: htmlize::text_to_html(text),
-        });
+    let mut chapters = Vec::new();
+    let mut heading = None;
+    let mut body = String::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if is_heading(trimmed) && char_count(trimmed) <= 60 {
+            // Preserve empty titled chapters, but not a blank preamble.
+            if heading.is_some() || !body.trim().is_empty() {
+                chapters.push(ParsedChapter {
+                    linear: true,
+                    title: heading.unwrap_or("前言").to_owned(),
+                    content: htmlize::text_to_html(&body),
+                });
+            }
+            body.clear();
+            heading = Some(trimmed);
+        } else {
+            body.push_str(line);
+            body.push('\n');
+        }
     }
+    chapters.push(ParsedChapter {
+        linear: true,
+        title: heading.unwrap_or(&title).to_owned(),
+        content: htmlize::text_to_html(&body),
+    });
     (title, chapters)
 }
 
@@ -200,6 +186,28 @@ mod tests {
         assert_eq!(chapters[0].content, "<p>正文一<br/>正文二</p>\n");
         assert_eq!(chapters[1].title, "第十二章 结束");
         assert_eq!(chapters[1].content, "<p>正文三</p>\n");
+    }
+
+    #[test]
+    fn preserves_introductory_prose_before_the_first_heading() {
+        let text = "很久以前，有一座城。\n\n第一章 出发\n他推开了门。";
+        let book = parse(text.as_bytes(), "旅途.txt").unwrap();
+        assert_eq!(book.chapters.len(), 2);
+        assert_eq!(book.chapters[0].title, "前言");
+        assert_eq!(book.chapters[1].title, "第一章 出发");
+        assert_eq!(book.toc[1].idx, Some(1));
+        let prose: String = book.chapters.iter().map(|c| c.content.as_str()).collect();
+        assert_eq!(prose.matches("很久以前，有一座城。").count(), 1);
+        assert_eq!(prose.matches("他推开了门。").count(), 1);
+        assert!(prose.find("很久以前").unwrap() < prose.find("他推开了门").unwrap());
+    }
+
+    #[test]
+    fn whitespace_before_a_heading_does_not_create_a_chapter() {
+        let book = parse("\n　\t\r\n第一章 出发\n正文".as_bytes(), "旅途.txt").unwrap();
+        assert_eq!(book.chapters.len(), 1);
+        assert_eq!(book.chapters[0].title, "第一章 出发");
+        assert_eq!(book.toc[0].idx, Some(0));
     }
 
     #[test]
