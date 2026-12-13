@@ -469,7 +469,7 @@ impl PluginRuntime {
         Ok((store, bindings))
     }
 
-    async fn business_call(
+    async fn instantiate_with_state(
         &self,
         instance: &PluginInstance,
     ) -> Result<(
@@ -521,7 +521,7 @@ impl PluginRuntime {
     ) -> Result<SearchResult> {
         let offset = offset.min(MAX_SEARCH_OFFSET);
         let limit = limit.min(MAX_SEARCH_LIMIT);
-        let (mut store, bindings, config, state) = self.business_call(instance).await?;
+        let (mut store, bindings, config, state) = self.instantiate_with_state(instance).await?;
         instance.compiled().call_result(
             bindings
                 .call_search_books(&mut store, &config, state, query, offset, limit)
@@ -535,7 +535,7 @@ impl PluginRuntime {
         instance: &PluginInstance,
         book_id: &str,
     ) -> Result<Option<BookEntry>> {
-        let (mut store, bindings, config, state) = self.business_call(instance).await?;
+        let (mut store, bindings, config, state) = self.instantiate_with_state(instance).await?;
         instance.compiled().call_result(
             bindings
                 .call_get_book(&mut store, &config, state, book_id)
@@ -551,7 +551,7 @@ impl PluginRuntime {
         book_id: &str,
         index: u32,
     ) -> Result<Option<SourceChapter>> {
-        let (mut store, bindings, config, state) = self.business_call(instance).await?;
+        let (mut store, bindings, config, state) = self.instantiate_with_state(instance).await?;
         let chapter = instance.compiled().call_result(
             bindings
                 .call_get_chapter(&mut store, &config, state, book_id, index)
@@ -582,7 +582,7 @@ impl PluginRuntime {
         instance: &PluginInstance,
         reference: &str,
     ) -> Result<Option<Vec<ContentOption>>> {
-        let (mut store, bindings, config, state) = self.business_call(instance).await?;
+        let (mut store, bindings, config, state) = self.instantiate_with_state(instance).await?;
         let options = instance.compiled().call_result(
             bindings
                 .call_list_content(&mut store, &config, state, reference)
@@ -607,7 +607,7 @@ impl PluginRuntime {
         instance: &PluginInstance,
         content_id: &str,
     ) -> Result<Option<mandara_core::source::SourceDeclaredContent>> {
-        let (mut store, bindings, config, state) = self.business_call(instance).await?;
+        let (mut store, bindings, config, state) = self.instantiate_with_state(instance).await?;
         let content = instance.compiled().call_result(
             bindings
                 .call_get_content(&mut store, &config, state, content_id)
@@ -631,7 +631,7 @@ impl PluginRuntime {
         instance: &PluginInstance,
         series_id: &str,
     ) -> Result<Option<SeriesResult>> {
-        let (mut store, bindings, config, state) = self.business_call(instance).await?;
+        let (mut store, bindings, config, state) = self.instantiate_with_state(instance).await?;
         let result = instance.compiled().call_result(
             bindings
                 .call_get_series(&mut store, &config, state, series_id)
@@ -665,7 +665,7 @@ impl PluginRuntime {
         instance: &PluginInstance,
         book_id: &str,
     ) -> Result<Option<SourceBookFile>> {
-        let (mut store, bindings, config, state) = self.business_call(instance).await?;
+        let (mut store, bindings, config, state) = self.instantiate_with_state(instance).await?;
         let file = instance.compiled().call_result(
             bindings
                 .call_get_book_file(&mut store, &config, state, book_id)
