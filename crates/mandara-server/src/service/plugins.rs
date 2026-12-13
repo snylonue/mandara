@@ -108,7 +108,7 @@ impl TryFrom<mandara_plugin::SearchResult> for SearchResponse {
 
 /// Only plugin rows have a Wasm filename, guaranteed by the sources CHECK.
 #[diesel::dsl::auto_type]
-pub(super) fn plugin_sources() -> _ {
+fn plugin_sources() -> _ {
     use diesel::{ExpressionMethods as _, QueryDsl as _};
     sources::table.filter(sources::kind.eq("plugin"))
 }

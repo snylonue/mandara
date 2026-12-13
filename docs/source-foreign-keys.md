@@ -64,9 +64,8 @@ a consistent result across statements.
   together. Plugin state and prepared blobs are independent of the library
   transaction.
 - **Races:** if the reference commits first, deletion is blocked. If deletion
-  commits first, the stale insert fails. Only a foreign-key violation followed
-  by confirmation of the missing plugin in the same transaction becomes a
-  missing-source response. Other constraint and busy errors remain distinct.
+  commits first, SQLite rejects the stale insert and the import rolls back.
+  Insert errors propagate without a second lookup to identify the missing parent.
 - **Locking:** the registry lock protects in-memory instance changes, not
   library writes. Both the migration runner and every pooled connection enable
   `PRAGMA foreign_keys`. This protects persisted references, not cross-process

@@ -501,33 +501,6 @@ impl<'resources> Library<'resources> {
         .await
     }
 
-    /// A failed insert may also refer to a missing owner, book or series.
-    /// Only diagnose a deleted plugin on a confirmed FK failure, while the
-    /// transaction still holds its snapshot and the SQLite writer lock.
-    async fn check_source_insert(
-        conn: &mut DbConnection,
-        source: &str,
-        result: diesel::QueryResult<usize>,
-    ) -> Result<(), ApiError> {
-        use diesel::result::{DatabaseErrorKind, Error};
-        if matches!(
-            result,
-            Err(Error::DatabaseError(
-                DatabaseErrorKind::ForeignKeyViolation,
-                _
-            ))
-        ) && !diesel::select(diesel::dsl::exists(
-            super::plugins::plugin_sources().filter(schema::sources::id.eq(source)),
-        ))
-        .get_result::<bool>(conn)
-        .await?
-        {
-            return Err(ApiError::not_found("plugin instance"));
-        }
-        result?;
-        Ok(())
-    }
-
     /// Resolve series metadata by canonical plugin-instance provenance.
     async fn resolve_plugin_series(
         conn: &mut DbConnection,
@@ -539,7 +512,7 @@ impl<'resources> Library<'resources> {
             SeriesExt::from_value(series.ext.clone().unwrap_or_else(|| serde_json::json!({})))?;
         let id = uuid::Uuid::new_v4().simple().to_string();
         let authors = Authors(series.authors.clone());
-        let result = diesel::insert_into(schema::series::table)
+        diesel::insert_into(schema::series::table)
             .values((
                 schema::series::created_at.eq(chrono::Utc::now()),
                 schema::series::id.eq(&id),
@@ -565,8 +538,7 @@ impl<'resources> Library<'resources> {
                 schema::series::ext.eq(&ext),
             ))
             .execute(conn)
-            .await;
-        Self::check_source_insert(conn, source, result).await?;
+            .await?;
         Ok(schema::series::table
             .filter(
                 schema::series::meta_source
@@ -607,7 +579,7 @@ impl<'resources> Library<'resources> {
             Some(book_id) => book_id,
             None => {
                 let book_id = uuid::Uuid::new_v4().simple().to_string();
-                let result = diesel::insert_into(schema::books::table)
+                diesel::insert_into(schema::books::table)
                     .values((
                         schema::books::created_at.eq(chrono::Utc::now()),
                         schema::books::id.eq(&book_id),
@@ -622,8 +594,7 @@ impl<'resources> Library<'resources> {
                         schema::books::created_by.eq(owner),
                     ))
                     .execute(conn)
-                    .await;
-                Self::check_source_insert(conn, source, result).await?;
+                    .await?;
                 book_id
             }
         };
@@ -983,7 +954,7 @@ impl<'resources> Library<'resources> {
             return Ok(file);
         }
         let file_id = uuid::Uuid::new_v4().simple().to_string();
-        let result = diesel::insert_into(schema::book_files::table)
+        diesel::insert_into(schema::book_files::table)
             .values((
                 schema::book_files::created_at.eq(chrono::Utc::now()),
                 schema::book_files::id.eq(&file_id),
@@ -998,8 +969,7 @@ impl<'resources> Library<'resources> {
                 schema::book_files::label.eq(label),
             ))
             .execute(conn)
-            .await;
-        Self::check_source_insert(conn, source, result).await?;
+            .await?;
         Self::file_by_id(conn, &file_id)
             .await?
             .ok_or_else(|| ApiError::not_found("file"))
@@ -3285,22 +3255,17 @@ mod tests {
             .unwrap()
             .unwrap();
         let mut importer = library.diesel_db.get().await.unwrap();
-        // A different missing FK parent must not be reported as a deleted plugin.
-        assert!(matches!(
-            Library::resolve_plugin_metadata(&mut importer, &source, Some("absent-user"), &book)
-                .await,
-            Err(ApiError::Internal(_))
-        ));
         // Delete through another connection, leaving the in-process registry stale.
         diesel::delete(schema::sources::table.find(&source))
             .execute(&mut library.diesel_db.get().await.unwrap())
             .await
             .unwrap();
-        assert!(matches!(
-            Library::resolve_plugin_metadata(&mut importer, &source, None, &book).await,
-            Err(ApiError::NotFound(_))
-        ));
-        assert!(matches!(
+        assert!(
+            Library::resolve_plugin_metadata(&mut importer, &source, None, &book)
+                .await
+                .is_err()
+        );
+        assert!(
             Library::attach_plugin_file(
                 &mut importer,
                 &source,
@@ -3310,9 +3275,19 @@ mod tests {
                 &file.book_id,
                 ""
             )
-            .await,
-            Err(ApiError::NotFound(_))
-        ));
+            .await
+            .is_err()
+        );
+
+        use diesel::dsl::exists;
+        let references = diesel::select((
+            exists(schema::books::table.filter(schema::books::meta_source.eq(&source))),
+            exists(schema::book_files::table.filter(schema::book_files::source.eq(&source))),
+        ))
+        .get_result::<(bool, bool)>(&mut importer)
+        .await
+        .unwrap();
+        assert_eq!(references, (false, false));
     }
 
     #[tokio::test]
