@@ -1,5 +1,6 @@
 {
   rustPlatform,
+  cacert,
   version,
   meta,
   src,
@@ -13,6 +14,8 @@ rustPlatform.buildRustPackage {
     "-p"
     "mandara-server"
   ];
+  # Plugin runtime fixtures initialize the HTTP client even in offline tests.
+  nativeCheckInputs = [ cacert ];
   # restricting the check to this crate keeps the server build independent of the plugins
   cargoTestFlags = [
     "-p"
