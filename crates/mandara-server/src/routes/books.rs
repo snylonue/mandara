@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use mandara_core::BookExt;
 use mandara_core::model::Visibility;
@@ -15,7 +15,9 @@ use crate::error::ApiError;
 use crate::extractors::{AuthenticatedUser, BookUpload, CoverUpload, ManageableBook, UploadFields};
 use crate::routes::series::SeriesBrief;
 use crate::routes::{ListParams, St};
-use crate::service::library::{AcquireContent, AcquireMetadata, BookEntry, MetadataOverrides};
+use crate::service::library::{
+    AcquireContent, AcquireMetadata, BookEntry, MetadataOverrides, PatchBook,
+};
 
 /// Response of acquiring one volume book (`POST /api/books`), including
 /// its parent series when present. `books` contains exactly one entry.
@@ -300,60 +302,12 @@ pub async fn put_book_cover(
 
 // PATCH /api/books/{id} ------------------------------------------------------
 
-// Serde calls this only for present keys. An explicit null becomes
-// Some(None), while a missing key uses the field default of None.
-fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    Option::<T>::deserialize(deserializer).map(Some)
-}
-
-#[derive(Deserialize)]
-pub struct PatchBook {
-    pub title: Option<String>,
-    pub description: Option<String>,
-    /// Extended-metadata merge patch (JSON object): absent key = keep,
-    /// `null` = clear, value = set. Re-validated on merge.
-    pub ext: Option<serde_json::Value>,
-    /// Series assignment (see `library::set_book_series`): a series id
-    /// moves the book into it, `null` unassigns, absent keeps the
-    /// current series.
-    #[serde(default, deserialize_with = "present")]
-    pub series_id: Option<Option<String>>,
-    /// 1-based volume number (absent/`null` = next free volume).
-    #[serde(default, deserialize_with = "present")]
-    pub volume_no: Option<Option<u32>>,
-}
-
 pub async fn patch_book(
     ManageableBook { id, user }: ManageableBook,
     State(st): State<St>,
     Json(req): Json<PatchBook>,
 ) -> Result<impl IntoResponse, ApiError> {
-    // Series membership (assign / move / unassign) is orthogonal to the
-    // metadata fields; both may be sent in one request.
-    if req.series_id.is_some() || req.volume_no.is_some() {
-        st.library()
-            .set_book_series(&user, &id, req.series_id, req.volume_no)
-            .await?;
-    }
-    // Extended metadata merge-patch (three-state per key).
-    if let Some(patch) = &req.ext {
-        st.library().merge_book_ext(&id, patch).await?;
-    }
-    let updated = st
-        .library()
-        .update_book(
-            &id,
-            req.title.as_deref(),
-            req.description.as_deref(),
-            None,
-            None,
-            None,
-        )
-        .await?;
+    let updated = st.library().patch_book(&user, &id, req).await?;
     Ok(Json(updated))
 }
 

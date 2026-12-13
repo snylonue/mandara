@@ -276,3 +276,72 @@ async fn omitted_and_null_volume_numbers_have_distinct_patch_semantics() {
         assert_eq!(persisted.volume_no, volume, "{body}");
     }
 }
+
+#[tokio::test]
+async fn invalid_metadata_patch_does_not_commit_a_volume_change() {
+    let f = book_in_series().await;
+    let before = f.state.library().get_book("book").await.unwrap().unwrap();
+    let token = f.token("user", Role::User);
+    let response = request(
+        f.app(),
+        "PATCH",
+        "/api/books/book",
+        Some(&token),
+        r#"{"title":"新版","description":"修订","volume_no":7,"ext":{"isbn":"invalid"}}"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        response_json(response).await["error"]
+            .as_str()
+            .unwrap()
+            .contains("ISBN")
+    );
+    let book = f.state.library().get_book("book").await.unwrap().unwrap();
+    assert_eq!(book.volume_no, 2);
+    assert_eq!(json!(book), json!(before));
+}
+
+#[tokio::test]
+async fn mixed_book_patch_commits_only_after_all_fields_succeed() {
+    let f = book_in_series().await;
+    f.sql(r#"UPDATE books SET ext = '{"subtitle":"旧副标题","language":"zh"}' WHERE id = 'book';
+             INSERT INTO books (id, title, series_id, volume_no) VALUES ('other', '第三卷', 'series', 3);
+             CREATE TRIGGER reject_title AFTER UPDATE OF title ON books WHEN NEW.title = '拒绝'
+               BEGIN SELECT RAISE(ABORT, 'title update failed'); END;"#).await;
+    let token = f.token("user", Role::User);
+    let snapshot = async || json!(f.state.library().get_book("book").await.unwrap().unwrap());
+    let before = snapshot().await;
+    for (title, volume, expected) in [
+        ("冲突", 3, StatusCode::CONFLICT),
+        ("拒绝", 7, StatusCode::INTERNAL_SERVER_ERROR),
+        ("新版", 7, StatusCode::OK),
+    ] {
+        let body = json!({
+            "title": title, "description": "修订", "series_id": "series", "volume_no": volume,
+            "ext": {"subtitle": null, "publisher": "新出版社"}
+        });
+        let response = request(
+            f.app(),
+            "PATCH",
+            "/api/books/book",
+            Some(&token),
+            &body.to_string(),
+        )
+        .await;
+        assert_eq!(response.status(), expected);
+        let after = snapshot().await;
+        if expected == StatusCode::OK {
+            assert_eq!(response_json(response).await, after);
+            assert_eq!(after["title"], title);
+            assert_eq!(after["description"], "修订");
+            assert_eq!(after["volume_no"], volume);
+            assert_eq!(
+                after["ext"],
+                json!({"language":"zh", "publisher":"新出版社"})
+            );
+        } else {
+            assert_eq!(after, before);
+        }
+    }
+}

@@ -177,6 +177,33 @@ impl MetadataOverrides {
     }
 }
 
+// Serde calls this only for present keys. An explicit null becomes
+// Some(None), while a missing key uses the field default of None.
+fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::Deserialize<'de>,
+{
+    serde::Deserialize::deserialize(deserializer).map(Some)
+}
+
+#[derive(serde::Deserialize)]
+pub struct PatchBook {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    /// Extended-metadata merge patch (JSON object): absent key = keep,
+    /// `null` = clear, value = set. Re-validated on merge.
+    pub ext: Option<serde_json::Value>,
+    /// Series assignment: a series id
+    /// moves the book into it, `null` unassigns, absent keeps the
+    /// current series.
+    #[serde(default, deserialize_with = "present")]
+    pub series_id: Option<Option<String>>,
+    /// 1-based volume number (absent/`null` = next free volume).
+    #[serde(default, deserialize_with = "present")]
+    pub volume_no: Option<Option<u32>>,
+}
+
 /// Result of acquiring one independently addressable book and its parent series.
 pub struct AcquireOutcome {
     pub series: Option<SeriesMeta>,
@@ -1333,23 +1360,81 @@ impl<'resources> Library<'resources> {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn update_book(
+    /// Resolve every dependent field against one snapshot and publish a single update.
+    pub async fn patch_book(
         &self,
+        user: &User,
         id: &str,
-        title: Option<&str>,
-        description: Option<&str>,
-        authors: Option<&Vec<String>>,
-        cover_url: Option<&str>,
-        ext: Option<&BookExt>,
+        patch: PatchBook,
     ) -> Result<BookMeta, ApiError> {
-        let mut conn = self.diesel_db.get().await?;
-        Self::update_book_fields(&mut conn, id, title, description, authors, cover_url, ext)
-            .await?;
-        drop(conn);
-        self.get_book(id)
+        if patch.volume_no == Some(Some(0)) {
+            return Err(ApiError::bad_request("volume_no must be positive"));
+        }
+        let ext_patch = patch
+            .ext
+            .as_ref()
+            .map(|value| {
+                value
+                    .as_object()
+                    .ok_or_else(|| ApiError::bad_request("`ext` must be a JSON object"))
+            })
+            .transpose()?;
+        self.diesel_db
+            .get()
             .await?
-            .ok_or_else(|| ApiError::not_found("book"))
+            .immediate_transaction(async |conn| {
+                let mut book = schema::books::table
+                    .find(id)
+                    .select(BOOK_COLUMNS)
+                    .first::<BookMeta>(conn)
+                    .await
+                    .optional()?
+                    .ok_or_else(|| ApiError::not_found("book"))?;
+                if !user.can_manage_book_metadata(&book) {
+                    return Err(ApiError::Forbidden);
+                }
+                if let Some(ext) = ext_patch {
+                    book.ext = Self::merge_book_ext(&book.ext, ext)?;
+                }
+                if patch.series_id.is_some() || patch.volume_no.is_some() {
+                    if patch.series_id.is_none()
+                        && book.series_id.is_none()
+                        && patch.volume_no.flatten().is_some()
+                    {
+                        return Err(ApiError::bad_request(
+                            "book is not part of a series; pass `series_id` to assign it",
+                        ));
+                    }
+                    book.series_id = patch.series_id.unwrap_or(book.series_id);
+                    book.volume_no = match &book.series_id {
+                        None => 0,
+                        Some(sid) => {
+                            Self::resolve_volume(conn, user, id, sid, patch.volume_no.flatten())
+                                .await?
+                        }
+                    };
+                }
+                if let Some(title) = patch.title {
+                    book.title = title;
+                }
+                if let Some(description) = patch.description {
+                    book.description = Some(description);
+                }
+                diesel::update(schema::books::table.find(id))
+                    .set((
+                        schema::books::title.eq(&book.title),
+                        schema::books::description.eq(&book.description),
+                        schema::books::ext.eq(&book.ext),
+                        schema::books::series_id.eq(&book.series_id),
+                        BookVolume {
+                            volume_no: book.volume_no,
+                        },
+                    ))
+                    .execute(conn)
+                    .await?;
+                Ok(book)
+            })
+            .await
     }
 
     async fn update_book_fields(
@@ -1380,23 +1465,9 @@ impl<'resources> Library<'resources> {
         let ext_value = match ext {
             None => None,
             Some(ext) => {
-                let mut map = serde_json::to_value(&stored_ext)
-                    .map_err(ApiError::internal)?
-                    .as_object()
-                    .cloned()
-                    .unwrap_or_default();
-                let patch = serde_json::to_value(ext).unwrap_or_default();
-                if let Some(obj) = patch.as_object() {
-                    for (k, v) in obj {
-                        if v.is_null() {
-                            map.remove(k);
-                        } else {
-                            map.insert(k.clone(), v.clone());
-                        }
-                    }
-                }
-                let merged = BookExt::from_value(serde_json::Value::Object(map))?;
-                Some(merged)
+                let patch = serde_json::to_value(ext).map_err(ApiError::internal)?;
+                let obj = patch.as_object().context("invalid serialized BookExt")?;
+                Some(Self::merge_book_ext(&stored_ext, obj)?)
             }
         };
         diesel::update(schema::books::table.find(id))
@@ -1421,26 +1492,14 @@ impl<'resources> Library<'resources> {
     /// Merge-patch a book's extended metadata (`PATCH /api/books/{id}`):
     /// absent key = keep, `null` = clear, value = set. The merged object
     /// is re-validated (ISBN normalization etc.) before it lands.
-    pub async fn merge_book_ext(
-        &self,
-        id: &str,
-        patch: &serde_json::Value,
-    ) -> Result<(), ApiError> {
-        let Some(obj) = patch.as_object() else {
-            return Err(ApiError::bad_request("`ext` must be a JSON object"));
-        };
-        let stored: Option<BookExt> = schema::books::table
-            .find(id)
-            .select(schema::books::ext)
-            .first(&mut self.diesel_db.get().await?)
-            .await
-            .optional()?;
-        let stored = stored.ok_or_else(|| ApiError::not_found("book"))?;
-        let mut map = serde_json::to_value(stored)
-            .map_err(ApiError::internal)?
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
+    fn merge_book_ext(
+        stored: &BookExt,
+        obj: &serde_json::Map<String, serde_json::Value>,
+    ) -> Result<BookExt, ApiError> {
+        let mut merged = serde_json::to_value(stored).map_err(ApiError::internal)?;
+        let map = merged
+            .as_object_mut()
+            .context("invalid serialized BookExt")?;
         for (k, v) in obj {
             if v.is_null() {
                 map.remove(k);
@@ -1448,12 +1507,7 @@ impl<'resources> Library<'resources> {
                 map.insert(k.clone(), v.clone());
             }
         }
-        let ext = BookExt::from_value(serde_json::Value::Object(map))?;
-        diesel::update(schema::books::table.find(id))
-            .set(schema::books::ext.eq(&ext))
-            .execute(&mut self.diesel_db.get().await?)
-            .await?;
-        Ok(())
+        Ok(BookExt::from_value(merged)?)
     }
 
     /// Re-pull metadata from the plugin source(s) backing this book via
@@ -1900,79 +1954,37 @@ impl<'resources> Library<'resources> {
         Ok(())
     }
 
-    /// Assign / move / unassign a book's series membership (per-book
-    /// `PATCH /api/books/{id}`). Both the book and the target series
-    /// must be manageable by the caller. `series_id: Some(None)` (JSON
-    /// `null`) unassigns; a missing `series_id` keeps the current series
-    /// (a `volume_no` then renumbers within it); without a `volume_no`
-    /// the next free volume is used.
-    pub async fn set_book_series(
-        &self,
+    /// Check series ownership and allocate or validate a volume under the patch writer lock.
+    async fn resolve_volume(
+        conn: &mut DbConnection,
         user: &User,
         book_id: &str,
-        series_id: Option<Option<String>>,
-        volume_no: Option<Option<u32>>,
-    ) -> Result<BookMeta, ApiError> {
-        if volume_no == Some(Some(0)) {
-            return Err(ApiError::bad_request("volume_no must be positive"));
-        }
-        let book = self
-            .get_book(book_id)
-            .await?
-            .ok_or_else(|| ApiError::not_found("book"))?;
-        let owned = book.created_by.as_deref() == Some(user.id.as_str());
-        if !owned && user.role != Role::Admin {
-            return Err(ApiError::Forbidden);
-        }
-
-        let (target_series, target_vol) = match series_id {
-            Some(Some(id)) => (Some(id), volume_no),
-            Some(None) => (None, None),
-            None => {
-                let current = book.series_id.clone();
-                if current.is_none() && matches!(volume_no, Some(Some(_))) {
-                    return Err(ApiError::bad_request(
-                        "book is not part of a series; pass `series_id` to assign it",
-                    ));
-                }
-                (current, volume_no)
-            }
-        };
-
-        let Some(sid) = target_series else {
-            diesel::update(schema::books::table.find(book_id))
-                .set((
-                    schema::books::series_id.eq(Option::<String>::None),
-                    BookVolume { volume_no: 0 },
-                ))
-                .execute(&mut self.diesel_db.get().await?)
-                .await?;
-            return self
-                .get_book(book_id)
-                .await?
-                .ok_or_else(|| ApiError::not_found("book"));
-        };
-
-        let series = self
-            .get_series(&sid)
-            .await?
+        sid: &str,
+        volume_no: Option<u32>,
+    ) -> Result<u32, ApiError> {
+        let creator: Option<String> = schema::series::table
+            .find(sid)
+            .select(schema::series::created_by)
+            .first(conn)
+            .await
+            .optional()?
             .ok_or_else(|| ApiError::not_found("series"))?;
-        let owned_series = series.created_by.as_deref() == Some(user.id.as_str());
+        let owned_series = creator.as_deref() == Some(user.id.as_str());
         if !owned_series && user.role != Role::Admin {
             return Err(ApiError::Forbidden);
         }
-        let vol = match target_vol {
-            Some(Some(n)) => n,
-            Some(None) | None => {
+        let vol = match volume_no {
+            Some(n) => n,
+            None => {
                 let max: Option<U32Value> = schema::books::table
                     .filter(
                         schema::books::series_id
-                            .eq(&sid)
+                            .eq(sid)
                             .and(schema::books::id.ne(book_id)),
                     )
                     .order(schema::books::volume_no.desc())
                     .select((schema::books::volume_no,))
-                    .first(&mut self.diesel_db.get().await?)
+                    .first(conn)
                     .await
                     .optional()?;
                 max.map_or(0, |value| value.0)
@@ -1984,12 +1996,12 @@ impl<'resources> Library<'resources> {
         let taken: Option<String> = schema::books::table
             .filter(
                 schema::books::series_id
-                    .eq(&sid)
+                    .eq(sid)
                     .and(schema::books::volume_no.eq(i64::from(vol)))
                     .and(schema::books::id.ne(book_id)),
             )
             .select(schema::books::id)
-            .first(&mut self.diesel_db.get().await?)
+            .first(conn)
             .await
             .optional()?;
         if let Some(other) = taken {
@@ -1997,16 +2009,7 @@ impl<'resources> Library<'resources> {
                 "第{vol}卷 already belongs to book `{other}`; pick another volume number"
             )));
         }
-        diesel::update(schema::books::table.find(book_id))
-            .set((
-                schema::books::series_id.eq(&sid),
-                BookVolume { volume_no: vol },
-            ))
-            .execute(&mut self.diesel_db.get().await?)
-            .await?;
-        self.get_book(book_id)
-            .await?
-            .ok_or_else(|| ApiError::not_found("book"))
+        Ok(vol)
     }
 
     // ---- files -----------------------------------------------------------
