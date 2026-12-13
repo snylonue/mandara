@@ -686,11 +686,10 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Clear stored chapter bodies (owner/admin only) and reload them in
-         *     the background using the acquisition-time content form. Uploads use
-         *     the retained original; plugin content uses the declared provider. The retry path for degraded materializations — e.g. images
-         *     that fell back to remote URLs because the download failed; the
-         *     re-pull stores them via the plugin's store-image import.
+         * Rebuild chapter bodies in the background (owner/admin only).
+         *     Uploads use the retained original; plugin content uses the declared
+         *     provider. The current directory and bodies remain readable until
+         *     the entire replacement succeeds. A failed rebuild leaves them intact.
          */
         post: operations["rematerializeFile"];
         delete?: never;
@@ -2771,7 +2770,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The updated file (bodies cleared) */
+            /** @description The current file when the background rebuild was queued */
             200: {
                 headers: {
                     [name: string]: unknown;

@@ -22,6 +22,7 @@ use crate::test_support::tempdir;
 mod book_cover;
 mod chapter_retry;
 mod content_store;
+mod library_mutations;
 mod numbers;
 mod plugin_visibility;
 mod sessions;

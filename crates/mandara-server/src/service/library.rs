@@ -192,6 +192,12 @@ struct PreparedFile {
     original: OriginalInfo,
 }
 
+enum DownloadJob {
+    Missing,
+    RebuildFile,
+    RebuildChapters(Vec<SourceDeclaredChapter>),
+}
+
 enum PreparedMetadata<'a> {
     Attach(&'a str),
     Plugin(&'a str, Box<SourceBook>, &'a MetadataOverrides),
@@ -238,8 +244,8 @@ impl<'resources> Library<'resources> {
         self.plugins.service(self.diesel_db)
     }
 
-    /// Download missing bodies during acquisition or explicit refresh only.
-    fn queue_download(&self, file: &FileMeta) {
+    /// Only explicit rebuilds bypass the cache and replace existing bodies.
+    fn queue_download(&self, file: &FileMeta, job: DownloadJob) {
         let db = self.diesel_db.clone();
         let plugins = Arc::clone(&self.plugins);
         let blobs = self.blobs.clone();
@@ -248,7 +254,22 @@ impl<'resources> Library<'resources> {
         let file = file.clone();
         tokio::spawn(async move {
             let library = Library::new(&db, plugins, &blobs, images, downloads);
-            if let Err(error) = library.download_chapters(&file).await {
+            let result = match job {
+                DownloadJob::Missing => library.download_chapters(&file).await,
+                DownloadJob::RebuildFile => {
+                    let _permit = library
+                        .downloads
+                        .permits
+                        .acquire()
+                        .await
+                        .expect("download limiter stays open");
+                    library.reload_book_file(&file).await.map(|_| ())
+                }
+                DownloadJob::RebuildChapters(directory) => {
+                    library.rebuild_chapters(&file, directory).await
+                }
+            };
+            if let Err(error) = result {
                 warn!(file = %file.id, %error, "background chapter download failed");
             }
         });
@@ -412,10 +433,20 @@ impl<'resources> Library<'resources> {
             ))
             .execute(conn)
             .await?;
+        Self::replace_chapter_rows(conn, file_id, &parsed.chapters).await?;
+        Ok(())
+    }
+
+    /// Replace the entire directory inside the caller's file transaction.
+    async fn replace_chapter_rows(
+        conn: &mut DbConnection,
+        file_id: &str,
+        chapters: &[mandara_formats::ParsedChapter],
+    ) -> anyhow::Result<()> {
         diesel::delete(schema::chapters::table.filter(schema::chapters::file_id.eq(file_id)))
             .execute(conn)
             .await?;
-        for (idx, chapter) in (0..chapter_count).zip(&parsed.chapters) {
+        for (idx, chapter) in (0..).zip(chapters) {
             diesel::insert_into(schema::chapters::table)
                 .values((
                     schema::chapters::file_id.eq(file_id),
@@ -850,7 +881,7 @@ impl<'resources> Library<'resources> {
             })
             .await?;
         if let Some(file) = &outcome.file {
-            self.queue_download(file);
+            self.queue_download(file, DownloadJob::Missing);
         }
         Ok(outcome)
     }
@@ -1521,7 +1552,7 @@ impl<'resources> Library<'resources> {
                 continue;
             }
             file.chapter_count = self.refresh_titles(&file).await?;
-            self.queue_download(&file);
+            self.queue_download(&file, DownloadJob::Missing);
             info!(book = %book_id, source = %file.source, "file chapter titles refreshed from content source");
         }
 
@@ -2075,26 +2106,70 @@ impl<'resources> Library<'resources> {
             .ok_or_else(|| ApiError::not_found("file"))
     }
 
-    /// Rebuild a file's chapter bodies: clear the stored
-    /// content and queue every chapter for background download from its
-    /// content source. This is the retry path for incomplete
-    /// cached content — e.g. images whose download failed and fell back
-    /// to remote URLs; the re-pull stores them via `store-image` this
-    /// time. Uploaded files use their retained original through the same loader.
-    pub async fn rebuild_file_content(&self, file: &FileMeta) -> Result<FileMeta, ApiError> {
-        let id = &file.id;
+    /// Resolve the directory before accepting the job, without modifying the live cache.
+    pub async fn rebuild_file_content(&self, file: &FileMeta) -> Result<(), ApiError> {
+        let job = match file.content_mode {
+            ContentMode::File => DownloadJob::RebuildFile,
+            ContentMode::Chapters => {
+                let content = self
+                    .plugins()
+                    .get_content(&file.source, &file.external_id, false)
+                    .await?
+                    .ok_or_else(|| ApiError::not_found("content"))?;
+                if content.chapters.is_empty() {
+                    return Err(ApiError::bad_request("empty chapter directory"));
+                }
+                DownloadJob::RebuildChapters(content.chapters)
+            }
+        };
+        self.queue_download(file, job);
+        Ok(())
+    }
 
-        // Bodies from the previous cached content must not leak through;
-        // keep the title rows as placeholders.
-        diesel::update(schema::chapters::table.filter(schema::chapters::file_id.eq(id)))
-            .set(schema::chapters::content.eq(None::<String>))
-            .execute(&mut self.diesel_db.get().await?)
-            .await?;
-        let mut updated = file.clone();
-        updated.chapter_count = self.refresh_titles(file).await?;
-        self.queue_download(&updated);
-        info!(file = %id, source = %file.source, "file content queued for rebuild");
-        Ok(updated)
+    /// Stage every body before taking the writer lock. A missing chapter must
+    /// leave the previous directory and all its bodies readable together.
+    async fn rebuild_chapters(
+        &self,
+        file: &FileMeta,
+        directory: Vec<SourceDeclaredChapter>,
+    ) -> Result<(), ApiError> {
+        let chapter_count = u32::try_from(directory.len()).context("too many declared chapters")?;
+        let mut chapters = Vec::with_capacity(directory.len());
+        for (idx, declared) in (0..chapter_count).zip(directory) {
+            let chapter = match declared.content {
+                Some(body) => mandara_formats::ParsedChapter {
+                    title: declared.title.trim().to_owned(),
+                    content: mandara_formats::htmlize::plugin_to_html(&declared.format, &body),
+                    linear: true,
+                },
+                None => {
+                    let _permit = self
+                        .downloads
+                        .permits
+                        .acquire()
+                        .await
+                        .expect("download limiter stays open");
+                    self.source_chapter(file, idx).await?
+                }
+            };
+            chapters.push(chapter);
+        }
+        self.diesel_db
+            .get()
+            .await?
+            .immediate_transaction::<_, ApiError, _>(async |conn| {
+                Self::replace_chapter_rows(conn, &file.id, &chapters).await?;
+                // Chapter providers use the flat TOC synthesized from the new rows.
+                diesel::update(schema::book_files::table.find(&file.id))
+                    .set((
+                        FileChapterCount { chapter_count },
+                        schema::book_files::toc.eq(""),
+                    ))
+                    .execute(conn)
+                    .await?;
+                Ok(())
+            })
+            .await
     }
 
     pub async fn delete_file(&self, id: &str) -> Result<(), ApiError> {
@@ -2294,6 +2369,22 @@ impl<'resources> Library<'resources> {
         if file.chapter_count != 0 && cached.len() == file.chapter_count as usize {
             return Ok(DownloadedContent::Book(cached.into()));
         }
+        let parsed = self.reload_book_file(file).await?;
+        let chapters: Vec<_> = (0..)
+            .zip(parsed.chapters)
+            .map(|(idx, chapter)| Chapter {
+                idx,
+                title: chapter.title,
+                content: chapter.content,
+            })
+            .collect();
+        Ok(DownloadedContent::Book(chapters.into()))
+    }
+
+    async fn reload_book_file(
+        &self,
+        file: &FileMeta,
+    ) -> Result<mandara_formats::ParsedBook, ApiError> {
         let book_file = self.source_book_file(file).await?;
         let prepared = self
             .prepare_file(&book_file.bytes, &book_file.filename)
@@ -2305,15 +2396,7 @@ impl<'resources> Library<'resources> {
                 Self::store_parsed_file(conn, &file.id, &prepared).await
             })
             .await?;
-        let chapters: Vec<_> = (0..)
-            .zip(prepared.parsed.chapters)
-            .map(|(idx, chapter)| Chapter {
-                idx,
-                title: chapter.title,
-                content: chapter.content,
-            })
-            .collect();
-        Ok(DownloadedContent::Book(chapters.into()))
+        Ok(prepared.parsed)
     }
 
     async fn cached_chapter(&self, file_id: &str, idx: u32) -> Result<Option<Chapter>, ApiError> {
@@ -2339,41 +2422,47 @@ impl<'resources> Library<'resources> {
         if let Some(chapter) = self.cached_chapter(&file.id, idx).await? {
             return Ok(super::downloads::DownloadedContent::Chapter(chapter));
         }
-        let (source_id, external_id) = (file.source.as_str(), file.external_id.as_str());
-
-        // Chapter mode (acquisition or explicit refresh pulls from the content source).
-        // Plugin indices are book-local. Plugin text is
-        // normalized to canonical HTML at the ingest boundary (including
-        // the illustration conventions; see mandara_formats::htmlize).
-        let Some(chapter) = self
-            .plugins()
-            .get_chapter(source_id, external_id, idx)
-            .await?
-        else {
-            return Err(ApiError::not_found("chapter"));
-        };
-        let content = mandara_formats::htmlize::plugin_to_html(&chapter.format, &chapter.content);
-        diesel::insert_into(schema::chapters::table)
-            .values((
-                schema::chapters::file_id.eq(&file.id),
-                ChapterIndex { idx },
-                schema::chapters::title.eq(&chapter.title),
-                schema::chapters::content.eq(&content),
-            ))
-            .on_conflict((schema::chapters::file_id, schema::chapters::idx))
-            .do_update()
-            .set((
-                schema::chapters::title.eq(diesel::upsert::excluded(schema::chapters::title)),
-                schema::chapters::linear.eq(diesel::upsert::excluded(schema::chapters::linear)),
-                schema::chapters::content.eq(diesel::upsert::excluded(schema::chapters::content)),
-            ))
-            .execute(&mut self.diesel_db.get().await?)
-            .await?;
+        let chapter = self.source_chapter(file, idx).await?;
+        // A rebuild may have replaced or removed this placeholder during I/O.
+        let written = diesel::update(
+            schema::chapters::table
+                .find((&file.id, i64::from(idx)))
+                .filter(schema::chapters::content.is_null()),
+        )
+        .set((
+            schema::chapters::title.eq(&chapter.title),
+            schema::chapters::content.eq(&chapter.content),
+        ))
+        .execute(&mut self.diesel_db.get().await?)
+        .await?;
+        if written == 0 {
+            return self
+                .get_chapter(file, idx)
+                .await
+                .map(super::downloads::DownloadedContent::Chapter);
+        }
         Ok(super::downloads::DownloadedContent::Chapter(Chapter {
             idx,
             title: chapter.title,
-            content,
+            content: chapter.content,
         }))
+    }
+
+    async fn source_chapter(
+        &self,
+        file: &FileMeta,
+        idx: u32,
+    ) -> Result<mandara_formats::ParsedChapter, ApiError> {
+        let chapter = self
+            .plugins()
+            .get_chapter(&file.source, &file.external_id, idx)
+            .await?
+            .ok_or_else(|| ApiError::not_found("chapter"))?;
+        Ok(mandara_formats::ParsedChapter {
+            title: chapter.title,
+            content: mandara_formats::htmlize::plugin_to_html(&chapter.format, &chapter.content),
+            linear: true,
+        })
     }
 
     /// Upsert title rows, never overwriting stored bodies.
@@ -3019,7 +3108,6 @@ mod tests {
 
     #[tokio::test]
     async fn empty_cached_bodies_are_distinct_from_null_placeholders() {
-        use super::super::downloads::{CacheKey, DownloadError};
         let (resources, file, _dir) = download_fixture().await;
         let library = resources.library();
         assert!(library.cached_chapter(&file.id, 0).await.unwrap().is_none());
@@ -3088,23 +3176,78 @@ mod tests {
                 .content,
             ""
         );
-        // Keep background writers pending so invalidation can be inspected directly.
-        let first = CacheKey::Chapter(file.id.clone(), 0);
-        let second = CacheKey::Chapter(file.id.clone(), 1);
-        let (_, start) = library.downloads.join(first.clone());
-        assert!(start);
-        let (_, start) = library.downloads.join(second.clone());
-        assert!(start);
+        // Hold every download permit to inspect the live version while the job is queued.
+        let permits = library.downloads.permits.acquire_many(2).await.unwrap();
         library.rebuild_file_content(&file).await.unwrap();
-        assert_eq!(cached_count(&library, &file).await, 0);
-        assert!(library.cached_chapter(&file.id, 0).await.unwrap().is_none());
-        library
-            .downloads
-            .complete(&first, Err(DownloadError::NotFound));
-        library
-            .downloads
-            .complete(&second, Err(DownloadError::NotFound));
+        assert_eq!(cached_count(&library, &file).await, 3);
+        assert_eq!(library.get_chapter(&file, 0).await.unwrap().content, "");
+        drop(permits);
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            while library
+                .get_chapter(&file, 0)
+                .await
+                .unwrap()
+                .content
+                .is_empty()
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(cached_count(&library, &file).await, 2);
+        assert!(
+            !library
+                .get_chapter(&file, 1)
+                .await
+                .unwrap()
+                .content
+                .trim()
+                .is_empty()
+        );
+        assert!(library.cached_chapter(&file.id, 3).await.unwrap().is_none());
         library.delete_file(&file.id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn missing_late_body_does_not_publish_a_partial_rebuild() {
+        let (resources, file, _dir) = download_fixture().await;
+        let library = resources.library();
+        diesel::update(schema::chapters::table.filter(schema::chapters::file_id.eq(&file.id)))
+            .set((
+                schema::chapters::title.eq("旧标题"),
+                schema::chapters::content.eq("旧正文"),
+            ))
+            .execute(&mut library.diesel_db.get().await.unwrap())
+            .await
+            .unwrap();
+        // The fixture serves indices 0 and 1 but not 2.
+        let directory = (0..3)
+            .map(|_| SourceDeclaredChapter {
+                title: "新标题".into(),
+                content: None,
+                format: "text".into(),
+            })
+            .collect();
+        assert!(matches!(
+            library.rebuild_chapters(&file, directory).await,
+            Err(ApiError::NotFound(_))
+        ));
+        assert_eq!(
+            library
+                .get_file(&file.id)
+                .await
+                .unwrap()
+                .unwrap()
+                .chapter_count,
+            2
+        );
+        assert_eq!(library.chapter_titles(&file.id).await.unwrap().len(), 2);
+        for idx in 0..2 {
+            let old = library.get_chapter(&file, idx).await.unwrap();
+            assert_eq!(old.title, "旧标题");
+            assert_eq!(old.content, "旧正文");
+        }
     }
 
     #[tokio::test]
@@ -3217,9 +3360,9 @@ mod tests {
             library.get_file(&second.id).await.unwrap().unwrap().label,
             "校对版"
         );
-        library.queue_download(&first);
-        library.queue_download(&first);
-        library.queue_download(&second);
+        library.queue_download(&first, DownloadJob::Missing);
+        library.queue_download(&first, DownloadJob::Missing);
+        library.queue_download(&second, DownloadJob::Missing);
         await_download(&library, &first.id).await;
         await_download(&library, &second.id).await;
         assert_eq!(cached_count(&library, &first).await, 2);

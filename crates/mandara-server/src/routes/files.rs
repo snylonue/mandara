@@ -167,8 +167,8 @@ pub async fn patch_file(
 
 // POST /api/files/{id}/rematerialize -------------------------------------------
 //
-// Clear stored chapter bodies and queue background downloads
-// from its content source. The retry path for incomplete
+// Queue a background replacement without invalidating readable chapters.
+// The retry path for incomplete
 // cached content (e.g. images that fell back to remote URLs because the
 // download failed — the re-pull stores them via `store-image`).
 
@@ -182,8 +182,8 @@ pub async fn rebuild_file_content(
     if !user.can_manage_file(&file) {
         return Err(ApiError::Forbidden);
     }
-    let updated = library.rebuild_file_content(&file).await?;
-    Ok(Json(updated))
+    library.rebuild_file_content(&file).await?;
+    Ok(Json(file))
 }
 
 // DELETE /api/files/{id} -------------------------------------------------------
