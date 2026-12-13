@@ -1913,6 +1913,9 @@ impl<'resources> Library<'resources> {
         series_id: Option<Option<String>>,
         volume_no: Option<Option<u32>>,
     ) -> Result<BookMeta, ApiError> {
+        if volume_no == Some(Some(0)) {
+            return Err(ApiError::bad_request("volume_no must be positive"));
+        }
         let book = self
             .get_book(book_id)
             .await?

@@ -1181,7 +1181,7 @@ export interface components {
             chapters: components["schemas"]["ChapterMeta"][];
             toc: components["schemas"]["TocNode"][];
         };
-        /** @description Metadata edit (creator or admin) plus optional series membership changes. `series_id`: a series id moves the book into it, explicit `null` unassigns, absent keeps the current series. `volume_no`: 1-based ordinal; absent/`null` = next free volume. Volume numbers within a series are unique (409 otherwise). */
+        /** @description Metadata edit (creator or admin) plus optional series membership changes. `series_id`: a series id moves the book into it, explicit `null` unassigns, absent keeps the current series. `volume_no`: 1-based ordinal. Explicit `null`, or assigning a series without a number, selects the next free volume. Omitting both fields preserves membership and numbering. Volume numbers within a series are unique (409 otherwise). */
         PatchBook: {
             title?: string;
             description?: string;

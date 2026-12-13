@@ -221,3 +221,58 @@ async fn attachment_cannot_commit_after_book_deletion() {
             .is_none()
     );
 }
+
+async fn book_in_series() -> Fixture {
+    let f = Fixture::new().await;
+    f.sql(
+        "INSERT INTO series (id, title, created_by) VALUES ('series', '系列', 'user');
+         INSERT INTO books (id, title, created_by, series_id, volume_no)
+         VALUES ('book', '第二卷', 'user', 'series', 2);",
+    )
+    .await;
+    f
+}
+
+#[tokio::test]
+async fn explicit_null_unassigns_a_book_and_zero_is_not_a_valid_volume() {
+    let f = book_in_series().await;
+    let token = f.token("user", Role::User);
+    let patch =
+        async |body: &str| request(f.app(), "PATCH", "/api/books/book", Some(&token), body).await;
+    let response = patch(r#"{"series_id":null}"#).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let unassigned = f.state.library().get_book("book").await.unwrap().unwrap();
+    let zero = patch(r#"{"series_id":"series","volume_no":0}"#).await;
+    assert_eq!(
+        (
+            unassigned.series_id,
+            unassigned.volume_no,
+            zero.status().is_client_error()
+        ),
+        (None, 0, true)
+    );
+    let persisted = f.state.library().get_book("book").await.unwrap().unwrap();
+    assert!(persisted.series_id.is_none());
+    assert_eq!(persisted.volume_no, 0);
+}
+
+#[tokio::test]
+async fn omitted_and_null_volume_numbers_have_distinct_patch_semantics() {
+    let f = book_in_series().await;
+    f.sql("INSERT INTO books (id, title, series_id, volume_no) VALUES ('other', '第四卷', 'series', 4);")
+        .await;
+    let token = f.token("user", Role::User);
+    for (body, volume) in [
+        (r#"{"title":"新版"}"#, 2),
+        (r#"{"volume_no":7}"#, 7),
+        (r#"{"volume_no":null}"#, 5),
+        (r#"{"volume_no":3}"#, 3),
+        (r#"{"series_id":"series"}"#, 5),
+    ] {
+        let response = request(f.app(), "PATCH", "/api/books/book", Some(&token), body).await;
+        assert_eq!(response.status(), StatusCode::OK, "{body}");
+        let persisted = f.state.library().get_book("book").await.unwrap().unwrap();
+        assert_eq!(persisted.series_id.as_deref(), Some("series"));
+        assert_eq!(persisted.volume_no, volume, "{body}");
+    }
+}
