@@ -175,27 +175,6 @@ paths:
         "403":
           $ref: "#/components/responses/Forbidden"
 
-  /api/plugins/sync:
-    post:
-      tags: [plugins]
-      summary: Re-sync the catalogs of every enabled declare-capable instance (admin only)
-      operationId: syncPlugins
-      security:
-        - bearerAuth: []
-      responses:
-        "200":
-          description: Number of books (re-)synced
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [synced]
-                properties:
-                  synced:
-                    type: integer
-        "403":
-          $ref: "#/components/responses/Forbidden"
-
   /api/plugins/instances:
     post:
       tags: [plugins]
@@ -204,10 +183,8 @@ paths:
         basename returned by GET /api/plugins/wasm-files. Registration creates
         an instance with empty configuration; configuration is entered and
         validated separately through PUT /api/plugins/{id}/config.
-        An explicit `id` becomes the source id used in
-        `book_files.source`; metadata and content sources are selected by
-        the user, not linked by plugin entries. A declare-capable
-        instance is synced right away.
+        The server assigns an immutable UUID. Use the returned `id` as the
+        source for metadata and content, never the display name.
       operationId: registerInstance
       security:
         - bearerAuth: []
@@ -218,10 +195,11 @@ paths:
             schema:
               type: object
               required: [wasm_file]
+              additionalProperties: false
               properties:
-                id:
+                name:
                   type: string
-                  description: 'Explicit instance id (default: component basename, then -2, -3, etc.)'
+                  description: Optional display name, trimmed. Blank or omitted uses the plugin name at registration, falling back to the Wasm filename. Names need not be unique.
                 wasm_file:
                   type: string
       responses:
@@ -232,11 +210,45 @@ paths:
               schema:
                 $ref: "#/components/schemas/PluginInstance"
         "400":
-          $ref: "#/components/responses/ValidationError"
+          $ref: "#/components/responses/BadRequest"
         "403":
           $ref: "#/components/responses/Forbidden"
+        "422":
+          $ref: "#/components/responses/InvalidInstanceBody"
 
   /api/plugins/instances/{id}:
+    patch:
+      tags: [plugins]
+      summary: Rename a plugin instance without changing its identity (admin only)
+      operationId: renameInstance
+      security:
+        - bearerAuth: []
+      parameters:
+        - $ref: "#/components/parameters/PluginId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              additionalProperties: false
+              properties:
+                name:
+                  type: string
+                  minLength: 1
+                  description: Non-blank display name. Whitespace is trimmed; duplicates are allowed.
+      responses:
+        "204":
+          description: Instance renamed
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/InvalidInstanceBody"
     delete:
       tags: [plugins]
       summary: Delete a plugin instance (admin only)
@@ -251,27 +263,18 @@ paths:
         "404":
           $ref: "#/components/responses/NotFound"
         "409":
-          description: Files still reference the instance (delete them first)
+          description: Library content or metadata still references the instance. The instance and its state are unchanged.
           content:
             application/json:
               schema:
-                type: object
-                required: [error, files]
-                properties:
-                  error:
-                    type: string
-                  files:
-                    type: array
-                    items:
-                      type: string
+                $ref: "#/components/schemas/PluginInstanceInUse"
 
   /api/plugins/instances/{id}/enabled:
     put:
       tags: [plugins]
       summary: |
         Enable or disable a plugin instance (admin only). Disabling stops
-        sync/browse/materialize; already materialized chapters stay
-        readable.
+        browsing and acquisition; already materialized chapters stay readable.
       operationId: setInstanceEnabled
       security:
         - bearerAuth: []
@@ -294,33 +297,6 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/PluginInstance"
-        "404":
-          $ref: "#/components/responses/NotFound"
-
-  /api/plugins/instances/{id}/sync:
-    post:
-      tags: [plugins]
-      summary: Re-catalogue one plugin instance (admin only)
-      description: |
-        Re-sync the declared catalog of a single instance into the library
-        (the per-instance 重同步 button in the admin page; the full sync
-        is POST /api/plugins/sync).
-      operationId: syncInstance
-      security:
-        - bearerAuth: []
-      parameters:
-        - $ref: "#/components/parameters/PluginId"
-      responses:
-        "200":
-          description: Number of books (re-)synced for the instance
-          content:
-            application/json:
-              schema:
-                type: object
-                required: [synced]
-                properties:
-                  synced:
-                    type: integer
         "404":
           $ref: "#/components/responses/NotFound"
 
@@ -350,7 +326,7 @@ paths:
         Validate and store an instance's configuration (admin only).
         Unknown keys are rejected, required fields enforced, enum indices
         range-checked; errors come back field-by-field for inline form
-        display. A declare-capable instance is re-synced after the change.
+        display.
       operationId: putPluginConfig
       security:
         - bearerAuth: []
@@ -675,7 +651,7 @@ paths:
                     Metadata-only additions create no file, so visibility has no effect.
                 label:
                   type: string
-                  description: Short human label for this edition (e.g. "proofread")
+                  description: Edition label, defaulting to the current instance name for plugin content (e.g. "proofread")
                 book_id:
                   type: string
                   description: |
@@ -1791,9 +1767,10 @@ components:
       name: id
       in: path
       required: true
-      description: Plugin instance id (source id)
+      description: Immutable plugin instance UUID (source id), not its display name
       schema:
         type: string
+        pattern: '^[0-9a-f]{32}$'
 
   securitySchemes:
     bearerAuth:
@@ -1802,6 +1779,12 @@ components:
       bearerFormat: JWT
 
   responses:
+    InvalidInstanceBody:
+      description: Missing or unexpected instance fields, including a client-supplied id
+      content:
+        text/plain:
+          schema:
+            type: string
     ValidationError:
       description: Structured config validation errors (field-by-field for inline form display)
       content:
@@ -2074,7 +2057,7 @@ components:
           type: string
           enum: [epub, txt, plugin]
         label:
-          description: Short human label for this edition
+          description: Edition label, defaulting to the current instance name for plugin content
           type: string
         visibility:
           $ref: "#/components/schemas/Visibility"
@@ -2505,6 +2488,7 @@ components:
           type: string
           enum: [epub, txt, plugin]
         label:
+          description: Edition label, defaulting to the current instance name for plugin content
           type: string
         chapter_count:
           type: integer
@@ -2571,49 +2555,97 @@ components:
           items:
             $ref: "#/components/schemas/TocNode"
 
+    PluginInstanceInUse:
+      type: object
+      required: [error, files, books, series]
+      properties:
+        error:
+          type: string
+        files:
+          description: IDs of files using the instance for content.
+          type: array
+          items:
+            type: string
+        books:
+          description: IDs of books using the instance for metadata, independent of their files.
+          type: array
+          items:
+            type: string
+        series:
+          description: IDs of series using the instance for metadata, including empty series.
+          type: array
+          items:
+            type: string
+
     PluginInstance:
       description: One registered plugin instance (source id = `id`)
       type: object
-      required: [id, wasm_file, name, enabled, capabilities, source_info]
+      required: [id, name, wasm_file, enabled, metadata]
       properties:
         id:
-          description: Source id used in `book_files.source`
+          description: Immutable server-generated source UUID (32 lowercase hex digits)
+          type: string
+          pattern: '^[0-9a-f]{32}$'
+        name:
+          description: Editable, non-unique instance display name, independent of plugin metadata
           type: string
         wasm_file:
           description: Basename of the wasm component backing this instance
           type: string
-        name:
-          description: Human-readable plugin name (from the plugin itself)
-          type: string
         enabled:
+          description: Persisted enable setting, independent of metadata status
           type: boolean
-        capabilities:
-          description: >-
-            Subset of [declare, search, lookup, identify, content, book-file].
-            book-file instances materialize whole book files through the
-            upload parser (file mode wins over chapter mode).
-          type: array
-          items:
-            type: string
-        source_info:
-          description: |
-            Interaction hints declared by the plugin (`source-info` export):
-            how the frontend should present this source when acquiring
-            books. `kind` = "search" | "manual-id" | "browse" | ""
-            (empty = derive from capabilities).
-          type: object
-          required: [kind, id_kind]
+        metadata:
+          $ref: "#/components/schemas/PluginInstanceMetadata"
+
+    PluginCapability:
+      description: A catalog or content operation supported by a plugin.
+      type: string
+      enum: [search, lookup, content, book-file, content-list]
+
+    PluginInstanceMetadata:
+      description: Display metadata when available, otherwise only the failure status.
+      oneOf:
+        - type: object
+          required: [status, name, capabilities, source_info]
           properties:
-            kind:
+            status:
               type: string
-            id_kind:
+              enum: [loaded]
+            name:
+              description: Human-readable plugin name
               type: string
-            id_hint:
+            capabilities:
+              description: Operations declared by the plugin.
+              type: array
+              items:
+                $ref: "#/components/schemas/PluginCapability"
+            source_info:
+              description: |
+                Interaction hints declared by the plugin (`source-info` export):
+                how the frontend should present this source when acquiring
+                books. `kind` = "search" | "manual-id" | ""
+                (empty = derive from capabilities).
+              type: object
+              required: [kind, id_kind]
+              properties:
+                kind:
+                  type: string
+                id_kind:
+                  type: string
+                id_hint:
+                  type: string
+                  nullable: true
+                search_hint:
+                  type: string
+                  nullable: true
+        - type: object
+          required: [status]
+          additionalProperties: false
+          properties:
+            status:
               type: string
-              nullable: true
-            search_hint:
-              type: string
-              nullable: true
+              enum: [failed]
 
     ConfigField:
       description: One field of a plugin's configuration schema

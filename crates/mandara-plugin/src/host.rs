@@ -9,16 +9,15 @@
 //! [`wasmtime::Store`] is created per call, the instance's configuration
 //! is passed explicitly to business exports. Fuel bounds guest
 //! computation without imposing a wall-clock deadline on network waits.
-//! The instance-scoped `state` import provides explicit durable storage.
+//! Business exports borrow a handle to the instance's durable state.
 
 use std::path::Path;
 use std::sync::Arc;
 use tracing::{info, warn};
-use wasmtime::component::{Component, HasSelf, Linker};
+use wasmtime::component::{Component, HasSelf, Linker, Resource, ResourceTable};
 use wasmtime::{Config, Engine, Store};
 
 use crate::error::{BookEntryError, Error, ImageStoreError, Result};
-use mandara_core::model::Sha256Digest;
 use mandara_core::source::{SourceBook, SourceBookFile, SourceChapter, SourceSeries};
 use wasmtime::error::Context as _;
 
@@ -27,16 +26,16 @@ use crate::state::{StateStore, StateStoreError};
 
 // Generates the bindings for the `mandara:plugin/mandara-plugin` world
 // from `wit/mandara.wit`:
-//   - `store::Host` + `state::Host` + `http::Host` traits for the
+//   - `store::Host` + `store::HostState` + `http::Host` traits for the
 //     imported interfaces
 //   - `MandaraPlugin` world handle with `add_to_linker` / `instantiate`
 //     and `call_name`, `call_config_schema`, `call_capabilities`,
-//     `call_declare`, `call_search_books`, `call_get_book`,
-//     `call_get_content`, `call_get_chapter`, `call_identify_upload`,
-//     `call_get_book_file`.
+//     `call_search_books`, `call_get_book`,
+//     `call_get_content`, `call_get_chapter`, `call_get_book_file`.
 wasmtime::component::bindgen!({
     path: "wit",
     world: "mandara:plugin/mandara-plugin",
+    with: { "mandara:plugin/store.state": InstanceState },
     imports: {
         "mandara:plugin/store.log": exact,
         "mandara:plugin/store.store-image": async | trappable,
@@ -46,18 +45,34 @@ wasmtime::component::bindgen!({
 });
 
 // The bindgen macro brings the world-scoped types (`ConfigField`,
-// `ConfigValue`, `BookEntry`, `DeclaredBook`, `SearchResult`) into this
+// `ConfigValue`, `BookEntry`, `DeclaredContent`, `SearchResult`) into this
 // module's scope directly, and generates the interface modules
-// (`mandara::plugin::{store, state, http, types}`) with the `Host` traits.
+// (`mandara::plugin::{store, http, types}`) with the `Host` traits.
 // `ConfigKind` is only referenced *inside* the types interface, so it
 // stays under the interface module.
 pub use mandara::plugin::types::ConfigKind;
 
+impl serde::Serialize for Capability {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.serialize_str(match self {
+            Self::Search => "search",
+            Self::Lookup => "lookup",
+            Self::Content => "content",
+            Self::BookFile => "book-file",
+            Self::ContentList => "content-list",
+        })
+    }
+}
+
 /// Host caps (design R4 guards).
 pub const MAX_SEARCH_LIMIT: u32 = 50;
 pub const MAX_SEARCH_OFFSET: u32 = 10_000;
-pub const MAX_DECLARE_BOOKS: usize = 10_000;
-pub const MAX_DECLARE_CHAPTERS: usize = 100_000;
+pub const MAX_CONTENT_OPTIONS: usize = 10_000;
+pub const MAX_SERIES_BOOKS: usize = 10_000;
+pub const MAX_CONTENT_CHAPTERS: usize = 100_000;
 pub const MAX_CHAPTER_CONTENT_BYTES: usize = 2 * 1024 * 1024;
 /// Whole book files from `get-book-file` are capped at this size (the
 /// http size cap usually kicks in first; this guards non-fetched files).
@@ -66,7 +81,7 @@ pub const MAX_BOOK_FILE_BYTES: usize = 256 * 1024 * 1024;
 /// Per-image byte cap for the `store-image` import (a plugin fetching its
 /// own chapter images must not park arbitrarily large blobs).
 pub const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
-/// Per-call total byte cap for `store-image` (a fresh [`HostState`] per
+/// Per-call total byte cap for `store-image` (a fresh [`CallContext`] per
 /// call makes this accounting free). Roughly a full illustration chapter's
 /// worth of plates.
 pub const MAX_CALL_IMAGE_BYTES: usize = 96 * 1024 * 1024;
@@ -100,61 +115,81 @@ struct HostServices {
     images: Arc<dyn ImageStore>,
 }
 
-/// Per-call context: only identity, bound storage, services, and invocation data.
-struct HostState {
-    instance_id: Arc<str>,
+/// Host representation of the WIT `store.state` resource.
+pub type InstanceState = Arc<dyn StateStore>;
+
+/// A fresh resource table per invocation. Only business calls populate it.
+struct CallContext {
+    log_id: Arc<str>,
     file: Arc<str>,
-    state: Arc<dyn StateStore>,
+    resources: ResourceTable,
     services: HostServices,
     image_bytes_stored: u64,
 }
 
-impl HostState {
-    fn new(instance: &PluginInstance, services: HostServices) -> Self {
-        Self {
-            instance_id: instance.data.id.clone(),
-            file: instance.data.plugin.file.clone(),
-            state: instance.data.state.clone(),
-            services,
-            image_bytes_stored: 0,
-        }
+impl CallContext {
+    fn state(&self, handle: &Resource<State>) -> std::result::Result<&InstanceState, String> {
+        self.resources
+            .get(handle)
+            .map_err(|_| "invalid state handle".into())
     }
 
     fn state_error(&self, error: StateStoreError) -> String {
         match error {
             StateStoreError::QuotaExceeded => "plugin state quota exceeded".into(),
             StateStoreError::Backend(error) => {
-                warn!(plugin = %self.instance_id, error = %error, "plugin state storage failed");
+                warn!(plugin = %self.log_id, error = %error, "plugin state storage failed");
                 "plugin state storage unavailable".into()
             }
         }
     }
 }
 
-impl mandara::plugin::state::Host for HostState {
-    async fn get(&mut self, key: String) -> std::result::Result<Option<Vec<u8>>, String> {
-        self.state.get(&key).await.map_err(|e| self.state_error(e))
+impl mandara::plugin::store::HostState for CallContext {
+    async fn get(
+        &mut self,
+        handle: Resource<State>,
+        key: String,
+    ) -> std::result::Result<Option<Vec<u8>>, String> {
+        self.state(&handle)?
+            .get(&key)
+            .await
+            .map_err(|e| self.state_error(e))
     }
 
-    async fn set(&mut self, key: String, value: Vec<u8>) -> std::result::Result<(), String> {
-        self.state
+    async fn set(
+        &mut self,
+        handle: Resource<State>,
+        key: String,
+        value: Vec<u8>,
+    ) -> std::result::Result<(), String> {
+        self.state(&handle)?
             .set(&key, &value)
             .await
             .map_err(|e| self.state_error(e))
     }
 
-    async fn delete(&mut self, key: String) -> std::result::Result<bool, String> {
-        self.state
+    async fn delete(
+        &mut self,
+        handle: Resource<State>,
+        key: String,
+    ) -> std::result::Result<bool, String> {
+        self.state(&handle)?
             .delete(&key)
             .await
             .map_err(|e| self.state_error(e))
     }
+
+    async fn drop(&mut self, handle: Resource<State>) -> wasmtime::Result<()> {
+        self.resources.delete(handle)?;
+        Ok(())
+    }
 }
 
-impl mandara::plugin::store::Host for HostState {
+impl mandara::plugin::store::Host for CallContext {
     // Logging is infallible; image storage is a trappable host import.
     fn log(&mut self, message: String) {
-        info!(plugin = %self.instance_id, "plugin: {message}");
+        info!(plugin = %self.log_id, "plugin: {message}");
     }
 
     async fn store_image(&mut self, bytes: Vec<u8>, mime: String) -> wasmtime::Result<String> {
@@ -188,9 +223,9 @@ impl mandara::plugin::store::Host for HostState {
 
 // The world `use`s the types interface, which generates a types-only
 // import module; it has no functions.
-impl mandara::plugin::types::Host for HostState {}
+impl mandara::plugin::types::Host for CallContext {}
 
-impl mandara::plugin::http::Host for HostState {
+impl mandara::plugin::http::Host for CallContext {
     /// The only way a plugin touches the outside world. The full policy
     /// (timeout/size caps, redirect limit, stripped logging) lives in
     /// `HttpFetcher`, which suspends the guest while waiting on the network.
@@ -244,7 +279,7 @@ impl mandara::plugin::http::Host for HostState {
 /// Shared execution environment for all compiled plugins.
 pub struct PluginRuntime {
     engine: Engine,
-    linker: Linker<HostState>,
+    linker: Linker<CallContext>,
     services: HostServices,
 }
 
@@ -255,7 +290,9 @@ impl PluginRuntime {
         config.consume_fuel(true);
         let engine = Engine::new(&config)?;
         let mut linker = Linker::new(&engine);
-        MandaraPlugin::add_to_linker::<_, HasSelf<_>>(&mut linker, |state: &mut HostState| state)?;
+        MandaraPlugin::add_to_linker::<_, HasSelf<_>>(&mut linker, |state: &mut CallContext| {
+            state
+        })?;
         Ok(Self {
             engine,
             linker,
@@ -281,18 +318,23 @@ impl PluginRuntime {
         }))
     }
 
+    fn check_engine(&self, plugin: &CompiledPlugin) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            Engine::same(&self.engine, plugin.component.engine()),
+            "plugin component belongs to another runtime"
+        );
+        Ok(())
+    }
+
     /// Bind code, configuration, and storage to one registered instance.
     pub fn instance(
         &self,
         id: impl Into<String>,
         plugin: Arc<CompiledPlugin>,
         config: serde_json::Value,
-        state: Arc<dyn StateStore>,
+        state: InstanceState,
     ) -> anyhow::Result<PluginInstance> {
-        anyhow::ensure!(
-            Engine::same(&self.engine, plugin.component.engine()),
-            "plugin component belongs to another runtime"
-        );
+        self.check_engine(&plugin)?;
         Ok(PluginInstance {
             data: Arc::new(InstanceData {
                 id: Arc::from(id.into()),
@@ -343,6 +385,10 @@ pub struct CompiledPlugin {
 }
 
 impl CompiledPlugin {
+    fn call_result<T>(&self, result: wasmtime::Result<T>) -> Result<T> {
+        Ok(result.with_context(|| format!("call into '{}'", self.file()))?)
+    }
+
     pub fn file(&self) -> &str {
         &self.file
     }
@@ -359,7 +405,7 @@ struct InstanceData {
     id: Arc<str>,
     plugin: Arc<CompiledPlugin>,
     config: serde_json::Value,
-    state: Arc<dyn StateStore>,
+    state: InstanceState,
 }
 
 impl PluginInstance {
@@ -373,8 +419,8 @@ impl PluginInstance {
         &self.data.config
     }
 
-    fn call_result<T>(&self, result: wasmtime::Result<T>) -> Result<T> {
-        Ok(result.with_context(|| format!("call into '{}'", self.file()))?)
+    pub fn compiled(&self) -> &CompiledPlugin {
+        &self.data.plugin
     }
 
     /// Update configuration without rebinding the instance's storage.
@@ -400,85 +446,68 @@ impl PluginInstance {
 impl PluginRuntime {
     async fn instantiate(
         &self,
-        instance: &PluginInstance,
-    ) -> Result<(Store<HostState>, MandaraPlugin)> {
+        plugin: &CompiledPlugin,
+        log_id: Arc<str>,
+    ) -> Result<(Store<CallContext>, MandaraPlugin)> {
+        self.check_engine(plugin)?;
         let mut store = Store::new(
-            instance.data.plugin.component.engine(),
-            HostState::new(instance, self.services.clone()),
+            &self.engine,
+            CallContext {
+                log_id,
+                file: plugin.file.clone(),
+                resources: ResourceTable::new(),
+                services: self.services.clone(),
+                image_bytes_stored: 0,
+            },
         );
         store.set_fuel(MAX_CALL_FUEL)?;
         store.fuel_async_yield_interval(Some(FUEL_YIELD_INTERVAL))?;
-        let bindings = MandaraPlugin::instantiate_async(
-            &mut store,
-            &instance.data.plugin.component,
-            &self.linker,
-        )
-        .await
-        .with_context(|| format!("instantiate '{}'", instance.file()))?;
+        let bindings =
+            MandaraPlugin::instantiate_async(&mut store, &plugin.component, &self.linker)
+                .await
+                .with_context(|| format!("instantiate '{}'", plugin.file()))?;
         Ok((store, bindings))
     }
 
-    /// Prepare a fresh call store and positional configuration for a business export.
-    async fn instantiate_with_config(
+    async fn instantiate_with_state(
         &self,
         instance: &PluginInstance,
-    ) -> Result<(Store<HostState>, MandaraPlugin, Vec<ConfigValue>)> {
-        let schema = self.config_schema(instance).await?;
+    ) -> Result<(
+        Store<CallContext>,
+        MandaraPlugin,
+        Vec<ConfigValue>,
+        Resource<State>,
+    )> {
+        let schema = self.config_schema(instance.compiled()).await?;
         let config = values_from_config(&schema, &instance.data.config);
-        let (store, bindings) = self.instantiate(instance).await?;
-        Ok((store, bindings, config))
+        let (mut store, bindings) = self
+            .instantiate(instance.compiled(), instance.data.id.clone())
+            .await?;
+        let state = store
+            .data_mut()
+            .resources
+            .push(instance.data.state.clone())
+            .context("bind plugin state")?;
+        // The store owns the entry until this call ends. The guest cannot retain it.
+        Ok((store, bindings, config, Resource::new_borrow(state.rep())))
     }
 
-    /// Metadata exports require no configuration, but always have instance storage.
-    pub async fn name(&self, instance: &PluginInstance) -> Result<String> {
-        let (mut store, bindings) = self.instantiate(instance).await?;
-        instance.call_result(bindings.call_name(&mut store).await)
+    /// Introspection works before registration, without configuration or storage.
+    pub async fn name(&self, plugin: &CompiledPlugin) -> Result<String> {
+        let (mut store, bindings) = self.instantiate(plugin, plugin.file.clone()).await?;
+        plugin.call_result(bindings.call_name(&mut store).await)
     }
-    pub async fn source_info(&self, instance: &PluginInstance) -> Result<SourceInfo> {
-        let (mut store, bindings) = self.instantiate(instance).await?;
-        instance.call_result(bindings.call_source_info(&mut store).await)
+    pub async fn source_info(&self, plugin: &CompiledPlugin) -> Result<SourceInfo> {
+        let (mut store, bindings) = self.instantiate(plugin, plugin.file.clone()).await?;
+        plugin.call_result(bindings.call_source_info(&mut store).await)
     }
-    pub async fn config_schema(&self, instance: &PluginInstance) -> Result<Vec<ConfigField>> {
-        let (mut store, bindings) = self.instantiate(instance).await?;
-        instance.call_result(bindings.call_config_schema(&mut store).await)
+    pub async fn config_schema(&self, plugin: &CompiledPlugin) -> Result<Vec<ConfigField>> {
+        let (mut store, bindings) = self.instantiate(plugin, plugin.file.clone()).await?;
+        plugin.call_result(bindings.call_config_schema(&mut store).await)
     }
-    pub async fn capabilities(&self, instance: &PluginInstance) -> Result<Vec<String>> {
-        let (mut store, bindings) = self.instantiate(instance).await?;
-        instance.call_result(bindings.call_capabilities(&mut store).await)
-    }
-
-    /// Full static catalog (`declare` capability). Enforced: never more
-    /// than [`MAX_DECLARE_BOOKS`] books / [`MAX_DECLARE_CHAPTERS`]
-    /// chapters (warns beyond 90% of the cap).
-    pub async fn declare(&self, instance: &PluginInstance) -> Result<Option<Vec<DeclaredBook>>> {
-        let (mut store, bindings, config) = self.instantiate_with_config(instance).await?;
-        let declared = instance.call_result(bindings.call_declare(&mut store, &config).await)?;
-        if let Some(books) = &declared {
-            let chapters = books
-                .iter()
-                .filter_map(|b| b.content.as_ref())
-                .map(|c| c.chapters.len())
-                .sum::<usize>();
-            if books.len() > MAX_DECLARE_BOOKS || chapters > MAX_DECLARE_CHAPTERS {
-                return Err(Error::CatalogLimit {
-                    file: instance.file().to_string(),
-                    books: books.len(),
-                    max_books: MAX_DECLARE_BOOKS,
-                    chapters,
-                    max_chapters: MAX_DECLARE_CHAPTERS,
-                });
-            }
-            if books.len() > MAX_DECLARE_BOOKS * 9 / 10 || chapters > MAX_DECLARE_CHAPTERS * 9 / 10
-            {
-                warn!(
-                    plugin = %instance.file(),
-                    books = books.len(),
-                    chapters,
-                    "declare catalog close to the size cap"
-                );
-            }
-        }
-        Ok(declared)
+    pub async fn capabilities(&self, plugin: &CompiledPlugin) -> Result<Vec<Capability>> {
+        let (mut store, bindings) = self.instantiate(plugin, plugin.file.clone()).await?;
+        plugin.call_result(bindings.call_capabilities(&mut store).await)
     }
 
     /// Paginated catalog search (`search` capability). The host clamps
@@ -492,10 +521,10 @@ impl PluginRuntime {
     ) -> Result<SearchResult> {
         let offset = offset.min(MAX_SEARCH_OFFSET);
         let limit = limit.min(MAX_SEARCH_LIMIT);
-        let (mut store, bindings, config) = self.instantiate_with_config(instance).await?;
-        instance.call_result(
+        let (mut store, bindings, config, state) = self.instantiate_with_state(instance).await?;
+        instance.compiled().call_result(
             bindings
-                .call_search_books(&mut store, &config, query, offset, limit)
+                .call_search_books(&mut store, &config, state, query, offset, limit)
                 .await,
         )
     }
@@ -506,8 +535,12 @@ impl PluginRuntime {
         instance: &PluginInstance,
         book_id: &str,
     ) -> Result<Option<BookEntry>> {
-        let (mut store, bindings, config) = self.instantiate_with_config(instance).await?;
-        instance.call_result(bindings.call_get_book(&mut store, &config, book_id).await)
+        let (mut store, bindings, config, state) = self.instantiate_with_state(instance).await?;
+        instance.compiled().call_result(
+            bindings
+                .call_get_book(&mut store, &config, state, book_id)
+                .await,
+        )
     }
 
     /// Fetch one chapter (`content` capability). Content is capped at
@@ -518,10 +551,10 @@ impl PluginRuntime {
         book_id: &str,
         index: u32,
     ) -> Result<Option<SourceChapter>> {
-        let (mut store, bindings, config) = self.instantiate_with_config(instance).await?;
-        let chapter = instance.call_result(
+        let (mut store, bindings, config, state) = self.instantiate_with_state(instance).await?;
+        let chapter = instance.compiled().call_result(
             bindings
-                .call_get_chapter(&mut store, &config, book_id, index)
+                .call_get_chapter(&mut store, &config, state, book_id, index)
                 .await,
         )?;
         match chapter {
@@ -549,20 +582,20 @@ impl PluginRuntime {
         instance: &PluginInstance,
         reference: &str,
     ) -> Result<Option<Vec<ContentOption>>> {
-        let (mut store, bindings, config) = self.instantiate_with_config(instance).await?;
-        let options = instance.call_result(
+        let (mut store, bindings, config, state) = self.instantiate_with_state(instance).await?;
+        let options = instance.compiled().call_result(
             bindings
-                .call_list_content(&mut store, &config, reference)
+                .call_list_content(&mut store, &config, state, reference)
                 .await,
         )?;
         if options
             .as_ref()
-            .is_some_and(|items| items.len() > MAX_DECLARE_BOOKS)
+            .is_some_and(|items| items.len() > MAX_CONTENT_OPTIONS)
         {
             return Err(Error::ContentLimit {
                 file: instance.file().to_string(),
                 resource: "content options",
-                limit: MAX_DECLARE_BOOKS,
+                limit: MAX_CONTENT_OPTIONS,
             });
         }
         Ok(options)
@@ -574,38 +607,22 @@ impl PluginRuntime {
         instance: &PluginInstance,
         content_id: &str,
     ) -> Result<Option<mandara_core::source::SourceDeclaredContent>> {
-        let (mut store, bindings, config) = self.instantiate_with_config(instance).await?;
-        let content = instance.call_result(
+        let (mut store, bindings, config, state) = self.instantiate_with_state(instance).await?;
+        let content = instance.compiled().call_result(
             bindings
-                .call_get_content(&mut store, &config, content_id)
+                .call_get_content(&mut store, &config, state, content_id)
                 .await,
         )?;
         if let Some(content) = &content
-            && content.chapters.len() > MAX_DECLARE_CHAPTERS
+            && content.chapters.len() > MAX_CONTENT_CHAPTERS
         {
             return Err(Error::ContentLimit {
                 file: instance.file().to_string(),
                 resource: "content chapters",
-                limit: MAX_DECLARE_CHAPTERS,
+                limit: MAX_CONTENT_CHAPTERS,
             });
         }
         Ok(content.map(Into::into))
-    }
-
-    /// Upload identification (`identify` capability).
-    pub async fn identify_upload(
-        &self,
-        instance: &PluginInstance,
-        filename: &str,
-        file_hash: &Sha256Digest,
-    ) -> Result<Option<SourceBook>> {
-        let (mut store, bindings, config) = self.instantiate_with_config(instance).await?;
-        let book = instance.call_result(
-            bindings
-                .call_identify_upload(&mut store, &config, filename, file_hash.as_str())
-                .await,
-        )?;
-        Ok(book.map(SourceBook::try_from).transpose()?)
     }
 
     /// Resolve a series into individually identified, validated member books.
@@ -614,15 +631,15 @@ impl PluginRuntime {
         instance: &PluginInstance,
         series_id: &str,
     ) -> Result<Option<SeriesResult>> {
-        let (mut store, bindings, config) = self.instantiate_with_config(instance).await?;
-        let result = instance.call_result(
+        let (mut store, bindings, config, state) = self.instantiate_with_state(instance).await?;
+        let result = instance.compiled().call_result(
             bindings
-                .call_get_series(&mut store, &config, series_id)
+                .call_get_series(&mut store, &config, state, series_id)
                 .await,
         )?;
         if let Some(series) = &result {
             SourceSeries::try_from(series.series.clone())?;
-            if series.books.len() > MAX_DECLARE_BOOKS {
+            if series.books.len() > MAX_SERIES_BOOKS {
                 return Err(BookEntryError::Identity("series member limit exceeded".into()).into());
             }
             let mut ids = std::collections::HashSet::new();
@@ -648,10 +665,10 @@ impl PluginRuntime {
         instance: &PluginInstance,
         book_id: &str,
     ) -> Result<Option<SourceBookFile>> {
-        let (mut store, bindings, config) = self.instantiate_with_config(instance).await?;
-        let file = instance.call_result(
+        let (mut store, bindings, config, state) = self.instantiate_with_state(instance).await?;
+        let file = instance.compiled().call_result(
             bindings
-                .call_get_book_file(&mut store, &config, book_id)
+                .call_get_book_file(&mut store, &config, state, book_id)
                 .await,
         )?;
         match file {

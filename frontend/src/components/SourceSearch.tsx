@@ -8,8 +8,6 @@
 //   - "manual-id" — no search (wenku8-style login-walled sources); users
 //     enter a book id directly (`lookup`), with a per-source hint from
 //     `source_info.id_hint`;
-//   - "browse"    — a declared catalog, already synced at startup;
-//     there is nothing to pick.
 // The declared kind wins only when it matches this frontend's
 // capabilities-derived reality; unsupported future kinds degrade to the
 // capability default, so one new plugin cannot break the picker.
@@ -23,18 +21,18 @@ import { useTranslation } from "react-i18next";
 import { api, ApiError } from "../api";
 import { Modal } from "./Modal";
 import { ContentFilePicker } from "./ContentFilePicker";
-import type { PluginInstance, PluginSearchItem, PluginSearchResponse, PluginSeriesLookupResponse } from "../types";
+import type { LoadedPluginInstance, PluginInstance, PluginSearchItem, PluginSearchResponse, PluginSeriesLookupResponse } from "../types";
 
 export const SEARCH_PAGE_SIZE = 10;
 
 export type SeriesSourcePick = {
-  instance: PluginInstance;
+  instance: LoadedPluginInstance;
   item: PluginSeriesLookupResponse["series"];
   books: PluginSeriesLookupResponse["books"];
 };
 
 export type SourcePick = {
-  instance: PluginInstance;
+  instance: LoadedPluginInstance;
   item: PluginSearchItem;
 };
 
@@ -43,21 +41,16 @@ export type SourcePick = {
  * are independent: a source with both `search` and `lookup` capabilities
  * offers ID entry first and search as an explicit alternative,
  * while a `lookup`-only source shows just the manual entry
- * (wenku8-style) and a `declare`-only source offers nothing here.
+ * (wenku8-style).
  */
 export type SourceInteraction = {
   /** The primary interaction (kept for callers that render one mode). */
-  kind: "search" | "manual-id" | "browse";
+  kind: "search" | "manual-id" | "none";
   /** The catalog is browsable with a query box (`search` capability). */
   canSearch: boolean;
   /** A book id can be entered directly (`lookup` capability). */
   canManualId: boolean;
 };
-
-/** Whether a source supports the given capability. */
-function has(inst: PluginInstance, cap: string): boolean {
-  return inst.capabilities.includes(cap);
-}
 
 /**
  * Resolve a source's acquisition affordances. The plugin's `source-info`
@@ -66,13 +59,14 @@ function has(inst: PluginInstance, cap: string): boolean {
  * from capabilities (so a stale/unknown declared kind degrades
  * gracefully). Search and manual-id are independent booleans.
  */
-export function sourceInteraction(inst: PluginInstance): SourceInteraction {
-  const declared = inst.source_info?.kind;
-  const canSearch = has(inst, "search");
-  const canManualId = has(inst, "lookup");
+export function sourceInteraction(inst: LoadedPluginInstance): SourceInteraction {
+  const { capabilities, source_info } = inst.metadata;
+  const declared = source_info.kind;
+  const canSearch = capabilities.includes("search");
+  const canManualId = capabilities.includes("lookup");
   if (declared === "manual-id") {
     return {
-      kind: canManualId ? "manual-id" : canSearch ? "search" : "browse",
+      kind: canManualId ? "manual-id" : canSearch ? "search" : "none",
       canSearch,
       canManualId,
     };
@@ -83,19 +77,19 @@ export function sourceInteraction(inst: PluginInstance): SourceInteraction {
   if (canManualId) {
     return { kind: "manual-id", canSearch, canManualId };
   }
-  return { kind: "browse", canSearch, canManualId };
+  return { kind: "none", canSearch, canManualId };
 }
 
 /** The search-box placeholder of a source (its declared hint, else the
  * locale fallback). */
-export function searchPlaceholder(inst: PluginInstance, fallback: string): string {
-  return inst.source_info?.search_hint?.trim() || fallback;
+export function searchPlaceholder(inst: LoadedPluginInstance, fallback: string): string {
+  return inst.metadata.source_info.search_hint?.trim() || fallback;
 }
 
 /** The manual-id entry hint of a source (its declared hint, else the
  * locale fallback). */
-export function idHint(inst: PluginInstance, fallback: string): string {
-  return inst.source_info?.id_hint?.trim() || fallback;
+export function idHint(inst: LoadedPluginInstance, fallback: string): string {
+  return inst.metadata.source_info.id_hint?.trim() || fallback;
 }
 
 /** Fetch one search page of an instance's catalog. */
@@ -115,7 +109,7 @@ export async function searchSource(
 type SourceSearchProps = {
   purpose?: "metadata" | "content";
   instances: PluginInstance[];
-  filter: (i: PluginInstance) => boolean;
+  filter: (i: LoadedPluginInstance) => boolean;
   pickLabel?: (item: PluginSearchItem) => string;
   disabled?: boolean;
   onLoadingChange?: (loading: boolean) => void;
@@ -132,7 +126,9 @@ type SourceSearchProps = {
 export function SourceSearchPane(props: SourceSearchProps) {
   const { instances, filter, pickLabel } = props;
   const { t } = useTranslation();
-  const options = instances.filter(filter);
+  const options = instances
+    .filter((instance): instance is LoadedPluginInstance => instance.metadata.status === "loaded")
+    .filter(filter);
   const [sel, setSel] = useState("");
   const [q, setQ] = useState("");
   const [result, setResult] = useState<PluginSearchResponse | null>(null);
@@ -150,7 +146,7 @@ export function SourceSearchPane(props: SourceSearchProps) {
   const selected = options.find((i) => i.id === sel);
   const interaction = selected ? sourceInteraction(selected) : null;
   // ID lookup is primary; search is an explicit alternative when supported.
-  const contentList = props.purpose === "content" && selected?.capabilities.includes("content-list");
+  const contentList = props.purpose === "content" && selected?.metadata.capabilities.includes("content-list");
   const canSearch = !contentList && (interaction?.canSearch ?? false);
   const canManualId = !contentList && (interaction?.canManualId ?? false);
   const showSearch = canSearch && (searchMode || !canManualId);
@@ -252,7 +248,7 @@ export function SourceSearchPane(props: SourceSearchProps) {
           <option value="">{t("plugin.chooseSource")}</option>
           {options.map((i) => (
             <option key={i.id} value={i.id}>
-              {i.name === i.id ? i.name : `${i.name}（${i.id}）`}
+              {i.name}
             </option>
           ))}
         </select>
@@ -310,8 +306,8 @@ export function SourceSearchPane(props: SourceSearchProps) {
           </div>
         </div>
       )}
-      {!contentList && !loading && !error && interaction?.kind === "browse" && sel && (
-        <p className="hint">{t("plugin.browseSynced")}</p>
+      {!contentList && !loading && !error && interaction?.kind === "none" && sel && (
+        <p className="hint">{t("plugin.sourcePickerUnavailable")}</p>
       )}
       <ul className="source-results">
         {items.map((item) => (
@@ -364,7 +360,7 @@ export function SourceBrowserDialog({
   open: boolean;
   onClose: () => void;
   instances: PluginInstance[];
-  filter: (i: PluginInstance) => boolean;
+  filter: (i: LoadedPluginInstance) => boolean;
   onPick: (pick: SourcePick) => Promise<void> | void;
   title: string;
   pickLabel?: (item: PluginSearchItem) => string;

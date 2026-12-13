@@ -74,18 +74,22 @@ def main():
                         raise AssertionError("servers did not become ready")
                     time.sleep(0.1)
 
-            for source in ["wiki", "reader"]:
-                config = {"base-url": f"http://127.0.0.1:{mock_port}/{source}"}
-                config["page-size" if source == "wiki" else "max-chapters"] = 20
-                request("POST", "/plugins/instances", {"id": source, "wasm_file": source + ".wasm", "config": config})
-            search = request("GET", "/plugins/wiki/search?limit=3")
+            def register(source, config):
+                instance = request("POST", "/plugins/instances", {"name": source, "wasm_file": source + ".wasm"})
+                source_id = instance["id"]
+                request("PUT", f"/plugins/{source_id}/config", {"config": config})
+                return source_id
+
+            wiki = register("wiki", {"base-url": f"http://127.0.0.1:{mock_port}/wiki", "page-size": 20})
+            reader = register("reader", {"base-url": f"http://127.0.0.1:{mock_port}/reader", "max-chapters": 20})
+            search = request("GET", f"/plugins/{wiki}/search?limit=3")
             assert len(search["items"]) == 3 and all(i["kind"] == "book" for i in search["items"])
-            lookup = request("GET", "/plugins/reader/lookup?q=r-9")
+            lookup = request("GET", f"/plugins/{reader}/lookup?q=r-9")
             assert [b["id"] for b in lookup["items"]] == ["r-alpha", "r-beta"]
-            acquire({"plugin_source": "reader", "plugin_book_id": "r-9"}, expected=400)
+            acquire({"plugin_source": reader, "plugin_book_id": "r-9"}, expected=400)
             print("ok: series lookup exposes real book IDs, not one combined book")
 
-            result = acquire({"plugin_source": "reader", "plugin_book_id": "r-beta", "meta_plugin_source": "wiki", "meta_plugin_book_id": "w-beta", "visibility": "public"})
+            result = acquire({"plugin_source": reader, "plugin_book_id": "r-beta", "meta_plugin_source": wiki, "meta_plugin_book_id": "w-beta", "visibility": "public"})
             assert len(result["books"]) == 1 and result["series"] is not None
             detail = result["books"][0]
             book_id, file = detail["book"]["id"], detail["files"][0]
@@ -94,32 +98,37 @@ def main():
             assert "volume_offset" not in file and "volume_no" not in file
             assert file["format"] == "plugin"  # Guest declares chapter content despite both capabilities.
             assert file["chapter_count"] == 2
-            chapter = request("GET", f'/files/{file["id"]}/chapters/0')
+            assert file["source"] == reader and file["label"] == "reader"
+            request("PATCH", f"/plugins/instances/{reader}", {"name": "正文 / #1"})
+            renamed = request("GET", f'/files/{file["id"]}')["file"]
+            assert renamed["source"] == reader and renamed["label"] == "正文 / #1"
+            # Acquisition queues chapter bodies. Join the writer before testing cached reads.
+            chapter = request("POST", f'/files/{file["id"]}/chapters/0/retry')
             assert chapter["title"] == "第三章 觉醒"
             assert "mock-source.py" in chapter["content"]
             print("ok: selected metadata/content books stay independent; chapter zero is volume-local")
 
-            request("POST", "/plugins/instances", {"id": "hello", "wasm_file": "hello.wasm", "config": {"site-name": "独立内容源"}})
-            attached = acquire({"plugin_source": "hello", "plugin_book_id": "hello-content-2", "book_id": book_id, "visibility": "public"})["books"][0]
+            hello = register("hello", {"site-name": "独立内容源"})
+            attached = acquire({"plugin_source": hello, "plugin_book_id": "hello-content-2", "book_id": book_id, "visibility": "public"})["books"][0]
             assert attached["book"]["id"] == book_id
             assert attached["book"]["title"] == detail["book"]["title"]
-            content_only = next(f for f in attached["files"] if f["source"] == "hello")
+            content_only = next(f for f in attached["files"] if f["source"] == hello)
             assert content_only["external_id"] == "hello-content-2"
             assert content_only["content_mode"] == "chapters"
             assert request("GET", f'/files/{content_only["id"]}/chapters/2')["content"] == ""
             request("DELETE", f'/files/{content_only["id"]}')
             print("ok: content IDs attach without provider metadata lookup")
 
-            first = acquire({"plugin_source": "wiki", "plugin_book_id": "w-alpha", "metadata_only": "true"})
+            first = acquire({"plugin_source": wiki, "plugin_book_id": "w-alpha", "metadata_only": "true"})
             assert first["series"]["id"] == result["series"]["id"]
             assert first["books"][0]["files"] == []
             request("POST", f'/books/{book_id}/refresh')
             assert request("GET", f'/files/{file["id"]}/chapters/0')["content"] == chapter["content"]
             print("ok: separately acquired metadata-only volumes share their explicit parent series")
 
-            second = acquire({"plugin_source": "reader", "plugin_book_id": "r-alpha", "book_id": book_id})["books"][0]["files"][0]
+            second = acquire({"plugin_source": reader, "plugin_book_id": "r-alpha", "book_id": book_id})["books"][0]["files"][0]
             assert second["id"] != file["id"]
-            assert request("GET", f'/files/{second["id"]}/chapters/0')["title"] == "第一章 相遇"
+            assert request("POST", f'/files/{second["id"]}/chapters/0/retry')["title"] == "第一章 相遇"
             request("POST", f'/books/{book_id}/refresh')
             details = request("GET", f'/books/{book_id}')
             assert {f["external_id"] for f in details["files"]} == {"r-alpha", "r-beta"}
@@ -127,7 +136,7 @@ def main():
             assert request("GET", f'/files/{file["id"]}/chapters/0')["content"] == chapter["content"]
             request("DELETE", f'/files/{second["id"]}')
             assert request("GET", f'/files/{file["id"]}/chapters/0')["content"] == chapter["content"]
-            request("POST", f'/files/{file["id"]}/content-source', {"content_source": "reader"}, expected=405)
+            request("POST", f'/files/{file["id"]}/content-source', {"content_source": reader}, expected=405)
             print("ok: multiple content items are independently selectable, refreshable and deletable")
 
             uploaded = acquire({"visibility": "public"}, upload=True)["books"][0]
@@ -138,9 +147,9 @@ def main():
             assert request("GET", f'/files/{local["id"]}/chapters/0') == before
             attached = acquire({"book_id": uploaded["book"]["id"], "visibility": "public"}, upload=True)
             assert attached["books"][0]["book"]["id"] == uploaded["book"]["id"]
-            plugin = acquire({"plugin_source": "reader", "plugin_book_id": "r-2", "book_id": uploaded["book"]["id"]})
+            plugin = acquire({"plugin_source": reader, "plugin_book_id": "r-2", "book_id": uploaded["book"]["id"]})
             assert plugin["books"][0]["files"][0]["format"] == "epub"
-            another = acquire({"plugin_source": "reader", "plugin_book_id": "r-2", "book_id": book_id})
+            another = acquire({"plugin_source": reader, "plugin_book_id": "r-2", "book_id": book_id})
             assert another["books"][0]["files"][0]["id"] != plugin["books"][0]["files"][0]["id"]
             print("ok: upload/attach/file-mode acquisition remains supported")
         finally:

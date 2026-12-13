@@ -45,8 +45,8 @@ export function ShareBookDialog({ files, initialFileId, onClose, onCreated }: {
               setSelected((ids) => event.target.checked ? [...ids, file.id] : ids.filter((id) => id !== file.id));
             }} />
             <span>
-              <strong>{file.label || (file.source === "local" ? file.format : file.source)}</strong>
-              <span className="hint">{file.source} · {file.format} · {t("common.chaptersTotal", { count: file.chapter_count })}</span>
+              <strong>{file.label || file.format}</strong>
+              <span className="hint">{file.format} · {t("common.chaptersTotal", { count: file.chapter_count })}</span>
             </span>
           </label>
         ))}

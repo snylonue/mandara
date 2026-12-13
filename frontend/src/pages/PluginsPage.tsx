@@ -1,6 +1,6 @@
 // Admin page: plugin instance management.
 //
-// Lists registered instances (enable/disable, delete, re-sync), registers
+// Lists registered instances (enable/disable, delete), registers
 // new instances from the compiled wasm files, and renders the
 // schema-driven configuration form per instance.
 
@@ -13,6 +13,7 @@ import type {
   ConfigField,
   ConfigSchema,
   PluginInstance,
+  PluginInstanceInUse,
   ValidationErrorResponse,
 } from "../types";
 
@@ -201,9 +202,11 @@ export function PluginsPage() {
   const [instances, setInstances] = useState<PluginInstance[]>([]);
   const [wasmFiles, setWasmFiles] = useState<string[]>([]);
   const [configFor, setConfigFor] = useState<string | null>(null);
+  const [editing, setEditing] = useState<{ id: string; name: string } | null>(null);
+  const [renaming, setRenaming] = useState(false);
   // register form
   const [regFile, setRegFile] = useState("");
-  const [regId, setRegId] = useState("");
+  const [regName, setRegName] = useState("");
   const [regBusy, setRegBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -233,11 +236,11 @@ export function PluginsPage() {
       await api<PluginInstance>("/plugins/instances", {
         method: "POST",
         body: JSON.stringify({
-          id: regId.trim() || undefined,
+          name: regName.trim() || undefined,
           wasm_file: regFile,
         }),
       });
-      setRegId("");
+      setRegName("");
       toast.push("success", t("plugin.registered"));
       await load();
     } catch (e) {
@@ -259,25 +262,38 @@ export function PluginsPage() {
     }
   }
 
-  async function syncInstance(instance: PluginInstance) {
+  async function rename() {
+    if (!editing || renaming || !editing.name.trim()) return;
+    const { id, name } = editing;
+    setRenaming(true);
     try {
-      const r = await api<{ synced: number }>(`/plugins/instances/${instance.id}/sync`, {
-        method: "POST",
+      await api<void>(`/plugins/instances/${id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ name: name.trim() }),
       });
-      toast.push("success", t("plugin.synced", { n: String(r.synced) }));
-      await load();
+      setInstances((list) => list.map((item) => item.id === id ? { ...item, name: name.trim() } : item));
+      setEditing(null);
     } catch (e) {
       toast.push("error", e instanceof Error ? e.message : t("common.failed_verb"));
+    } finally {
+      setRenaming(false);
     }
   }
 
   async function deleteInstance(instance: PluginInstance) {
-    if (!window.confirm(t("plugin.confirmDelete", { id: instance.id }))) return;
+    if (!window.confirm(t("plugin.confirmDelete", { name: instance.name }))) return;
     try {
       await api(`/plugins/instances/${instance.id}`, { method: "DELETE" });
       if (configFor === instance.id) setConfigFor(null);
       await load();
     } catch (e) {
+      if (e instanceof ApiError && e.status === 409 && e.details) {
+        const { files, books, series } = e.details as PluginInstanceInUse;
+        toast.push("warning", t("plugin.instanceInUse", {
+          name: instance.name, files: files.length, books: books.length, series: series.length,
+        }));
+        return;
+      }
       toast.push("error", e instanceof Error ? e.message : t("common.failed_verb"));
     }
   }
@@ -304,9 +320,10 @@ export function PluginsPage() {
               ))}
             </select>
             <input
-              placeholder={t("plugin.idPlaceholder")}
-              value={regId}
-              onChange={(e) => setRegId(e.target.value)}
+              aria-label={t("plugin.instanceName")}
+              placeholder={t("plugin.namePlaceholder")}
+              value={regName}
+              onChange={(e) => setRegName(e.target.value)}
             />
             <button className="btn primary" disabled={regBusy} onClick={() => void register()}>
               {regBusy ? t("common.loading") : t("plugin.register")}
@@ -326,9 +343,13 @@ export function PluginsPage() {
             <div className="file-head">
               <div className="file-title">
                 <span className="file-label">{instance.name}</span>
-                <span className="tag">{instance.id}</span>
                 <span className={`tag ${instance.enabled ? "tag-public" : ""}`}>
                   {instance.enabled ? t("plugin.enabled") : t("plugin.disabled")}
+                </span>
+                <span className={`tag ${instance.metadata.status === "failed" ? "tag-danger" : ""}`}>
+                  {instance.metadata.status === "loaded"
+                    ? t("plugin.metadataLoaded")
+                    : t("plugin.metadataFailed")}
                 </span>
               </div>
               <div className="row-actions">
@@ -338,8 +359,9 @@ export function PluginsPage() {
                 >
                   {instance.enabled ? t("plugin.disable") : t("plugin.enable")}
                 </button>
-                <button className="btn sm" onClick={() => void syncInstance(instance)}>
-                  {t("plugin.resync")}
+                <button className="btn sm" disabled={renaming || editing?.id === instance.id}
+                  onClick={() => setEditing({ id: instance.id, name: instance.name })}>
+                  {t("plugin.rename")}
                 </button>
                 <button className="btn sm" onClick={() => setConfigFor(instance.id)}>
                   {t("plugin.configure")}
@@ -350,13 +372,28 @@ export function PluginsPage() {
               </div>
             </div>
             <div className="hint file-sub">
+              {instance.metadata.status === "loaded" && instance.metadata.name !== instance.name && (
+                <span>{instance.metadata.name} · </span>
+              )}
               {instance.wasm_file}
-              {instance.capabilities.length > 0 && (
+              {instance.metadata.status === "loaded" && instance.metadata.capabilities.length > 0 && (
                 <span>
-                  · {caps(instance.capabilities)}
+                  · {caps(instance.metadata.capabilities)}
                 </span>
               )}
             </div>
+            {editing?.id === instance.id && (
+              <form className="inline-form" onSubmit={(event) => { event.preventDefault(); void rename(); }}>
+                <input autoFocus aria-label={t("plugin.newName")} value={editing.name} disabled={renaming}
+                  onChange={(event) => setEditing({ id: instance.id, name: event.target.value })} />
+                <button className="btn sm primary" disabled={renaming || !editing.name.trim()}>
+                  {t("plugin.saveName")}
+                </button>
+                <button type="button" className="btn sm" disabled={renaming} onClick={() => setEditing(null)}>
+                  {t("library.cancel")}
+                </button>
+              </form>
+            )}
             {configFor === instance.id && (
               <ConfigForm
                 instance={instance}

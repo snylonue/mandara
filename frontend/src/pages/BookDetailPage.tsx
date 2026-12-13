@@ -44,11 +44,13 @@ const fmtPercent = (s: ReadingProgress) => {
 /// also allows ownerless public catalogs, but never other users' uploads.
 function FileSection({
   file,
+  sourceName,
   canManage,
   onChanged,
   onShare,
 }: {
   file: FileMeta;
+  sourceName?: string;
   canManage: boolean;
   onChanged: () => Promise<void>;
   onShare: (fileId: string, kind: "book" | "session", sessionId?: string) => Promise<void>;
@@ -111,11 +113,11 @@ function FileSection({
       <div className="file-head">
         <div className="file-title">
           <Link to={`/read/${file.id}`} className="file-label">
-            {file.label || (file.source === "local" ? file.format : file.source)}
+            {file.label || file.format}
           </Link>
           <span className={`fmt-badge fmt-${file.format}`}>{file.format}</span>
           {file.source !== "local" && (
-            <span className="tag" title={t("book.contentSourceLine", { source: file.source, external: file.external_id })}>
+            <span className="tag" title={t("book.contentSourceLine", { source: sourceName || file.label || t("book.pluginTag"), external: file.external_id })}>
               {t("book.pluginTag")}
             </span>
           )}
@@ -226,6 +228,7 @@ export function BookDetailPage() {
   const { user } = useAuth();
   const toast = useToast();
   const instances = usePluginInstances();
+  const sourceNames = new Map(instances.map(({ id, name }) => [id, name]));
   const [detail, setDetail] = useState<BookEntry | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [share, setShare] = useState<ShareInfo | null>(null);
@@ -614,6 +617,7 @@ export function BookDetailPage() {
           <FileSection
             key={f.id}
             file={f}
+            sourceName={sourceNames.get(f.source)}
             canManage={user !== null && (user.role === "admin" || f.owner_id === user.id)}
             onChanged={load}
             onShare={makeShare}
@@ -711,8 +715,8 @@ export function BookDetailPage() {
               instances={instances}
               filter={(i) =>
                 i.enabled &&
-                (i.capabilities.includes("content") ||
-                  i.capabilities.includes("book-file"))
+                (i.metadata.capabilities.includes("content") ||
+                  i.metadata.capabilities.includes("book-file"))
               }
               pickLabel={() => t("book.useAsContentSource")}
               onPick={(pick) => {

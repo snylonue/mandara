@@ -2,10 +2,10 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../api";
-import type { PluginContentOption, PluginInstance } from "../types";
+import type { PluginContentOption, LoadedPluginInstance } from "../types";
 
 export function ContentFilePicker({ instance, initialReference = "", disabled = false, selectedIds = [], multiple = false, onPick, onClear, onLoadingChange }: {
-  instance: PluginInstance;
+  instance: LoadedPluginInstance;
   initialReference?: string;
   disabled?: boolean;
   selectedIds?: string[];
@@ -55,7 +55,7 @@ export function ContentFilePicker({ instance, initialReference = "", disabled = 
   }
   const available = (items ?? []).filter((item) => item.available);
   return <div className="content-file-picker">
-    <p className="hint">{instance.source_info?.id_hint?.trim() || t("plugin.contentBookHint")}</p>
+    <p className="hint">{instance.metadata.source_info.id_hint?.trim() || t("plugin.contentBookHint")}</p>
     <div className="row">
       <input aria-label={t("plugin.contentBookReference")} placeholder={t("plugin.contentBookReference")}
         value={reference} disabled={disabled || picking}

@@ -565,18 +565,14 @@ impl Guest for BangumiPlugin {
         ]
     }
 
-    fn capabilities() -> Vec<String> {
-        // Metadata only: browse + fetch by id; no catalog dump, no
-        // content, no upload identification.
-        vec!["search".into(), "lookup".into()]
-    }
-
-    fn declare(_config: Vec<ConfigValue>) -> Option<Vec<DeclaredBook>> {
-        None // huge source: never enumerated eagerly
+    fn capabilities() -> Vec<Capability> {
+        // Metadata only: browse and fetch by ID.
+        vec![Capability::Search, Capability::Lookup]
     }
 
     fn search_books(
         config: Vec<ConfigValue>,
+        _state: &State,
         query: String,
         offset: u32,
         limit: u32,
@@ -628,7 +624,7 @@ impl Guest for BangumiPlugin {
         }
     }
 
-    fn get_book(config: Vec<ConfigValue>, book_id: String) -> Option<BookEntry> {
+    fn get_book(config: Vec<ConfigValue>, _state: &State, book_id: String) -> Option<BookEntry> {
         if let Some(ids) = book_id.strip_prefix("bgm:volume:") {
             let (parent, member) = ids.split_once(':')?;
             let parent: u64 = parent.parse().ok()?;
@@ -654,7 +650,11 @@ impl Guest for BangumiPlugin {
         }
     }
 
-    fn get_series(config: Vec<ConfigValue>, series_id: String) -> Option<SeriesResult> {
+    fn get_series(
+        config: Vec<ConfigValue>,
+        _state: &State,
+        series_id: String,
+    ) -> Option<SeriesResult> {
         let id: u64 = series_id
             .strip_prefix("bgm:series:")
             .unwrap_or(&series_id)
@@ -688,27 +688,36 @@ impl Guest for BangumiPlugin {
         Some(SeriesResult { series, books })
     }
 
-    fn list_content(_config: Vec<ConfigValue>, _reference: String) -> Option<Vec<ContentOption>> {
+    fn list_content(
+        _config: Vec<ConfigValue>,
+        _state: &State,
+        _reference: String,
+    ) -> Option<Vec<ContentOption>> {
         None
     }
 
-    fn get_content(_config: Vec<ConfigValue>, _content_id: String) -> Option<DeclaredContent> {
+    fn get_content(
+        _config: Vec<ConfigValue>,
+        _state: &State,
+        _content_id: String,
+    ) -> Option<DeclaredContent> {
         None
     }
 
-    fn get_chapter(_config: Vec<ConfigValue>, _book_id: String, _index: u32) -> Option<Chapter> {
+    fn get_chapter(
+        _config: Vec<ConfigValue>,
+        _state: &State,
+        _book_id: String,
+        _index: u32,
+    ) -> Option<Chapter> {
         None // no `content` capability; host never calls this
     }
 
-    fn identify_upload(
+    fn get_book_file(
         _config: Vec<ConfigValue>,
-        _filename: String,
-        _file_hash: String,
-    ) -> Option<BookEntry> {
-        None // no `identify` capability; host never calls this
-    }
-
-    fn get_book_file(_config: Vec<ConfigValue>, _book_id: String) -> Option<BookFile> {
+        _state: &State,
+        _book_id: String,
+    ) -> Option<BookFile> {
         None // no `book-file` capability; host never calls this
     }
 }

@@ -75,18 +75,7 @@
      }
  }
  
-@@ -71,8 +77,8 @@
-         id -> Text,
-         wasm_file -> Text,
-         config -> Text,
--        enabled -> Integer,
--        created_at -> Text,
-+        enabled -> BigInt,
-+        created_at -> diesel::sql_types::TimestamptzSqlite,
-     }
- }
- 
-@@ -89,7 +95,7 @@
+@@ -80,7 +86,7 @@
          id -> Text,
          user_id -> Text,
          label -> Text,
@@ -95,7 +84,7 @@
      }
  }
  
-@@ -101,7 +107,7 @@
+@@ -92,7 +98,7 @@
          description -> Nullable<Text>,
          cover_url -> Nullable<Text>,
          created_by -> Nullable<Text>,
@@ -104,7 +93,7 @@
          ext -> Text,
          meta_source -> Nullable<Text>,
          meta_external_id -> Nullable<Text>,
-@@ -114,11 +120,13 @@
+@@ -105,11 +111,13 @@
          user_id -> Text,
          file_id -> Text,
          label -> Text,
@@ -123,7 +112,7 @@
 +        position_kind -> mandara_core::model::PositionKindMapping,
      }
  }
-@@ -126,12 +134,12 @@
+@@ -124,12 +132,12 @@
  diesel::table! {
      shares (token) {
          token -> Text,
@@ -139,7 +128,17 @@
      }
  }
  
-@@ -140,8 +148,8 @@
+@@ -140,7 +148,7 @@
+         name -> Text,
+         wasm_file -> Nullable<Text>,
+         config -> Text,
+-        enabled -> Integer,
+-        created_at -> Text,
++        enabled -> BigInt,
++        created_at -> diesel::sql_types::TimestamptzSqlite,
+     }
+ }
+@@ -150,8 +158,8 @@
          id -> Text,
          username -> Text,
          password_hash -> Text,

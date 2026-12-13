@@ -74,16 +74,6 @@ diesel::table! {
 }
 
 diesel::table! {
-    plugin_instances (id) {
-        id -> Text,
-        wasm_file -> Text,
-        config -> Text,
-        enabled -> BigInt,
-        created_at -> diesel::sql_types::TimestamptzSqlite,
-    }
-}
-
-diesel::table! {
     plugin_state (instance_id, key) {
         instance_id -> Text,
         key -> Text,
@@ -152,6 +142,18 @@ diesel::table! {
 }
 
 diesel::table! {
+    sources (id) {
+        id -> Text,
+        kind -> Text,
+        name -> Text,
+        wasm_file -> Nullable<Text>,
+        config -> Text,
+        enabled -> BigInt,
+        created_at -> diesel::sql_types::TimestamptzSqlite,
+    }
+}
+
+diesel::table! {
     users (id) {
         id -> Text,
         username -> Text,
@@ -162,13 +164,16 @@ diesel::table! {
 }
 
 diesel::joinable!(book_files -> books (book_id));
+diesel::joinable!(book_files -> sources (source));
 diesel::joinable!(book_files -> users (owner_id));
 diesel::joinable!(books -> series (series_id));
+diesel::joinable!(books -> sources (meta_source));
 diesel::joinable!(books -> users (created_by));
 diesel::joinable!(chapters -> book_files (file_id));
 diesel::joinable!(legacy_book_covers -> books (book_id));
-diesel::joinable!(plugin_state -> plugin_instances (instance_id));
+diesel::joinable!(plugin_state -> sources (instance_id));
 diesel::joinable!(reading_sessions -> users (user_id));
+diesel::joinable!(series -> sources (meta_source));
 diesel::joinable!(series -> users (created_by));
 diesel::joinable!(sessions -> book_files (file_id));
 diesel::joinable!(sessions -> reading_sessions (reading_session_id));
@@ -185,12 +190,12 @@ diesel::allow_tables_to_appear_in_same_query!(
     chapters,
     images,
     legacy_book_covers,
-    plugin_instances,
     plugin_state,
     reading_sessions,
     series,
     sessions,
     share_files,
     shares,
+    sources,
     users,
 );

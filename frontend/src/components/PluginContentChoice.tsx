@@ -15,7 +15,7 @@ type Props = {
 
 export function PluginContentChoice(props: Props) {
   const { pick, disabled, selectedIds, onPick } = props;
-  if (pick.instance.capabilities.includes("content-list")) return <ContentFilePicker
+  if (pick.instance.metadata.capabilities.includes("content-list")) return <ContentFilePicker
     key={pick.instance.id + ":" + pick.item.id} instance={pick.instance} initialReference={pick.item.id}
     disabled={disabled} selectedIds={selectedIds}
     onPick={([option]) => onPick({ ...pick, item: { ...pick.item, id: option.id, title: option.title } })}

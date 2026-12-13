@@ -5,11 +5,12 @@ import { api, ApiError } from "../src/api";
 import { ContentFilePicker } from "../src/components/ContentFilePicker";
 import { SourceSearchPane } from "../src/components/SourceSearch";
 import { SeriesContentMatch } from "../src/components/SeriesContentMatch";
-import type { PluginContentOption, PluginInstance } from "../src/types";
+import type { PluginContentOption, LoadedPluginInstance } from "../src/types";
 
 vi.mock("../src/api", async (original) => ({ ...await original<typeof import("../src/api")>(), api: vi.fn() }));
-const source: PluginInstance = { id: "novelia", wasm_file: "novelia.wasm", name: "Novelia", enabled: true,
-  capabilities: ["search", "lookup", "content", "book-file", "content-list"] };
+const source: LoadedPluginInstance = { id: "novelia", name: "Novelia", wasm_file: "novelia.wasm", enabled: true,
+  metadata: { status: "loaded", name: "Novelia", capabilities: ["search", "lookup", "content", "book-file", "content-list"],
+    source_info: { kind: "", id_kind: "" } } };
 const options: PluginContentOption[] = [
   { id: "wenku-volume:series:encoded-file", title: "第一卷 100%.epub", available: true },
   { id: "wenku-volume:series:other-file", title: "第二卷.txt", available: true },
@@ -136,6 +137,6 @@ it("uses provider hints without promising universal link or web-ID support", () 
   const view = render(<ContentFilePicker instance={source} onPick={vi.fn()} />);
   expect(screen.queryByText(/web:来源:书号/)).toBeNull();
   const hint = "此来源支持书籍 ID 和本站书籍链接";
-  view.rerender(<ContentFilePicker instance={{ ...source, source_info: { kind: "manual-id", id_hint: hint } }} onPick={vi.fn()} />);
+  view.rerender(<ContentFilePicker instance={{ ...source, metadata: { ...source.metadata, source_info: { kind: "manual-id", id_kind: "", id_hint: hint } } }} onPick={vi.fn()} />);
   expect(screen.getByText(hint)).toBeTruthy();
 });

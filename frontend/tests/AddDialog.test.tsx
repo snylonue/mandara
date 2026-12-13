@@ -4,17 +4,17 @@ import userEvent from "@testing-library/user-event";
 import { api, ApiError } from "../src/api";
 import { AddDialog } from "../src/components/AddDialog";
 import { PluginContentChoice } from "../src/components/PluginContentChoice";
-import type { PluginInstance, PluginSearchItem } from "../src/types";
+import type { LoadedPluginInstance, PluginSearchItem } from "../src/types";
 
 vi.mock("../src/api", async (importOriginal) => ({
   ...await importOriginal<typeof import("../src/api")>(), api: vi.fn(),
 }));
 
-const source: PluginInstance = {
-  id: "wenku8", wasm_file: "wenku8.wasm", name: "轻小说文库", enabled: true,
-  capabilities: ["lookup", "content"], source_info: { kind: "manual-id", id_kind: "opaque" },
+const source: LoadedPluginInstance = {
+  id: "wenku8", name: "轻小说文库", wasm_file: "wenku8.wasm", enabled: true,
+  metadata: { status: "loaded", name: "轻小说文库", capabilities: ["lookup", "content"], source_info: { kind: "manual-id", id_kind: "opaque" } },
 };
-const metadataOnly: PluginInstance = { ...source, id: "bangumi", name: "Bangumi", capabilities: ["lookup"] };
+const metadataOnly: LoadedPluginInstance = { ...source, id: "bangumi", name: "Bangumi", metadata: { ...source.metadata, name: "Bangumi", capabilities: ["lookup"] } };
 const item: PluginSearchItem = { kind: "book", id: "3617:v1", title: "示例小说 第一卷", authors: ["作者"], book_id: null };
 let submitted: FormData[];
 const onAdded = vi.fn();
@@ -224,7 +224,7 @@ it("allows manual metadata-only creation and rejects removal of the local metada
 });
 
 it("acquires a listed Novelia file without asking for a constructed content ID", async () => {
-  const novelia: PluginInstance = { ...source, id: "novelia", name: "Novelia", capabilities: ["lookup", "content", "book-file", "content-list"] };
+  const novelia: LoadedPluginInstance = { ...source, id: "novelia", metadata: { ...source.metadata, name: "Novelia", capabilities: ["lookup", "content", "book-file", "content-list"] } };
   const selectedId = "wenku-volume:series:opaque-upload-filename";
   vi.mocked(api).mockImplementation(async (path, init) => {
     if (path.includes("/content-options?")) return [{ id: selectedId, title: "第一卷.epub", available: true }];

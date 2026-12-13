@@ -182,8 +182,7 @@ re-acquiring a book that a pre-upgrade merged row still references
 
 `Attach` mode + multi-volume entry → 400 with a clear message
 ("a multi-volume source book cannot be attached to a single metadata
-entry; acquire it as a new book"). `identify-upload` results keep
-single-book behavior (an uploaded file is one edition), documented.
+entry; acquire it as a new book"). A local upload still represents one edition.
 
 ### 7.3 Lazy content + refresh
 

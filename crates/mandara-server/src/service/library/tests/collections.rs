@@ -376,6 +376,7 @@ async fn list_books_preserves_visibility_and_attaches_all_visible_sources() {
                 ('empty', '筛选元数据', 'viewer', '2024-01-01T00:00:00Z'),
                 ('hidden', '筛选隐藏书籍', 'viewer', '2023-01-01T00:00:00Z'),
                 ('foreign-empty', '筛选他人元数据', NULL, '2022-01-01T00:00:00Z');
+         INSERT INTO sources(id, kind, wasm_file) VALUES ('source-a','plugin','a.wasm'), ('source-b','plugin','b.wasm');
          INSERT INTO book_files (id, book_id, source, external_id, visibility, owner_id, created_at)
          VALUES ('public', 'mixed', 'source-a', 'public', 'public', NULL, '2024-01-01T00:00:00Z'),
                 ('owned', 'mixed', 'source-b', 'owned', 'public', 'viewer', '2025-01-01T00:00:00Z'),
@@ -520,7 +521,8 @@ async fn search_annotations_batch_matches_and_preserve_mixed_result_order() {
         .await
         .unwrap()
         .batch_execute(
-            "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i + 1 FROM n WHERE i < 500)
+            "INSERT INTO sources(id, kind, wasm_file) VALUES ('source-a','plugin','a.wasm'), ('source-b','plugin','b.wasm');
+         WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i + 1 FROM n WHERE i < 500)
          INSERT INTO books (id, title, meta_source, meta_external_id)
          SELECT printf('local-%04d', i), '书籍', 'source-a', printf('external-%04d', i) FROM n;
          INSERT INTO books (id, title, meta_source, meta_external_id)
@@ -670,17 +672,17 @@ async fn cached_chapters_preserve_plugin_html_without_image_lookups() {
             .unwrap();
     }
     file.chapter_count = 4;
-    library
-        .upsert_chapters(
-            &file.id,
-            &[SourceDeclaredChapter {
-                title: "首章".into(),
-                format: "html".into(),
-                content: Some(html.clone()),
-            }],
-        )
-        .await
-        .unwrap();
+    Library::upsert_chapters(
+        &mut library.diesel_db.get().await.unwrap(),
+        &file.id,
+        &[SourceDeclaredChapter {
+            title: "首章".into(),
+            format: "html".into(),
+            content: Some(html.clone()),
+        }],
+    )
+    .await
+    .unwrap();
     let queries = count_selects(library.diesel_db).await;
     let result = library.load_book_file(&file).await.unwrap();
     assert_eq!(
@@ -705,12 +707,12 @@ async fn cached_chapters_preserve_plugin_html_without_image_lookups() {
 }
 
 #[tokio::test]
-async fn plugin_collections_keep_creation_order_and_skip_disabled_catalogs() {
+async fn plugin_instances_keep_creation_order_and_include_disabled() {
     let (resources, _, _dir) = download_fixture().await;
     let library = resources.library();
     let plugins = library.plugins();
     for id in ["last", "first"] {
-        plugins.register(id, "fixture.wasm").await.unwrap();
+        plugins.register_fixture(id, "fixture.wasm").await.unwrap();
         plugins
             .set_config(id, serde_json::json!({"site-name": "示例"}))
             .await
@@ -723,11 +725,11 @@ async fn plugin_collections_keep_creation_order_and_skip_disabled_catalogs() {
         .await
         .unwrap()
         .batch_execute(
-            "UPDATE plugin_instances SET created_at = '2024-01-02T00:00:00Z' WHERE id = 'fixture';
-         UPDATE plugin_instances SET created_at = '2024-01-01T00:00:00Z' WHERE id = 'first';
-         UPDATE plugin_instances SET created_at = '2024-01-03T00:00:00Z' WHERE id = 'last';
-         INSERT INTO plugin_instances (id, wasm_file, created_at)
-         VALUES ('missing', 'missing.wasm', '2024-01-04T00:00:00Z');",
+            "UPDATE sources SET created_at = '2024-01-02T00:00:00Z' WHERE id = 'fixture';
+         UPDATE sources SET created_at = '2024-01-01T00:00:00Z' WHERE id = 'first';
+         UPDATE sources SET created_at = '2024-01-03T00:00:00Z' WHERE id = 'last';
+         INSERT INTO sources (id, kind, wasm_file, created_at)
+         VALUES ('missing', 'plugin', 'missing.wasm', '2024-01-04T00:00:00Z');",
         )
         .await
         .unwrap();
@@ -739,26 +741,10 @@ async fn plugin_collections_keep_creation_order_and_skip_disabled_catalogs() {
             .collect::<Vec<_>>(),
         vec!["first", "fixture", "last", "missing"]
     );
-    assert_eq!(infos[3].name, "missing.wasm");
-    let catalogs = plugins.declared_catalogs().await.unwrap();
-    assert_eq!(
-        catalogs
-            .iter()
-            .map(|catalog| catalog.instance.as_str())
-            .collect::<Vec<_>>(),
-        vec!["first", "fixture"]
-    );
-    assert_eq!(
-        plugins
-            .declared_catalog("first")
-            .await
-            .unwrap()
-            .unwrap()
-            .books
-            .len(),
-        catalogs[0].books.len()
-    );
-    for id in ["last", "missing", "unknown"] {
-        assert!(plugins.declared_catalog(id).await.unwrap().is_none());
-    }
+    assert!(!infos[2].enabled);
+    assert_eq!(infos[3].wasm_file, "missing.wasm");
+    assert!(matches!(
+        infos[3].metadata,
+        crate::service::plugins::InstanceMetadata::Failed
+    ));
 }

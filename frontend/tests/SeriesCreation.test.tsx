@@ -3,11 +3,12 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import userEvent from "@testing-library/user-event";
 import { api, ApiError } from "../src/api";
 import { AddDialog } from "../src/components/AddDialog";
-import type { PluginInstance, PluginSearchItem } from "../src/types";
+import type { LoadedPluginInstance, PluginSearchItem } from "../src/types";
 
 vi.mock("../src/api", async (importOriginal) => ({ ...await importOriginal<typeof import("../src/api")>(), api: vi.fn() }));
-const metadataSource: PluginInstance = { id: "bangumi", name: "Bangumi", wasm_file: "bangumi.wasm", enabled: true, capabilities: ["lookup"], source_info: { kind: "manual-id" } };
-const contentSource: PluginInstance = { ...metadataSource, id: "wenku8", name: "文库", capabilities: ["lookup", "content"] };
+const metadataSource: LoadedPluginInstance = { id: "bangumi", name: "Bangumi", wasm_file: "bangumi.wasm", enabled: true,
+  metadata: { status: "loaded", name: "Bangumi", capabilities: ["lookup"], source_info: { kind: "manual-id", id_kind: "" } } };
+const contentSource: LoadedPluginInstance = { ...metadataSource, id: "wenku8", name: "文库", metadata: { ...metadataSource.metadata, name: "文库", capabilities: ["lookup", "content"] } };
 const book = (id: string, title: string): PluginSearchItem => ({ kind: "book", id, title, authors: ["作者"], book_id: null });
 const metadataSeries = { kind: "series", id: "metadata-series", title: "元数据系列", authors: ["作者"], book_id: null };
 const contentSeries = { ...metadataSeries, id: "content-series", title: "正文系列" };
@@ -47,7 +48,7 @@ beforeEach(() => {
 function dialog() {
   render(<AddDialog open initialMode="series" onClose={onClose} instances={[metadataSource, contentSource]} onAdded={onAdded} onSeriesCreated={onSeriesCreated} />);
 }
-async function pickSeries(pane: HTMLElement, source: PluginInstance, id = "series") {
+async function pickSeries(pane: HTMLElement, source: LoadedPluginInstance, id = "series") {
   const user = userEvent.setup();
   await user.selectOptions(within(pane).getByRole("combobox"), source.id);
   await user.type(within(pane).getByLabelText("输入系列 ID（如网站系列书号）"), id);

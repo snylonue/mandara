@@ -2,7 +2,7 @@
 //!
 //! These are pure data structures: the metadata a plugin source offers and
 //! the chapters it returns. The server materializes them into the central
-//! library (unified metadata storage in SQLite) on sync / on demand.
+//! library (unified metadata storage in SQLite) on demand.
 
 /// Series metadata advertised by one plugin instance.
 #[derive(Debug, Clone)]
@@ -32,7 +32,7 @@ pub struct SourceBook {
     pub volume_no: u32,
 }
 
-/// Independently identified content offered in a declared catalog.
+/// Content and its loading mode, identified independently of book metadata.
 #[derive(Debug, Clone)]
 pub struct SourceDeclaredContent {
     pub id: String,
@@ -40,7 +40,7 @@ pub struct SourceDeclaredContent {
     pub chapters: Vec<SourceDeclaredChapter>,
 }
 
-/// A chapter advertised in a declared catalog.
+/// An entry in a content item’s chapter list.
 #[derive(Debug, Clone)]
 pub struct SourceDeclaredChapter {
     pub title: String,

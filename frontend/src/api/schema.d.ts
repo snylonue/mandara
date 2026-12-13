@@ -129,23 +129,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/plugins/sync": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /** Re-sync the catalogs of every enabled declare-capable instance (admin only) */
-        post: operations["syncPlugins"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/plugins/instances": {
         parameters: {
             query?: never;
@@ -160,10 +143,8 @@ export interface paths {
          *     basename returned by GET /api/plugins/wasm-files. Registration creates
          *     an instance with empty configuration; configuration is entered and
          *     validated separately through PUT /api/plugins/{id}/config.
-         *     An explicit `id` becomes the source id used in
-         *     `book_files.source`; metadata and content sources are selected by
-         *     the user, not linked by plugin entries. A declare-capable
-         *     instance is synced right away.
+         *     The server assigns an immutable UUID. Use the returned `id` as the
+         *     source for metadata and content, never the display name.
          */
         post: operations["registerInstance"];
         delete?: never;
@@ -186,7 +167,8 @@ export interface paths {
         delete: operations["deleteInstance"];
         options?: never;
         head?: never;
-        patch?: never;
+        /** Rename a plugin instance without changing its identity (admin only) */
+        patch: operations["renameInstance"];
         trace?: never;
     };
     "/api/plugins/instances/{id}/enabled": {
@@ -199,33 +181,10 @@ export interface paths {
         get?: never;
         /**
          * Enable or disable a plugin instance (admin only). Disabling stops
-         *     sync/browse/materialize; already materialized chapters stay
-         *     readable.
+         *     browsing and acquisition; already materialized chapters stay readable.
          */
         put: operations["setInstanceEnabled"];
         post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/plugins/instances/{id}/sync": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put?: never;
-        /**
-         * Re-catalogue one plugin instance (admin only)
-         * @description Re-sync the declared catalog of a single instance into the library
-         *     (the per-instance 重同步 button in the admin page; the full sync
-         *     is POST /api/plugins/sync).
-         */
-        post: operations["syncInstance"];
         delete?: never;
         options?: never;
         head?: never;
@@ -261,7 +220,7 @@ export interface paths {
          * Validate and store an instance's configuration (admin only).
          *     Unknown keys are rejected, required fields enforced, enum indices
          *     range-checked; errors come back field-by-field for inline form
-         *     display. A declare-capable instance is re-synced after the change.
+         *     display.
          */
         put: operations["putPluginConfig"];
         post?: never;
@@ -1103,7 +1062,7 @@ export interface components {
             external_id: string;
             /** @enum {string} */
             format: "epub" | "txt" | "plugin";
-            /** @description Short human label for this edition */
+            /** @description Edition label, defaulting to the current instance name for plugin content */
             label: string;
             visibility: components["schemas"]["Visibility"];
             owner_id: string | null;
@@ -1311,6 +1270,7 @@ export interface components {
             id: string;
             /** @enum {string} */
             format: "epub" | "txt" | "plugin";
+            /** @description Edition label, defaulting to the current instance name for plugin content */
             label: string;
             chapter_count: number;
         };
@@ -1342,21 +1302,44 @@ export interface components {
             chapters: components["schemas"]["ChapterMeta"][];
             toc: components["schemas"]["TocNode"][];
         };
+        PluginInstanceInUse: {
+            error: string;
+            /** @description IDs of files using the instance for content. */
+            files: string[];
+            /** @description IDs of books using the instance for metadata, independent of their files. */
+            books: string[];
+            /** @description IDs of series using the instance for metadata, including empty series. */
+            series: string[];
+        };
         /** @description One registered plugin instance (source id = `id`) */
         PluginInstance: {
-            /** @description Source id used in `book_files.source` */
+            /** @description Immutable server-generated source UUID (32 lowercase hex digits) */
             id: string;
+            /** @description Editable, non-unique instance display name, independent of plugin metadata */
+            name: string;
             /** @description Basename of the wasm component backing this instance */
             wasm_file: string;
-            /** @description Human-readable plugin name (from the plugin itself) */
-            name: string;
+            /** @description Persisted enable setting, independent of metadata status */
             enabled: boolean;
-            /** @description Subset of [declare, search, lookup, identify, content, book-file]. book-file instances materialize whole book files through the upload parser (file mode wins over chapter mode). */
-            capabilities: string[];
+            metadata: components["schemas"]["PluginInstanceMetadata"];
+        };
+        /**
+         * @description A catalog or content operation supported by a plugin.
+         * @enum {string}
+         */
+        PluginCapability: "search" | "lookup" | "content" | "book-file" | "content-list";
+        /** @description Display metadata when available, otherwise only the failure status. */
+        PluginInstanceMetadata: {
+            /** @enum {string} */
+            status: "loaded";
+            /** @description Human-readable plugin name */
+            name: string;
+            /** @description Operations declared by the plugin. */
+            capabilities: components["schemas"]["PluginCapability"][];
             /**
              * @description Interaction hints declared by the plugin (`source-info` export):
              *     how the frontend should present this source when acquiring
-             *     books. `kind` = "search" | "manual-id" | "browse" | ""
+             *     books. `kind` = "search" | "manual-id" | ""
              *     (empty = derive from capabilities).
              */
             source_info: {
@@ -1365,6 +1348,9 @@ export interface components {
                 id_hint?: string | null;
                 search_hint?: string | null;
             };
+        } | {
+            /** @enum {string} */
+            status: "failed";
         };
         /** @description One field of a plugin's configuration schema */
         ConfigField: {
@@ -1448,6 +1434,15 @@ export interface components {
         };
     };
     responses: {
+        /** @description Missing or unexpected instance fields, including a client-supplied id */
+        InvalidInstanceBody: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "text/plain": string;
+            };
+        };
         /** @description Structured config validation errors (field-by-field for inline form display) */
         ValidationError: {
             headers: {
@@ -1521,7 +1516,7 @@ export interface components {
         SeriesId: string;
         /** @description Share token */
         ShareToken: string;
-        /** @description Plugin instance id (source id) */
+        /** @description Immutable plugin instance UUID (source id), not its display name */
         PluginId: string;
     };
     requestBodies: never;
@@ -1685,29 +1680,6 @@ export interface operations {
             403: components["responses"]["Forbidden"];
         };
     };
-    syncPlugins: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Number of books (re-)synced */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        synced: number;
-                    };
-                };
-            };
-            403: components["responses"]["Forbidden"];
-        };
-    };
     registerInstance: {
         parameters: {
             query?: never;
@@ -1718,8 +1690,8 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": {
-                    /** @description Explicit instance id (default: component basename, then -2, -3, etc.) */
-                    id?: string;
+                    /** @description Optional display name, trimmed. Blank or omitted uses the plugin name at registration, falling back to the Wasm filename. Names need not be unique. */
+                    name?: string;
                     wasm_file: string;
                 };
             };
@@ -1734,8 +1706,9 @@ export interface operations {
                     "application/json": components["schemas"]["PluginInstance"];
                 };
             };
-            400: components["responses"]["ValidationError"];
+            400: components["responses"]["BadRequest"];
             403: components["responses"]["Forbidden"];
+            422: components["responses"]["InvalidInstanceBody"];
         };
     };
     deleteInstance: {
@@ -1743,7 +1716,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Plugin instance id (source id) */
+                /** @description Immutable plugin instance UUID (source id), not its display name */
                 id: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -1758,18 +1731,47 @@ export interface operations {
                 content?: never;
             };
             404: components["responses"]["NotFound"];
-            /** @description Files still reference the instance (delete them first) */
+            /** @description Library content or metadata still references the instance. The instance and its state are unchanged. */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        error: string;
-                        files: string[];
-                    };
+                    "application/json": components["schemas"]["PluginInstanceInUse"];
                 };
             };
+        };
+    };
+    renameInstance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Immutable plugin instance UUID (source id), not its display name */
+                id: components["parameters"]["PluginId"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description Non-blank display name. Whitespace is trimmed; duplicates are allowed. */
+                    name: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Instance renamed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: components["responses"]["BadRequest"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            422: components["responses"]["InvalidInstanceBody"];
         };
     };
     setInstanceEnabled: {
@@ -1777,7 +1779,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Plugin instance id (source id) */
+                /** @description Immutable plugin instance UUID (source id), not its display name */
                 id: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -1802,38 +1804,12 @@ export interface operations {
             404: components["responses"]["NotFound"];
         };
     };
-    syncInstance: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                /** @description Plugin instance id (source id) */
-                id: components["parameters"]["PluginId"];
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Number of books (re-)synced for the instance */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": {
-                        synced: number;
-                    };
-                };
-            };
-            404: components["responses"]["NotFound"];
-        };
-    };
     pluginConfigSchema: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                /** @description Plugin instance id (source id) */
+                /** @description Immutable plugin instance UUID (source id), not its display name */
                 id: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -1857,7 +1833,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Plugin instance id (source id) */
+                /** @description Immutable plugin instance UUID (source id), not its display name */
                 id: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -1892,7 +1868,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description Plugin instance id (source id) */
+                /** @description Immutable plugin instance UUID (source id), not its display name */
                 id: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -1921,7 +1897,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description Plugin instance id (source id) */
+                /** @description Immutable plugin instance UUID (source id), not its display name */
                 id: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -1949,7 +1925,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description Plugin instance id (source id) */
+                /** @description Immutable plugin instance UUID (source id), not its display name */
                 id: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -1976,7 +1952,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description Plugin instance id (source id) */
+                /** @description Immutable plugin instance UUID (source id), not its display name */
                 id: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -2002,7 +1978,7 @@ export interface operations {
             query?: never;
             header?: never;
             path: {
-                /** @description Plugin instance id (source id) */
+                /** @description Immutable plugin instance UUID (source id), not its display name */
                 id: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -2037,7 +2013,7 @@ export interface operations {
             };
             header?: never;
             path: {
-                /** @description Plugin instance id (source id) */
+                /** @description Immutable plugin instance UUID (source id), not its display name */
                 id: components["parameters"]["PluginId"];
             };
             cookie?: never;
@@ -2120,7 +2096,7 @@ export interface operations {
                      * @enum {string}
                      */
                     visibility?: "private" | "public";
-                    /** @description Short human label for this edition (e.g. "proofread") */
+                    /** @description Edition label, defaulting to the current instance name for plugin content (e.g. "proofread") */
                     label?: string;
                     /**
                      * @description Attach the content to this existing metadata entry

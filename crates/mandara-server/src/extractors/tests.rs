@@ -41,6 +41,10 @@ impl Fixture {
     }
 
     async fn with_plugin(load_plugin: bool) -> Self {
+        Self::with_plugin_file(load_plugin.then_some("fixture.wasm")).await
+    }
+
+    async fn with_plugin_file(wasm_file: Option<&str>) -> Self {
         let dir = tempdir("mandara-auth-");
         let db = dir.path().join("test.db");
         crate::db::run_migrations(&db).await.unwrap();
@@ -65,11 +69,11 @@ impl Fixture {
             )
             .unwrap(),
         );
-        let wasm = if load_plugin {
+        let wasm = if let Some(wasm_file) = wasm_file {
             vec![
                 runtime
                     .compile(
-                        "fixture.wasm",
+                        wasm_file,
                         include_bytes!("../../../mandara-plugin/tests/fixtures/hello.wasm"),
                     )
                     .unwrap(),
@@ -82,10 +86,10 @@ impl Fixture {
                 .await
                 .unwrap(),
         );
-        if load_plugin {
+        if let Some(wasm_file) = wasm_file {
             plugins
                 .service(&diesel_db)
-                .register("fixture", "fixture.wasm")
+                .register_fixture("fixture", wasm_file)
                 .await
                 .unwrap();
         }
@@ -152,6 +156,122 @@ async fn response_json(response: Response) -> Value {
 }
 
 #[tokio::test]
+async fn plugin_names_are_editable_and_never_used_as_ids() {
+    let f = Fixture::with_plugin_file(Some("demo#1.wasm")).await;
+    let admin = f.token("admin", Role::Admin);
+    let user = f.token("user", Role::User);
+    let mut ids = std::collections::HashSet::new();
+    for (body, name) in [
+        (json!({"wasm_file":"demo#1.wasm"}), "hello"),
+        (json!({"wasm_file":"demo#1.wasm", "name":"   "}), "hello"),
+        (
+            json!({"wasm_file":"demo#1.wasm", "name":" 书源 / #1 "}),
+            "书源 / #1",
+        ),
+        (
+            json!({"wasm_file":"demo#1.wasm", "name":"书源 / #1"}),
+            "书源 / #1",
+        ),
+    ] {
+        let response = request(
+            f.app(),
+            "POST",
+            "/api/plugins/instances",
+            Some(&admin),
+            &body.to_string(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let info = response_json(response).await;
+        assert_eq!(info["name"], name);
+        assert_eq!(info["metadata"]["name"], "hello");
+        let id = info["id"].as_str().unwrap();
+        let uuid = uuid::Uuid::parse_str(id).unwrap();
+        assert_eq!(uuid.get_version_num(), 4);
+        assert_eq!(id, uuid.simple().to_string());
+        assert!(ids.insert(uuid));
+    }
+    let rejected = request(
+        f.app(),
+        "POST",
+        "/api/plugins/instances",
+        Some(&admin),
+        r##"{"id":"local","wasm_file":"demo#1.wasm"}"##,
+    )
+    .await;
+    assert_eq!(rejected.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let id = ids.iter().next().unwrap().simple().to_string();
+    let path = format!("/api/plugins/instances/{id}");
+    let rename = r#"{"name":" 新名称 "}"#;
+    for (token, body, status) in [
+        (&user, rename, StatusCode::FORBIDDEN),
+        (&admin, r#"{"name":"   "}"#, StatusCode::BAD_REQUEST),
+        (&admin, rename, StatusCode::NO_CONTENT),
+    ] {
+        assert_eq!(
+            request(f.app(), "PATCH", &path, Some(token), body)
+                .await
+                .status(),
+            status
+        );
+    }
+    let list = response_json(request(f.app(), "GET", "/api/plugins", Some(&user), "").await).await;
+    let renamed = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == id)
+        .unwrap();
+    assert_eq!(renamed["name"], "新名称");
+    assert_eq!(renamed["metadata"]["name"], "hello");
+    assert_eq!(
+        request(f.app(), "DELETE", &path, Some(&admin), "")
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        request(f.app(), "PATCH", &path, Some(&admin), rename)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+}
+
+#[tokio::test]
+async fn plugin_list_distinguishes_missing_wasm_from_loaded_metadata() {
+    let fixture = Fixture::with_plugin(true).await;
+    fixture
+        .sql("INSERT INTO sources (id, kind, wasm_file, enabled) VALUES ('missing', 'plugin', 'missing.wasm', 1);")
+        .await;
+    let token = fixture.token("user", Role::User);
+    let response = request(fixture.app(), "GET", "/api/plugins", Some(&token), "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let body = response_json(response).await;
+    let instances = body.as_array().unwrap();
+    assert_eq!(instances.len(), 2);
+    let by_id = |id: &str| instances.iter().find(|item| item["id"] == id).unwrap();
+    let loaded = by_id("fixture")["metadata"].as_object().unwrap();
+    assert_eq!(loaded["status"], "loaded");
+    assert!(loaded["name"].is_string());
+    assert_eq!(
+        loaded["capabilities"],
+        json!(["search", "lookup", "content"])
+    );
+    assert!(loaded["source_info"].is_object());
+    assert_eq!(
+        by_id("missing"),
+        &json!({
+            "id": "missing",
+            "name": "missing.wasm",
+            "wasm_file": "missing.wasm",
+            "enabled": true,
+            "metadata": {"status": "failed"},
+        })
+    );
+}
+
+#[tokio::test]
 async fn plugin_search_returns_the_catalog_envelope_for_an_empty_result() {
     let fixture = Fixture::with_plugin(true).await;
     fixture
@@ -164,7 +284,7 @@ async fn plugin_search_returns_the_catalog_envelope_for_an_empty_result() {
     let response = request(
         fixture.app(),
         "GET",
-        "/api/plugins/fixture/search?q=hello",
+        "/api/plugins/fixture/search?q=no-match",
         Some(&token),
         "",
     )
@@ -336,7 +456,7 @@ async fn invalid_expired_and_deleted_credentials_are_unauthorized() {
         Some(wrong_signature.as_str()),
         Some(deleted.as_str()),
     ] {
-        for (method, uri) in [("GET", "/api/auth/me"), ("POST", "/api/plugins/sync")] {
+        for (method, uri) in [("GET", "/api/auth/me"), ("GET", "/api/plugins/wasm-files")] {
             let response = request(fixture.app(), method, uri, token, "").await;
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
             assert_eq!(
@@ -377,7 +497,8 @@ async fn content_preview_confirms_independent_ids_without_importing() {
         "",
     )
     .await;
-    assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response_json(response).await["id"], "hello-content-1");
     let mut conn = fixture.state.diesel_db.get().await.unwrap();
     assert_eq!(
         crate::schema::books::table
@@ -445,23 +566,49 @@ async fn admin_guard_uses_current_database_role_not_jwt_role() {
     let fixture = Fixture::new().await;
     let admin = fixture.token("admin", Role::Admin);
     let user = fixture.token("user", Role::User);
-    let response = request(fixture.app(), "POST", "/api/plugins/sync", Some(&user), "").await;
+    let response = request(
+        fixture.app(),
+        "GET",
+        "/api/plugins/wasm-files",
+        Some(&user),
+        "",
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::FORBIDDEN);
     assert_eq!(response_json(response).await, json!({"error": "forbidden"}));
-    let response = request(fixture.app(), "POST", "/api/plugins/sync", Some(&admin), "").await;
+    let response = request(
+        fixture.app(),
+        "GET",
+        "/api/plugins/wasm-files",
+        Some(&admin),
+        "",
+    )
+    .await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response_json(response).await, json!({"synced": 0}));
+    assert_eq!(response_json(response).await, json!([]));
     fixture.sql("UPDATE users SET role='user' WHERE id='admin'; UPDATE users SET role='admin' WHERE id='user';").await;
     assert_eq!(
-        request(fixture.app(), "POST", "/api/plugins/sync", Some(&admin), "")
-            .await
-            .status(),
+        request(
+            fixture.app(),
+            "GET",
+            "/api/plugins/wasm-files",
+            Some(&admin),
+            ""
+        )
+        .await
+        .status(),
         StatusCode::FORBIDDEN
     );
     assert_eq!(
-        request(fixture.app(), "POST", "/api/plugins/sync", Some(&user), "")
-            .await
-            .status(),
+        request(
+            fixture.app(),
+            "GET",
+            "/api/plugins/wasm-files",
+            Some(&user),
+            ""
+        )
+        .await
+        .status(),
         StatusCode::OK
     );
 }
@@ -470,11 +617,10 @@ async fn admin_guard_uses_current_database_role_not_jwt_role() {
 async fn protected_routes_authenticate_before_parsing_request_data() {
     let fixture = Fixture::new().await;
     let admin_routes = [
-        ("POST", "/api/plugins/sync"),
-        ("POST", "/api/plugins/instances/id/sync"),
         ("GET", "/api/plugins/wasm-files"),
         ("POST", "/api/plugins/instances"),
         ("DELETE", "/api/plugins/instances/id"),
+        ("PATCH", "/api/plugins/instances/id"),
         ("PUT", "/api/plugins/instances/id/enabled"),
         ("GET", "/api/plugins/id/config-schema"),
         ("PUT", "/api/plugins/id/config"),
@@ -608,7 +754,8 @@ async fn chapter_detail_endpoints_return_only_stored_directories() {
     }
     // An unavailable source must not block either read endpoint.
     fixture
-        .sql("UPDATE book_files SET source='unavailable' WHERE id='stored';")
+        .sql("INSERT INTO sources(id, kind, wasm_file) VALUES ('unavailable', 'plugin', 'missing.wasm');
+              UPDATE book_files SET source='unavailable' WHERE id='stored';")
         .await;
     for (uri, auth) in [
         ("/api/files/stored", Some(token.as_str())),

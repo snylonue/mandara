@@ -1,6 +1,8 @@
 //! Query projections and conversions for rows whose shape differs from domain models.
 
-use crate::schema::{book_files, books, chapters, reading_sessions, series, shares, users};
+use crate::schema::{
+    book_files, books, chapters, reading_sessions, series, shares, sources, users,
+};
 use anyhow::{Context as _, ensure};
 use chrono::{DateTime, Utc};
 use mandara_core::model::{Chapter, InChapter, Position, PositionKind, ReadingProgress};
@@ -32,36 +34,40 @@ pub const BOOK_COLUMNS: (
     books::series_id,
     books::volume_no,
 );
-type RequiredOriginalColumns = (
-    diesel::dsl::AssumeNotNull<book_files::orig_ext>,
-    diesel::dsl::AssumeNotNull<book_files::orig_size>,
-    diesel::dsl::AssumeNotNull<book_files::orig_sha256>,
-);
-type OriginalFileColumns = diesel::dsl::Nullable<RequiredOriginalColumns>;
-type FileColumns = (
-    book_files::id,
-    book_files::book_id,
-    book_files::source,
-    book_files::external_id,
-    book_files::format,
-    book_files::label,
-    book_files::visibility,
-    book_files::owner_id,
-    book_files::chapter_count,
-    book_files::created_at,
-    book_files::content_mode,
-    OriginalFileColumns,
-);
 
-pub fn file_columns() -> FileColumns {
-    use diesel::NullableExpressionMethods as _;
+diesel::define_sql_function! {
+    #[sql_name = "COALESCE"]
+    fn coalesce_opt_nn(
+        x: diesel::sql_types::Nullable<diesel::sql_types::Text>,
+        y: diesel::sql_types::Text,
+    ) -> diesel::sql_types::Text;
+}
+
+#[diesel::dsl::auto_type]
+pub fn file_columns() -> _ {
+    use diesel::{
+        BoolExpressionMethods as _, ExpressionMethods as _, NullableExpressionMethods as _,
+        QueryDsl as _,
+    };
+
+    // Resolve only unlabelled plugin editions at read time, including for shares.
+    let instance_name = sources::table
+        .filter(sources::kind.eq("plugin"))
+        .filter(sources::id.eq(book_files::source))
+        .select(sources::name)
+        .single_value();
+    let label = diesel::dsl::case_when(
+        book_files::source.ne("local").and(book_files::label.eq("")),
+        coalesce_opt_nn(instance_name, ""),
+    )
+    .otherwise(book_files::label);
     (
         book_files::id,
         book_files::book_id,
         book_files::source,
         book_files::external_id,
         book_files::format,
-        book_files::label,
+        label,
         book_files::visibility,
         book_files::owner_id,
         book_files::chapter_count,

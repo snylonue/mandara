@@ -123,22 +123,23 @@ impl Settings {
         format!("{:x}", Sha256::digest(scope.to_string().as_bytes()))
     }
 
-    fn fresh_token(&self) -> Option<String> {
+    fn fresh_token(&self, state: &State) -> Option<String> {
         let token = self.login()?;
         let entry = CachedToken {
             scope: self.auth_scope(),
             token: token.clone(),
         };
         if let Ok(bytes) = serde_json::to_vec(&entry)
-            && mandara::plugin::state::set(TOKEN_KEY, &bytes).is_err()
+            && state.set(TOKEN_KEY, &bytes).is_err()
         {
             log("Novelia token cache write failed");
         }
         Some(token)
     }
 
-    fn cached_token(&self) -> Option<String> {
-        mandara::plugin::state::get(TOKEN_KEY)
+    fn cached_token(&self, state: &State) -> Option<String> {
+        state
+            .get(TOKEN_KEY)
             .ok()
             .flatten()
             .and_then(|bytes| serde_json::from_slice::<CachedToken>(&bytes).ok())
@@ -146,8 +147,8 @@ impl Settings {
             .map(|entry| entry.token)
     }
 
-    fn invalidate_token(&self) {
-        if mandara::plugin::state::delete(TOKEN_KEY).is_err() {
+    fn invalidate_token(&self, state: &State) {
+        if state.delete(TOKEN_KEY).is_err() {
             log("Novelia token cache delete failed");
         }
     }
@@ -162,18 +163,18 @@ impl Settings {
         }
     }
 
-    fn fetch(&self, url: &Url, authenticated: bool) -> Option<Vec<u8>> {
+    fn fetch(&self, state: &State, url: &Url, authenticated: bool) -> Option<Vec<u8>> {
         use mandara::plugin::http::{Header, Request, fetch};
         let authenticated =
             authenticated && (!self.username.is_empty() || !self.password.is_empty());
         let mut token = if authenticated {
-            self.cached_token()
+            self.cached_token(state)
         } else {
             None
         };
         let mut refresh_auth = token.is_some();
         if authenticated && token.is_none() {
-            token = Some(self.fresh_token()?);
+            token = Some(self.fresh_token(state)?);
         }
         let mut retry_transient = true;
         loop {
@@ -196,12 +197,12 @@ impl Settings {
             }) {
                 Ok(r) if r.status == 200 => return Some(r.body),
                 Ok(r) if r.status == 401 && authenticated => {
-                    self.invalidate_token();
+                    self.invalidate_token(state);
                     // Only a reused token can trigger one new login. Never retry
                     // a rejected freshly issued token or a failed password submission.
                     if refresh_auth {
                         refresh_auth = false;
-                        token = Some(self.fresh_token()?);
+                        token = Some(self.fresh_token(state)?);
                         continue;
                     }
                     log("Novelia API rejected the access token");
@@ -228,8 +229,8 @@ impl Settings {
         }
     }
 
-    fn get<T: serde::de::DeserializeOwned>(&self, url: &Url) -> Option<T> {
-        let bytes = self.fetch(url, true)?;
+    fn get<T: serde::de::DeserializeOwned>(&self, state: &State, url: &Url) -> Option<T> {
+        let bytes = self.fetch(state, url, true)?;
         match serde_json::from_slice(&bytes) {
             Ok(value) => Some(value),
             Err(_) => {
@@ -239,12 +240,12 @@ impl Settings {
         }
     }
 
-    fn web(&self, provider: &str, novel: &str) -> Option<WebNovel> {
-        self.get(&self.url(&["api", "novel", provider, novel])?)
+    fn web(&self, state: &State, provider: &str, novel: &str) -> Option<WebNovel> {
+        self.get(state, &self.url(&["api", "novel", provider, novel])?)
     }
 
-    fn wenku(&self, novel: &str) -> Option<WenkuNovel> {
-        self.get(&self.url(&["api", "wenku", novel])?)
+    fn wenku(&self, state: &State, novel: &str) -> Option<WenkuNovel> {
+        self.get(state, &self.url(&["api", "wenku", novel])?)
     }
 }
 
@@ -536,13 +537,14 @@ fn paragraphs_html(
         .join("\n")
 }
 
-fn stored_image_figure(settings: &Settings, raw: &str) -> Option<String> {
+fn stored_image_figure(settings: &Settings, state: &State, raw: &str) -> Option<String> {
     let url = Url::parse(raw).ok()?;
     if !matches!(url.scheme(), "http" | "https") {
         return None;
     }
     let key = format!("image:v2:{url}");
-    if let Some(html) = mandara::plugin::state::get(&key)
+    if let Some(html) = state
+        .get(&key)
         .ok()
         .flatten()
         .and_then(|bytes| String::from_utf8(bytes).ok())
@@ -550,7 +552,7 @@ fn stored_image_figure(settings: &Settings, raw: &str) -> Option<String> {
         return Some(html);
     }
     // Credentials are for Novelia's API, never for illustration hosts.
-    if let Some(bytes) = settings.fetch(&url, false)
+    if let Some(bytes) = settings.fetch(state, &url, false)
         && let Some(mime) = infer::get(&bytes).map(|kind| kind.mime_type())
         && matches!(
             mime,
@@ -563,7 +565,7 @@ fn stored_image_figure(settings: &Settings, raw: &str) -> Option<String> {
             imagesize::blob_size(&bytes).ok(),
         );
         // Never cache download failures or remote-URL fallbacks.
-        if mandara::plugin::state::set(&key, html.as_bytes()).is_err() {
+        if state.set(&key, html.as_bytes()).is_err() {
             log("Novelia image cache write failed");
         }
         return Some(html);
@@ -637,10 +639,14 @@ impl Guest for NoveliaPlugin {
     fn name() -> String {
         "Novelia（轻小说机翻）".into()
     }
-    fn capabilities() -> Vec<String> {
-        ["search", "lookup", "content", "book-file", "content-list"]
-            .map(String::from)
-            .to_vec()
+    fn capabilities() -> Vec<Capability> {
+        vec![
+            Capability::Search,
+            Capability::Lookup,
+            Capability::Content,
+            Capability::BookFile,
+            Capability::ContentList,
+        ]
     }
     fn source_info() -> SourceInfo {
         SourceInfo {
@@ -716,11 +722,9 @@ impl Guest for NoveliaPlugin {
             },
         ]
     }
-    fn declare(_config: Vec<ConfigValue>) -> Option<Vec<DeclaredBook>> {
-        None
-    }
     fn search_books(
         config: Vec<ConfigValue>,
+        state: &State,
         query: String,
         offset: u32,
         limit: u32,
@@ -744,7 +748,7 @@ impl Guest for NoveliaPlugin {
                 .append_pair("level", "0")
                 .append_pair("translate", "0")
                 .append_pair("sort", "0");
-            settings.get(&url)
+            settings.get(state, &url)
         });
         result
             .map(|(total, items)| SearchResult {
@@ -767,28 +771,36 @@ impl Guest for NoveliaPlugin {
             })
             .unwrap_or_else(empty)
     }
-    fn get_series(_config: Vec<ConfigValue>, _series_id: String) -> Option<SeriesResult> {
+    fn get_series(
+        _config: Vec<ConfigValue>,
+        _state: &State,
+        _series_id: String,
+    ) -> Option<SeriesResult> {
         None
     }
-    fn get_book(config: Vec<ConfigValue>, book_id: String) -> Option<BookEntry> {
+    fn get_book(config: Vec<ConfigValue>, state: &State, book_id: String) -> Option<BookEntry> {
         let Id::Web(p, n) = Id::parse(&book_id)? else {
             return None;
         };
         Some(
             Settings::from_values(&config)
-                .web(&p, &n)?
+                .web(state, &p, &n)?
                 .book(web_id(&p, &n)),
         )
     }
-    fn list_content(config: Vec<ConfigValue>, reference: String) -> Option<Vec<ContentOption>> {
+    fn list_content(
+        config: Vec<ConfigValue>,
+        state: &State,
+        reference: String,
+    ) -> Option<Vec<ContentOption>> {
         let settings = Settings::from_values(&config);
         match BookReference::parse(&reference)? {
             BookReference::Wenku(novel_id) => {
-                let novel = settings.wenku(&novel_id)?;
+                let novel = settings.wenku(state, &novel_id)?;
                 Some(content_options(&settings, &novel_id, &novel))
             }
             BookReference::Web(provider, novel_id) => {
-                let novel = settings.web(&provider, &novel_id)?;
+                let novel = settings.web(state, &provider, &novel_id)?;
                 Some(vec![ContentOption {
                     id: web_id(&provider, &novel_id),
                     title: preferred(&novel.title_jp, novel.title_zh.as_deref()),
@@ -798,11 +810,15 @@ impl Guest for NoveliaPlugin {
         }
     }
 
-    fn get_content(config: Vec<ConfigValue>, content_id: String) -> Option<DeclaredContent> {
+    fn get_content(
+        config: Vec<ConfigValue>,
+        state: &State,
+        content_id: String,
+    ) -> Option<DeclaredContent> {
         let settings = Settings::from_values(&config);
         match Id::parse(&content_id)? {
             Id::Web(p, n) => {
-                let novel = settings.web(&p, &n)?;
+                let novel = settings.web(state, &p, &n)?;
                 Some(DeclaredContent {
                     id: web_id(&p, &n),
                     mode: ContentMode::Chapters,
@@ -817,7 +833,7 @@ impl Guest for NoveliaPlugin {
                 })
             }
             Id::Volume(n, v) => {
-                let novel = settings.wenku(&n)?;
+                let novel = settings.wenku(state, &n)?;
                 let volume = novel.upload(&v)?;
                 file_url(&settings, &n, volume)?;
                 Some(DeclaredContent {
@@ -828,19 +844,26 @@ impl Guest for NoveliaPlugin {
             }
         }
     }
-    fn get_chapter(config: Vec<ConfigValue>, content_id: String, index: u32) -> Option<Chapter> {
+    fn get_chapter(
+        config: Vec<ConfigValue>,
+        state: &State,
+        content_id: String,
+        index: u32,
+    ) -> Option<Chapter> {
         let Id::Web(p, n) = Id::parse(&content_id)? else {
             return None;
         };
         let settings = Settings::from_values(&config);
-        let novel = settings.web(&p, &n)?;
+        let novel = settings.web(state, &p, &n)?;
         let chapter_id = novel
             .chapters()
             .nth(index as usize)?
             .chapter_id
             .as_deref()?;
-        let chapter: WebChapter =
-            settings.get(&settings.url(&["api", "novel", &p, &n, "chapter", chapter_id])?)?;
+        let chapter: WebChapter = settings.get(
+            state,
+            &settings.url(&["api", "novel", &p, &n, "chapter", chapter_id])?,
+        )?;
         let Some(selected) = selected_paragraphs(&chapter, &settings) else {
             log("Novelia selected translation is unavailable");
             return None;
@@ -848,19 +871,23 @@ impl Guest for NoveliaPlugin {
         Some(Chapter {
             title: preferred(&chapter.title_jp, chapter.title_zh.as_deref()),
             content: paragraphs_html(&chapter.paragraphs, selected, |url| {
-                stored_image_figure(&settings, url)
+                stored_image_figure(&settings, state, url)
             }),
             format: "html".into(),
         })
     }
-    fn get_book_file(config: Vec<ConfigValue>, content_id: String) -> Option<BookFile> {
+    fn get_book_file(
+        config: Vec<ConfigValue>,
+        state: &State,
+        content_id: String,
+    ) -> Option<BookFile> {
         let Id::Volume(n, v) = Id::parse(&content_id)? else {
             return None;
         };
         let settings = Settings::from_values(&config);
-        let novel = settings.wenku(&n)?;
+        let novel = settings.wenku(state, &n)?;
         let volume = novel.upload(&v)?;
-        let bytes = settings.fetch(&file_url(&settings, &n, volume)?, true)?;
+        let bytes = settings.fetch(state, &file_url(&settings, &n, volume)?, true)?;
         let filename = &volume.volume_id;
         let mime = if filename.ends_with(".epub") && bytes.starts_with(b"PK\x03\x04") {
             "application/epub+zip"
@@ -886,13 +913,6 @@ impl Guest for NoveliaPlugin {
             mime: mime.into(),
             bytes,
         })
-    }
-    fn identify_upload(
-        _config: Vec<ConfigValue>,
-        _filename: String,
-        _file_hash: String,
-    ) -> Option<BookEntry> {
-        None
     }
 }
 

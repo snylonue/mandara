@@ -1,4 +1,4 @@
-//! Durable, instance-scoped storage for the plugin state import.
+//! Durable, instance-scoped storage for the borrowed plugin state resource.
 
 use std::sync::Arc;
 
@@ -127,7 +127,7 @@ mod tests {
             .unwrap();
         let db = crate::db::connect_diesel(&dir.path().join("test.db")).unwrap();
         db.get().await.unwrap().batch_execute(
-            "INSERT INTO plugin_instances (id, wasm_file) VALUES ('first','hello.wasm'), ('second','hello.wasm');",
+            "INSERT INTO sources (id, kind, wasm_file) VALUES ('first','plugin','hello.wasm'), ('second','plugin','hello.wasm');",
         ).await.unwrap();
         (dir, db)
     }
@@ -267,60 +267,89 @@ mod tests {
                 include_bytes!("../../../mandara-plugin/tests/fixtures/hello.wasm"),
             )
             .unwrap();
-        super::super::plugins::PluginRegistry::load(db, runtime, vec![wasm])
+        // A valid component with no Mandara exports fails introspection.
+        let incompatible = runtime
+            .compile("incompatible.wasm", b"(component)")
+            .unwrap();
+        super::super::plugins::PluginRegistry::load(db, runtime, vec![wasm, incompatible])
             .await
             .unwrap()
     }
 
     #[tokio::test]
-    async fn plugin_information_uses_state_only_after_registration() {
+    async fn registration_inserts_the_final_name_without_a_follow_up_write() {
+        use crate::schema::sources;
+        use crate::service::plugins::InstanceMetadata;
+
         let (_dir, db) = fixture().await;
-        let first = DbPluginState::new(db.clone(), "first".into());
-        let second = DbPluginState::new(db.clone(), "second".into());
         let registry = service(&db).await;
         let plugins = registry.service(&db);
-        // Constructing the compiled-file registry must not call exports.
-        assert_eq!(first.get("demo:metadata-called").await.unwrap(), None);
-        assert_eq!(second.get("demo:metadata-called").await.unwrap(), None);
-        first.set("demo:name", b"first-instance").await.unwrap();
-        second.set("demo:name", b"second-instance").await.unwrap();
+        db.get()
+            .await
+            .unwrap()
+            .batch_execute(
+                "CREATE TRIGGER reject_blank_name BEFORE INSERT ON sources WHEN NEW.name = ''
+             BEGIN SELECT RAISE(ABORT, 'blank name'); END;
+             CREATE TRIGGER reject_rename BEFORE UPDATE OF name ON sources
+             BEGIN SELECT RAISE(ABORT, 'unexpected rename'); END;",
+            )
+            .await
+            .unwrap();
+        for (file, requested, expected) in [
+            ("hello.wasm", None, "hello"),
+            ("hello.wasm", Some("   "), "hello"),
+            ("hello.wasm", Some(" 自定义 "), "自定义"),
+            ("incompatible.wasm", None, "incompatible.wasm"),
+            ("incompatible.wasm", Some("保留名称"), "保留名称"),
+        ] {
+            let info = plugins.register(file, requested).await.unwrap();
+            assert_eq!(info.name, expected);
+            assert_eq!(
+                matches!(info.metadata, InstanceMetadata::Loaded { .. }),
+                file == "hello.wasm"
+            );
+            let stored = sources::table
+                .find(&info.id)
+                .select(sources::name)
+                .first::<String>(&mut db.get().await.unwrap())
+                .await
+                .unwrap();
+            assert_eq!(stored, expected);
+        }
+        assert_eq!(
+            plugin_state::table
+                .count()
+                .get_result::<i64>(&mut db.get().await.unwrap())
+                .await
+                .unwrap(),
+            0
+        );
+    }
+
+    #[tokio::test]
+    async fn introspection_is_independent_of_instance_state() {
+        let (_dir, db) = fixture().await;
+        let registry = service(&db).await;
+        let plugins = registry.service(&db);
+        let first = DbPluginState::new(db.clone(), "first".into());
+        first.set("demo:name", b"not a plugin name").await.unwrap();
         first.set("demo:no-default", &[]).await.unwrap();
-        let infos = plugins.infos().await.unwrap();
-        assert_eq!(
-            infos.iter().find(|i| i.id == "first").unwrap().name,
-            "first-instance"
-        );
-        assert_eq!(
-            infos.iter().find(|i| i.id == "second").unwrap().name,
-            "second-instance"
-        );
+        for info in plugins.infos().await.unwrap() {
+            assert!(matches!(info.metadata,
+                super::super::plugins::InstanceMetadata::Loaded { name, .. } if name == "hello"
+            ));
+        }
         let (fields, config) = plugins.config_schema("first").await.unwrap();
         assert_eq!(config, serde_json::json!({}));
         assert!(fields[0].required);
-        assert!(fields[0].default.is_none());
-        // Missing required fields are rejected only when saving configuration.
-        assert!(
-            plugins
-                .set_config("first", serde_json::json!({}))
-                .await
-                .is_err()
-        );
+        assert_eq!(fields[0].default.as_deref(), Some("Mandara 示例库"));
         plugins
-            .set_config("first", serde_json::json!({"site-name":"站点"}))
+            .set_config("first", serde_json::json!({"site-name": "测试站点"}))
             .await
             .unwrap();
-        plugins.register("new", "hello.wasm").await.unwrap();
-        assert_eq!(
-            plugins.config_schema("new").await.unwrap().1,
-            serde_json::json!({})
-        );
-        let state = DbPluginState::new(db.clone(), "new".into());
-        assert_eq!(
-            state.get("demo:metadata-called").await.unwrap(),
-            Some(vec![])
-        );
-        assert!(plugins.register("new", "hello.wasm").await.is_err());
-        drop(db);
+        let book = plugins.get_book("first", "hello-1").await.unwrap().unwrap();
+        assert!(book.title.contains("测试站点"));
+        assert_eq!(first.get("demo:metadata-called").await.unwrap(), None);
     }
 
     #[tokio::test]
@@ -392,10 +421,12 @@ mod tests {
                 .unwrap(),
             0
         );
-        plugins.register("first", "hello.wasm").await.unwrap();
+        let replacement = plugins.register("hello.wasm", Some("first")).await.unwrap();
+        assert_ne!(replacement.id, "first");
+        assert!(stale.set("key", &[1]).await.is_err());
         assert_eq!(
             plugins
-                .get_chapter("first", "state:key", 0)
+                .get_chapter(&replacement.id, "state:key", 0)
                 .await
                 .unwrap()
                 .unwrap()

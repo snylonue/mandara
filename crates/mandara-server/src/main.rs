@@ -100,13 +100,6 @@ async fn main() -> anyhow::Result<()> {
         downloads: Arc::default(),
     });
 
-    // Startup sync imports the catalog of every enabled
-    // `declare`-capable instance; search/lookup-only instances stay lazy.
-    match state.library().sync_plugins().await {
-        Ok(synced) => tracing::info!(synced, "plugin catalog synced"),
-        Err(e) => tracing::warn!(error = %e, "startup plugin sync failed"),
-    }
-
     let app = routes::router(state, cfg.max_upload_mb, &cfg.frontend_dir)
         .context("load frontend files")?;
     let listener = TcpListener::bind(cfg.addr)

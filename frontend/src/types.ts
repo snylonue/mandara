@@ -39,6 +39,10 @@ export type ShareSessionView = Schemas["ShareSessionView"];
 export type ShareView = Schemas["ShareView"];
 export type ShareBookResponse = Schemas["ShareBookResponse"];
 export type PluginInstance = Schemas["PluginInstance"];
+export type PluginInstanceInUse = Schemas["PluginInstanceInUse"];
+export type LoadedPluginInstance = PluginInstance & {
+  metadata: Extract<PluginInstance["metadata"], { status: "loaded" }>;
+};
 export type PluginContentOption = Schemas["PluginContentOption"];
 export type PluginContentPreview = Schemas["PluginContentPreview"];
 export type PluginSearchItem = Schemas["PluginSearchItem"];

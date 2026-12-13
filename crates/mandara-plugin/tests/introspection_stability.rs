@@ -1,6 +1,3 @@
-#[allow(dead_code)]
-mod common;
-
 /// No-op image store: the introspection calls never touch images.
 struct NoImages;
 
@@ -22,7 +19,7 @@ impl mandara_plugin::host::ImageStore for NoImages {
 }
 
 /// Introspection must return the same answers every time: repeated calls
-/// cannot consume the instance's metered fuel budget.
+/// cannot consume the previous call's fuel budget.
 #[tokio::test]
 async fn introspection_is_stable_under_fuel_metering() {
     let wasm = include_bytes!("fixtures/hello.wasm").to_vec();
@@ -33,10 +30,7 @@ async fn introspection_is_stable_under_fuel_metering() {
         )
         .unwrap(),
     );
-    let compiled = runtime.compile("t.wasm", &wasm).expect("load");
-    let plugin = runtime
-        .instance("test", compiled, serde_json::json!({}), common::state())
-        .unwrap();
+    let plugin = runtime.compile("t.wasm", &wasm).expect("load");
     let name = runtime.name(&plugin).await.unwrap();
     let capabilities = runtime.capabilities(&plugin).await.unwrap();
     let config_fields = runtime.config_schema(&plugin).await.unwrap().len();

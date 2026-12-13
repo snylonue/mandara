@@ -46,20 +46,15 @@ pub fn router(state: St, max_upload_mb: u64, frontend_dir: &Path) -> std::io::Re
         .route("/api/auth/me", get(auth::me))
         .route("/api/auth/logout", post(auth::logout))
         .route("/api/plugins", get(plugins::list_plugins))
-        .route("/api/plugins/sync", post(plugins::sync_plugins))
         .route("/api/plugins/wasm-files", get(plugins::wasm_files))
         .route("/api/plugins/instances", post(plugins::register_instance))
         .route(
             "/api/plugins/instances/{id}",
-            delete(plugins::delete_instance),
+            delete(plugins::delete_instance).patch(plugins::rename_instance),
         )
         .route(
             "/api/plugins/instances/{id}/enabled",
             put(plugins::set_instance_enabled),
-        )
-        .route(
-            "/api/plugins/instances/{id}/sync",
-            post(plugins::sync_instance),
         )
         .route(
             "/api/plugins/{id}/config-schema",

@@ -1,5 +1,5 @@
 //! Plugin endpoints: instances (admin), catalog search + import
-//! (any logged-in user), config schema/update (admin), re-sync (admin).
+//! (any logged-in user), config schema/update (admin).
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -25,29 +25,6 @@ pub async fn list_plugins(
     Ok(Json(instances))
 }
 
-// POST /api/plugins/sync (admin) ----------------------------------------------
-
-pub async fn sync_plugins(
-    AdminUser(_admin): AdminUser,
-    State(st): State<St>,
-) -> Result<impl IntoResponse, ApiError> {
-    let synced = st.library().sync_plugins().await?;
-    Ok(Json(serde_json::json!({ "synced": synced })))
-}
-
-// POST /api/plugins/instances/{id}/sync (admin) ----------------------------------
-//
-// Re-catalogue ONE instance (the admin page's per-instance 重同步).
-
-pub async fn sync_instance(
-    AdminUser(_admin): AdminUser,
-    State(st): State<St>,
-    Path(id): Path<String>,
-) -> Result<impl IntoResponse, ApiError> {
-    let synced = st.library().sync_instance(&id).await?;
-    Ok(Json(serde_json::json!({ "synced": synced })))
-}
-
 // GET /api/plugins/wasm-files (admin) --------------------------------------------
 //
 // Basenames of the compiled components the server loaded at startup, for
@@ -63,10 +40,9 @@ pub async fn wasm_files(
 // POST /api/plugins/instances (admin) -------------------------------------------
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RegisterInstance {
-    /// Optional explicit instance id (= source id in `book_files.source`;
-    /// defaults to the component basename plus a numeric suffix). Must be unique.
-    pub id: Option<String>,
+    pub name: Option<String>,
     pub wasm_file: String,
 }
 
@@ -77,25 +53,26 @@ fn default_config() -> serde_json::Value {
 pub async fn register_instance(
     AdminUser(_admin): AdminUser,
     State(st): State<St>,
-    Json(req): Json<RegisterInstance>,
+    Json(RegisterInstance { name, wasm_file }): Json<RegisterInstance>,
 ) -> Result<impl IntoResponse, ApiError> {
-    if req.id.as_ref().is_some_and(|id| id.is_empty()) {
-        return Err(ApiError::bad_request("instance id must not be empty"));
-    }
-    if req.id.as_ref().is_some_and(|id| id.len() > 64) {
-        return Err(ApiError::bad_request(
-            "instance id must be at most 64 chars",
-        ));
-    }
-    let info = st
-        .plugins()
-        .register(req.id.as_deref().unwrap_or(""), &req.wasm_file)
-        .await?;
-    // A fresh declare-capable instance is synced right away.
-    if info.enabled && info.capabilities.iter().any(|c| c == "declare") {
-        let _ = st.library().sync_instance(&info.id).await?;
-    }
+    let info = st.plugins().register(&wasm_file, name.as_deref()).await?;
     Ok((axum::http::StatusCode::CREATED, Json(info)))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenameInstance {
+    name: String,
+}
+
+pub async fn rename_instance(
+    AdminUser(_admin): AdminUser,
+    State(st): State<St>,
+    Path(id): Path<String>,
+    Json(req): Json<RenameInstance>,
+) -> Result<impl IntoResponse, ApiError> {
+    st.plugins().rename(&id, &req.name).await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
 // DELETE /api/plugins/instances/{id} (admin) -------------------------------------
@@ -123,10 +100,6 @@ pub async fn set_instance_enabled(
     Json(req): Json<EnableInstance>,
 ) -> Result<impl IntoResponse, ApiError> {
     let info = st.plugins().set_enabled(&id, req.enabled).await?;
-    // Enabling a declare-capable instance re-syncs its catalog.
-    if req.enabled && info.capabilities.iter().any(|c| c == "declare") {
-        let _ = st.library().sync_instance(&info.id).await?;
-    }
     Ok(Json(info))
 }
 
@@ -158,10 +131,6 @@ pub async fn put_plugin_config(
     Json(req): Json<PutConfig>,
 ) -> Result<impl IntoResponse, ApiError> {
     let info = st.plugins().set_config(&id, req.config).await?;
-    // Config changes trigger a re-sync for declare-capable instances.
-    if info.enabled && info.capabilities.iter().any(|c| c == "declare") {
-        let _ = st.library().sync_instance(&info.id).await?;
-    }
     Ok(Json(info))
 }
 
