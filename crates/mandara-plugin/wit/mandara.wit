@@ -197,13 +197,10 @@ interface store {
     /// traps the call. Fails (traps) when the store cannot persist the
     /// bytes.
     store-image: func(bytes: list<u8>, mime: string) -> string;
-}
 
-/// Persistent state scoped by the host to the calling plugin instance.
-/// Values survive calls and restarts until overwritten or deleted; no TTL
-/// or versions. Operations are individually atomic, not read/modify/write.
-interface storage {
-    /// Host-owned handle, borrowed only for the duration of a business call.
+    /// Host-owned instance state, borrowed for the duration of a business call.
+    /// Values survive calls and restarts until overwritten or deleted; no TTL
+    /// or versions. Operations are individually atomic, not read/modify/write.
     resource state {
         /// Missing keys return none; an empty byte buffer is a stored value.
         get: func(key: string) -> result<option<list<u8>>, string>;
@@ -285,8 +282,7 @@ interface http {
 world mandara-plugin {
     import types;
     import store;
-    import storage;
-    use storage.{state};
+    use store.{state};
     import http;
 
     // Types used by this world's exports come from the imported `types`

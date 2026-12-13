@@ -82,7 +82,10 @@ Business exports borrow a host-owned state resource. Guests cannot construct
 this object or keep it across calls.
 
 ```wit
-interface storage {
+interface store {
+    log: func(message: string);
+    store-image: func(bytes: list<u8>, mime: string) -> string;
+
     resource state {
         get: func(key: string) -> result<option<list<u8>>, string>;
         set: func(key: string, value: list<u8>) -> result<_, string>;

@@ -26,7 +26,7 @@ use crate::state::{StateStore, StateStoreError};
 
 // Generates the bindings for the `mandara:plugin/mandara-plugin` world
 // from `wit/mandara.wit`:
-//   - `store::Host` + `storage::Host` + `http::Host` traits for the
+//   - `store::Host` + `store::HostState` + `http::Host` traits for the
 //     imported interfaces
 //   - `MandaraPlugin` world handle with `add_to_linker` / `instantiate`
 //     and `call_name`, `call_config_schema`, `call_capabilities`,
@@ -35,7 +35,7 @@ use crate::state::{StateStore, StateStoreError};
 wasmtime::component::bindgen!({
     path: "wit",
     world: "mandara:plugin/mandara-plugin",
-    with: { "mandara:plugin/storage.state": InstanceState },
+    with: { "mandara:plugin/store.state": InstanceState },
     imports: {
         "mandara:plugin/store.log": exact,
         "mandara:plugin/store.store-image": async | trappable,
@@ -47,7 +47,7 @@ wasmtime::component::bindgen!({
 // The bindgen macro brings the world-scoped types (`ConfigField`,
 // `ConfigValue`, `BookEntry`, `DeclaredContent`, `SearchResult`) into this
 // module's scope directly, and generates the interface modules
-// (`mandara::plugin::{store, storage, http, types}`) with the `Host` traits.
+// (`mandara::plugin::{store, http, types}`) with the `Host` traits.
 // `ConfigKind` is only referenced *inside* the types interface, so it
 // stays under the interface module.
 pub use mandara::plugin::types::ConfigKind;
@@ -115,7 +115,7 @@ struct HostServices {
     images: Arc<dyn ImageStore>,
 }
 
-/// Host representation of the WIT `storage.state` resource.
+/// Host representation of the WIT `store.state` resource.
 pub type InstanceState = Arc<dyn StateStore>;
 
 /// A fresh resource table per invocation. Only business calls populate it.
@@ -145,9 +145,7 @@ impl CallContext {
     }
 }
 
-impl mandara::plugin::storage::Host for CallContext {}
-
-impl mandara::plugin::storage::HostState for CallContext {
+impl mandara::plugin::store::HostState for CallContext {
     async fn get(
         &mut self,
         handle: Resource<State>,
