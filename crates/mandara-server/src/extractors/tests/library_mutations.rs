@@ -28,3 +28,105 @@ async fn failed_rebuild_keeps_the_last_readable_chapter() {
     assert_eq!(after.status(), StatusCode::OK);
     assert_eq!(response_json(after).await, chapter);
 }
+
+#[tokio::test]
+async fn failed_reparse_rolls_back_all_chapter_replacements() {
+    use crate::schema::chapters;
+    use diesel::QueryDsl as _;
+    use diesel_async::RunQueryDsl as _;
+
+    let f = Fixture::new().await;
+    let text = "第一章 出发\n新正文甲\n第二章 归来\n新正文乙";
+    let digest = f.state.blobs.put(text.as_bytes()).await.unwrap();
+    f.sql(&format!(
+        "INSERT INTO books (id, title) VALUES ('book', '示例');
+         INSERT INTO book_files (id, book_id, source, external_id, format, content_mode, chapter_count, orig_ext, orig_size, orig_sha256)
+         VALUES ('file', 'book', 'local', 'upload', 'txt', 'file', 2, 'txt', {}, '{digest}');
+         INSERT INTO chapters (file_id, idx, title, content) VALUES
+             ('file', 0, '原第一章', '旧正文甲'), ('file', 1, '原第二章', '旧正文乙');
+         CREATE TRIGGER fail_second_insert BEFORE INSERT ON chapters WHEN NEW.idx = 1
+         BEGIN SELECT RAISE(ABORT, 'second chapter write failed'); END;",
+        text.len(),
+    )).await;
+    let db = &f.state.diesel_db;
+    let snapshot = async || {
+        chapters::table
+            .order(chapters::idx)
+            .select((chapters::title, chapters::content))
+            .load::<(String, Option<String>)>(&mut db.get().await.unwrap())
+            .await
+            .unwrap()
+    };
+    let before = snapshot().await;
+    let result =
+        crate::service::library::reparse_originals(db, &f.state.blobs, &f.state.images).await;
+    match result {
+        Err(error) => assert!(
+            error.to_string().contains("second chapter write failed"),
+            "{error:#}"
+        ),
+        Ok(counts) => assert_eq!(counts, (0, 1)),
+    }
+    assert_eq!(snapshot().await, before);
+}
+
+#[tokio::test]
+async fn late_reparse_failure_preserves_progress_and_previous_file_commit() {
+    use crate::schema::{book_files, sessions};
+    use diesel::QueryDsl as _;
+    use diesel_async::RunQueryDsl as _;
+
+    let f = Fixture::new().await;
+    let text = "第一章 出发\n新正文";
+    let digest = f.state.blobs.put(text.as_bytes()).await.unwrap();
+    f.sql(&format!(
+        "INSERT INTO books (id, title) VALUES ('book', '示例');
+         INSERT INTO book_files (id, book_id, source, external_id, format, content_mode, chapter_count, toc, orig_ext, orig_size, orig_sha256, created_at) VALUES
+           ('first', 'book', 'local', 'a', 'txt', 'file', 0, '', 'txt', {size}, '{digest}', '2025-01-01T00:00:00Z'),
+           ('last', 'book', 'local', 'b', 'txt', 'file', 2, 'old', 'txt', {size}, '{digest}', '2025-01-02T00:00:00Z');
+         INSERT INTO chapters (file_id, idx, title, content) VALUES
+           ('last', 0, '原第一章', '旧正文甲'), ('last', 1, '原第二章', '旧正文乙');
+         INSERT INTO sessions (id, user_id, file_id, label, chapter_idx, fraction, reading_session_id)
+           SELECT 'progress', user_id, 'last', label, 1, 0.5, id FROM reading_sessions WHERE user_id = 'user';
+         CREATE TRIGGER fail_clamp AFTER UPDATE OF chapter_idx ON sessions WHEN NEW.chapter_idx = 0
+           BEGIN SELECT RAISE(ABORT, 'session clamp failed'); END;",
+        size = text.len(),
+    )).await;
+    let db = &f.state.diesel_db;
+    let err = crate::service::library::reparse_originals(db, &f.state.blobs, &f.state.images)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("session clamp failed"), "{err:#}");
+    let library = f.state.library();
+    let first = library.get_file("first").await.unwrap().unwrap();
+    assert_eq!(first.chapter_count, 1);
+    assert!(
+        library
+            .get_chapter(&first, 0)
+            .await
+            .unwrap()
+            .content
+            .contains("新正文")
+    );
+    let last = library.get_file("last").await.unwrap().unwrap();
+    assert_eq!(last.chapter_count, 2);
+    assert_eq!(
+        library.get_chapter(&last, 1).await.unwrap().content,
+        "旧正文乙"
+    );
+    let mut conn = db.get().await.unwrap();
+    let toc = book_files::table
+        .find("last")
+        .select(book_files::toc)
+        .first::<String>(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(toc, "old");
+    let progress = sessions::table
+        .find("progress")
+        .select((sessions::chapter_idx, sessions::fraction))
+        .first::<(i64, f64)>(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(progress, (1, 0.5));
+}

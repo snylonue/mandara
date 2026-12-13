@@ -2631,42 +2631,35 @@ pub async fn reparse_originals(
             failed += 1;
             continue;
         }
-        let toc_json = serde_json::to_string(&parsed.toc).unwrap_or_else(|_| "[]".into());
+        let toc_json = serde_json::to_string(&parsed.toc)?;
         let chapter_count =
             u32::try_from(parsed.chapters.len()).context("too many parsed chapters")?;
-        let mut conn = db.get().await?;
-        diesel::delete(schema::chapters::table.filter(schema::chapters::file_id.eq(&file_id)))
-            .execute(&mut conn)
-            .await?;
-        for (idx, chapter) in (0..chapter_count).zip(&parsed.chapters) {
-            diesel::insert_into(schema::chapters::table)
-                .values((
-                    schema::chapters::file_id.eq(&file_id),
-                    ChapterIndex { idx },
-                    schema::chapters::title.eq(&chapter.title),
-                    schema::chapters::content.eq(&chapter.content),
-                    schema::chapters::linear.eq(chapter.linear),
+        db.get()
+            .await?
+            .immediate_transaction::<_, anyhow::Error, _>(async |conn| {
+                Library::replace_chapter_rows(conn, &file_id, &parsed.chapters).await?;
+                diesel::update(schema::book_files::table.find(&file_id))
+                    .set((
+                        FileChapterCount { chapter_count },
+                        schema::book_files::toc.eq(toc_json),
+                    ))
+                    .execute(conn)
+                    .await?;
+                // Keep every session; clamp positions into the new chapter range.
+                diesel::update(
+                    schema::sessions::table.filter(schema::sessions::file_id.eq(&file_id)),
+                )
+                .set((
+                    schema::sessions::chapter_idx.eq(least(
+                        schema::sessions::chapter_idx,
+                        i64::from(chapter_count.saturating_sub(1)),
+                    )),
+                    schema::sessions::fraction.eq(least_double(schema::sessions::fraction, 1.0)),
                 ))
-                .execute(&mut conn)
+                .execute(conn)
                 .await?;
-        }
-        diesel::update(schema::book_files::table.find(&file_id))
-            .set((
-                FileChapterCount { chapter_count },
-                schema::book_files::toc.eq(toc_json),
-            ))
-            .execute(&mut conn)
-            .await?;
-        // Keep every session; clamp positions into the new chapter range.
-        diesel::update(schema::sessions::table.filter(schema::sessions::file_id.eq(&file_id)))
-            .set((
-                schema::sessions::chapter_idx.eq(least(
-                    schema::sessions::chapter_idx,
-                    i64::from(chapter_count.saturating_sub(1)),
-                )),
-                schema::sessions::fraction.eq(least_double(schema::sessions::fraction, 1.0)),
-            ))
-            .execute(&mut conn)
+                Ok(())
+            })
             .await?;
         info!(file = %file_id, ext = %ext, chapters = chapter_count, "reparse: replaced chapters + toc");
         ok += 1;
