@@ -130,3 +130,94 @@ async fn late_reparse_failure_preserves_progress_and_previous_file_commit() {
         .unwrap();
     assert_eq!(progress, (1, 0.5));
 }
+
+#[tokio::test]
+async fn deleting_a_book_cannot_cascade_over_a_concurrent_attachment() {
+    use diesel::connection::{InstrumentationEvent, SimpleConnection as _};
+    use diesel::{Connection as _, SqliteConnection};
+    use diesel_async::AsyncConnection as _;
+
+    let f = Fixture::new().await;
+    f.sql("INSERT INTO books (id, title, created_by) VALUES ('book', '示例', 'user');")
+        .await;
+    // WAL lets the deletion read the old snapshot while the attachment is uncommitted.
+    let mut writer =
+        SqliteConnection::establish(f.dir.path().join("test.db").to_str().unwrap()).unwrap();
+    writer
+        .batch_execute(
+            "PRAGMA foreign_keys = ON;
+         BEGIN IMMEDIATE;
+         INSERT INTO book_files (id, book_id, source, external_id, owner_id)
+         VALUES ('attached', 'book', 'local', 'upload', 'user');",
+        )
+        .unwrap();
+
+    // Commit just before deletion takes the write lock. A transactional implementation
+    // takes that lock before checking for files, rather than after an empty check.
+    let db = &f.state.diesel_db;
+    db.resize(1);
+    let mut pending = Some(writer);
+    db.get()
+        .await
+        .unwrap()
+        .set_instrumentation(move |event: InstrumentationEvent<'_>| {
+            let writing = match event {
+                InstrumentationEvent::BeginTransaction { .. } => true,
+                InstrumentationEvent::StartQuery { query, .. } => {
+                    let sql = query.to_string();
+                    sql.starts_with("DELETE ") || sql.starts_with("BEGIN")
+                }
+                _ => false,
+            };
+            if writing && let Some(mut writer) = pending.take() {
+                writer.batch_execute("COMMIT").unwrap();
+            }
+        });
+    let token = f.token("user", Role::User);
+    let response = request(f.app(), "DELETE", "/api/books/book", Some(&token), "").await;
+    let file = f.state.library().get_file("attached").await.unwrap();
+    assert_eq!(
+        (response.status(), file.is_some()),
+        (StatusCode::CONFLICT, true)
+    );
+    assert_eq!(response_json(response).await["files"], json!(["attached"]));
+}
+
+#[tokio::test]
+async fn attachment_cannot_commit_after_book_deletion() {
+    use diesel::connection::SimpleConnection as _;
+    use diesel::result::{DatabaseErrorKind, Error};
+    use diesel::{Connection as _, SqliteConnection};
+
+    let f = Fixture::new().await;
+    f.sql("INSERT INTO books (id, title, created_by) VALUES ('book', '示例', 'user');")
+        .await;
+    let mut writer =
+        SqliteConnection::establish(f.dir.path().join("test.db").to_str().unwrap()).unwrap();
+    writer.batch_execute("PRAGMA foreign_keys = ON").unwrap();
+    let token = f.token("user", Role::User);
+    let response = request(f.app(), "DELETE", "/api/books/book", Some(&token), "").await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let result = writer.batch_execute(
+        "INSERT INTO book_files (id, book_id, source, external_id, owner_id)
+         VALUES ('attached', 'book', 'local', 'upload', 'user');",
+    );
+    assert!(
+        matches!(
+            result,
+            Err(Error::DatabaseError(
+                DatabaseErrorKind::ForeignKeyViolation,
+                _
+            ))
+        ),
+        "{result:?}"
+    );
+    assert!(
+        f.state
+            .library()
+            .get_file("attached")
+            .await
+            .unwrap()
+            .is_none()
+    );
+}

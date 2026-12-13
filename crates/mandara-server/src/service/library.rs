@@ -1565,21 +1565,27 @@ impl<'resources> Library<'resources> {
     /// operation: while the book still owns files this returns a conflict
     /// listing them, so metadata deletion never cascades silently.
     pub async fn delete_book(&self, id: &str) -> Result<(), ApiError> {
-        let files: Vec<String> = schema::book_files::table
-            .filter(schema::book_files::book_id.eq(id))
-            .select(schema::book_files::id)
-            .load(&mut self.diesel_db.get().await?)
-            .await?;
-        if !files.is_empty() {
-            return Err(ApiError::ConflictWithFiles(files));
-        }
-        let deleted = diesel::delete(schema::books::table.find(id))
-            .execute(&mut self.diesel_db.get().await?)
-            .await?;
-        if deleted == 0 {
-            return Err(ApiError::not_found("book"));
-        }
-        Ok(())
+        self.diesel_db
+            .get()
+            .await?
+            .immediate_transaction(async |conn| {
+                let files: Vec<String> = schema::book_files::table
+                    .filter(schema::book_files::book_id.eq(id))
+                    .select(schema::book_files::id)
+                    .load(conn)
+                    .await?;
+                if !files.is_empty() {
+                    return Err(ApiError::ConflictWithFiles(files));
+                }
+                let deleted = diesel::delete(schema::books::table.find(id))
+                    .execute(conn)
+                    .await?;
+                if deleted == 0 {
+                    return Err(ApiError::not_found("book"));
+                }
+                Ok(())
+            })
+            .await
     }
 
     // ---- series -----------------------------------------------------------
