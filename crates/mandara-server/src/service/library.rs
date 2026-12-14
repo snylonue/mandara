@@ -98,7 +98,7 @@ use diesel_async::RunQueryDsl as _;
 
 use crate::error::ApiError;
 use crate::rows::{
-    BOOK_COLUMNS, CHAPTER_META_COLUMNS, ChapterRow, SERIES_COLUMNS, SeriesCount, U32Value,
+    CHAPTER_META_COLUMNS, ChapterRow, SERIES_COLUMNS, SeriesCount, U32Value, book_columns,
     coalesce_opt_nn, file_columns,
 };
 use crate::service::plugins::{
@@ -945,7 +945,7 @@ impl<'resources> Library<'resources> {
         };
         let book: BookMeta = schema::books::table
             .find(&book_id)
-            .select(BOOK_COLUMNS)
+            .select(book_columns())
             .first(conn)
             .await
             .optional()?
@@ -1232,7 +1232,7 @@ impl<'resources> Library<'resources> {
         // batch below still returns every visible file of a listed book.
         let mut book_q = schema::books::table
             .filter(schema::books::title.like(&pattern))
-            .select(BOOK_COLUMNS)
+            .select(book_columns())
             .into_boxed::<diesel::sqlite::Sqlite>();
         if let Some(source) = source {
             // A book with at least one file from the source the caller
@@ -1325,7 +1325,7 @@ impl<'resources> Library<'resources> {
     pub async fn get_book(&self, id: &str) -> Result<Option<BookMeta>, ApiError> {
         let row: Option<BookMeta> = schema::books::table
             .find(id)
-            .select(BOOK_COLUMNS)
+            .select(book_columns())
             .first(&mut self.diesel_db.get().await?)
             .await
             .optional()?;
@@ -1372,7 +1372,7 @@ impl<'resources> Library<'resources> {
             .immediate_transaction(async |conn| {
                 let mut book = schema::books::table
                     .find(id)
-                    .select(BOOK_COLUMNS)
+                    .select(book_columns())
                     .first::<BookMeta>(conn)
                     .await
                     .optional()?
@@ -1467,97 +1467,64 @@ impl<'resources> Library<'resources> {
         Ok(())
     }
 
-    /// Refresh metadata from its recorded source and rebuild manageable
-    /// chapter-mode files from their own content sources.
+    /// Refresh only the book's recorded metadata. Attached files have their own rebuild endpoint.
     pub async fn refresh_book(&self, user: &User, book_id: &str) -> Result<BookMeta, ApiError> {
-        let book = self
-            .get_book(book_id)
-            .await?
+        use schema::books;
+
+        let (book, source, external_id) = books::table
+            .find(book_id)
+            .select((book_columns(), books::meta_source, books::meta_external_id))
+            .first::<(BookMeta, Option<String>, Option<String>)>(&mut self.diesel_db.get().await?)
+            .await
+            .optional()?
             .ok_or_else(|| ApiError::not_found("book"))?;
         if !user.can_manage_book_metadata(&book) {
             return Err(ApiError::Forbidden);
         }
-
-        // Files of this book backed by a plugin source.
-        let plugin_files: Vec<FileMeta> = schema::book_files::table
-            .filter(
-                schema::book_files::book_id
-                    .eq(book_id)
-                    .and(schema::book_files::source.ne("local")),
-            )
-            .select(file_columns())
-            .load(&mut self.diesel_db.get().await?)
+        let (meta_src, meta_ext_id) = source
+            .zip(external_id)
+            .ok_or_else(|| ApiError::bad_request("book has no plugin metadata source"))?;
+        let entry = self.plugins().get_book(&meta_src, &meta_ext_id).await?;
+        let entry = entry.ok_or_else(|| {
+            ApiError::NotFound(format!(
+                "source `{meta_src}` no longer offers book `{meta_ext_id}`"
+            ))
+        })?;
+        let entry = SourceBook::try_from(entry)?;
+        let authors = Authors(entry.authors.clone());
+        self.diesel_db
+            .get()
+            .await?
+            .immediate_transaction::<_, ApiError, _>(async |conn| {
+                let series_id = match &entry.series {
+                    Some(series) => Some(
+                        Self::resolve_plugin_series(conn, &meta_src, Some(&user.id), series)
+                            .await?,
+                    ),
+                    None => None,
+                };
+                let updated = diesel::update(schema::books::table.find(book_id))
+                    .set((
+                        schema::books::title.eq(&entry.title),
+                        schema::books::authors.eq(authors),
+                        schema::books::description.eq(&entry.description),
+                        schema::books::cover_url.eq(&entry.cover_url),
+                        // Refresh replaces the extended metadata wholesale.
+                        schema::books::ext.eq(&entry.ext),
+                        schema::books::series_id.eq(&series_id),
+                        BookVolume {
+                            volume_no: entry.volume_no,
+                        },
+                    ))
+                    .execute(conn)
+                    .await?;
+                if updated == 0 {
+                    return Err(ApiError::not_found("book"));
+                }
+                Ok(())
+            })
             .await?;
-
-        // Where the metadata comes from: the recorded metadata source
-        // (migration 0013), independent of the files' content sources —
-        // one metadata entry can hold files from many plugins, and
-        // refreshing must never overwrite A's metadata with B's.
-        let (meta_source, meta_external_id): (Option<String>, Option<String>) =
-            schema::books::table
-                .find(book_id)
-                .select((schema::books::meta_source, schema::books::meta_external_id))
-                .first(&mut self.diesel_db.get().await?)
-                .await?;
-        let meta_keys = meta_source.zip(meta_external_id);
-        if plugin_files.is_empty() && meta_keys.is_none() {
-            return Err(ApiError::bad_request(
-                "book has no plugin source to refresh from",
-            ));
-        }
-
-        // 1) Metadata: pulled only from the recorded metadata source.
-        if let Some((meta_src, meta_ext_id)) = &meta_keys {
-            let entry = self.plugins().get_book(meta_src, meta_ext_id).await?;
-            let entry = entry.ok_or_else(|| {
-                ApiError::NotFound(format!(
-                    "source `{meta_src}` no longer offers book `{meta_ext_id}`"
-                ))
-            })?;
-            let entry = SourceBook::try_from(entry)?;
-            let authors = Authors(entry.authors.clone());
-            self.diesel_db
-                .get()
-                .await?
-                .immediate_transaction::<_, ApiError, _>(async |conn| {
-                    let series_id = match &entry.series {
-                        Some(series) => Some(
-                            Self::resolve_plugin_series(conn, meta_src, Some(&user.id), series)
-                                .await?,
-                        ),
-                        None => None,
-                    };
-                    let updated = diesel::update(schema::books::table.find(book_id))
-                        .set((
-                            schema::books::title.eq(&entry.title),
-                            schema::books::authors.eq(authors),
-                            schema::books::description.eq(&entry.description),
-                            schema::books::cover_url.eq(&entry.cover_url),
-                            // Refresh replaces the extended metadata wholesale.
-                            schema::books::ext.eq(&entry.ext),
-                            schema::books::series_id.eq(&series_id),
-                            BookVolume {
-                                volume_no: entry.volume_no,
-                            },
-                        ))
-                        .execute(conn)
-                        .await?;
-                    if updated == 0 {
-                        return Err(ApiError::not_found("book"));
-                    }
-                    Ok(())
-                })
-                .await?;
-            info!(book = %book_id, source = %meta_src, "book metadata refreshed from its metadata source");
-        }
-
-        // 2) Indices can shift between declarations. Replace the directory
-        // and bodies together, with the same permissions as a manual rebuild.
-        for file in plugin_files {
-            if file.content_mode.has_chapters() && user.can_manage_file(&file) {
-                self.rebuild_file_content(&file).await?;
-            }
-        }
+        info!(book = %book_id, source = %meta_src, "book metadata refreshed from its metadata source");
 
         self.get_book(book_id)
             .await?
@@ -1602,7 +1569,7 @@ impl<'resources> Library<'resources> {
         let rows: Vec<BookMeta> = schema::books::table
             .filter(schema::books::series_id.eq(&series.id))
             .order(schema::books::volume_no.asc())
-            .select(BOOK_COLUMNS)
+            .select(book_columns())
             .load(&mut self.diesel_db.get().await?)
             .await?;
         let files = self
@@ -2977,7 +2944,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn book_refresh_rebuilds_only_manageable_chapter_files() {
+    async fn metadata_refresh_and_content_rebuild_are_independent() {
         use diesel_async::SimpleAsyncConnection as _;
 
         let (resources, file, _dir) = download_fixture().await;
@@ -2989,27 +2956,31 @@ mod tests {
             created_at: chrono::Utc::now(),
         };
         library.diesel_db.get().await.unwrap().batch_execute(
-            "INSERT INTO users (id, username, password_hash, role) VALUES
-                ('owner', '读者', '', 'user'), ('other', '其他读者', '', 'user');
-             UPDATE books SET created_by = 'owner';
+            "INSERT INTO users (id, username, password_hash, role) VALUES ('owner', '读者', '', 'user');
+             UPDATE books SET created_by = 'owner', title = '旧书名';
              UPDATE book_files SET owner_id = 'owner', chapter_count = 3;
              UPDATE chapters SET title = '旧标题', content = '旧正文';
              INSERT INTO chapters (file_id, idx, title, content)
-                SELECT id, 2, '空附录', '' FROM book_files;
-             INSERT INTO book_files (id, book_id, source, external_id, owner_id, content_mode, visibility)
-                SELECT 'other', id, 'fixture', 'other-content', 'other', 'chapters', 'public' FROM books;
-             INSERT INTO book_files (id, book_id, source, external_id, owner_id, content_mode, visibility)
-                SELECT 'whole', id, 'fixture', 'whole-content', 'owner', 'file', 'public' FROM books;"
+                SELECT id, 2, '空附录', '' FROM book_files;"
         ).await.unwrap();
 
-        // Keep the rebuild queued so we can check the old directory before publication.
+        // A metadata refresh must not queue any file work, even for the same owner.
         let permits = library.downloads.permits.acquire_many(2).await.unwrap();
-        library.refresh_book(&user, &file.book_id).await.unwrap();
-        let (done, writer) = library.downloads.subscribe(CacheKey::File(file.id.clone()));
+        let book = library.refresh_book(&user, &file.book_id).await.unwrap();
+        assert!(book.has_metadata_source);
+        assert_ne!(book.title, "旧书名");
+        let key = CacheKey::File(file.id.clone());
+        assert!(!library.downloads.is_in_flight(&key));
+
+        // An explicit rebuild must preserve manual metadata edits.
+        diesel::update(schema::books::table.find(&file.book_id))
+            .set(schema::books::title.eq("自定义书名"))
+            .execute(&mut library.diesel_db.get().await.unwrap())
+            .await
+            .unwrap();
+        library.rebuild_file_content(&file).await.unwrap();
+        let (done, writer) = library.downloads.subscribe(key);
         assert!(writer.is_none());
-        for id in ["other", "whole"] {
-            assert!(!library.downloads.is_in_flight(&CacheKey::File(id.into())));
-        }
         assert_eq!(library.chapter_titles(&file.id).await.unwrap().len(), 3);
         assert_eq!(
             library.get_chapter(&file, 0).await.unwrap().content,
@@ -3019,6 +2990,8 @@ mod tests {
         drop(permits);
         done.await.unwrap().unwrap();
 
+        let book = library.get_book(&file.book_id).await.unwrap().unwrap();
+        assert_eq!(book.title, "自定义书名");
         let updated = library.get_file(&file.id).await.unwrap().unwrap();
         assert_eq!(updated.chapter_count, 2);
         assert_eq!(cached_count(&library, &file).await, 2);

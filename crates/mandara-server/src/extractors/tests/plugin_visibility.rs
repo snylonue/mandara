@@ -168,6 +168,32 @@ async fn local_is_permanent_and_not_a_plugin_even_in_an_empty_library() {
 }
 
 #[tokio::test]
+async fn refresh_requires_a_metadata_source_not_a_plugin_file() {
+    let f = Fixture::with_plugin(true).await;
+    let token = f.token("user", Role::User);
+    f.sql(
+        "INSERT INTO books (id, title, created_by, meta_source, meta_external_id) VALUES
+            ('metadata', '旧书名', 'user', 'fixture', 'hello-1'),
+            ('manual', '手动书名', 'user', NULL, NULL);
+         INSERT INTO book_files (id, book_id, source, external_id, owner_id, content_mode, visibility)
+            VALUES ('file', 'manual', 'fixture', 'hello-content-1', 'user', 'chapters', 'public');",
+    ).await;
+
+    for (id, has_source, status) in [
+        ("metadata", true, StatusCode::OK),
+        ("manual", false, StatusCode::BAD_REQUEST),
+    ] {
+        let uri = format!("/api/books/{id}");
+        let detail = request(f.app(), "GET", &uri, Some(&token), "").await;
+        assert_eq!(detail.status(), StatusCode::OK);
+        let entry = response_json(detail).await;
+        assert_eq!(entry["book"]["has_metadata_source"], has_source);
+        let refreshed = request(f.app(), "POST", &format!("{uri}/refresh"), Some(&token), "").await;
+        assert_eq!(refreshed.status(), status);
+    }
+}
+
+#[tokio::test]
 async fn deletion_protects_independent_plugin_metadata_and_content_sources() {
     let f = Fixture::with_plugin(true).await;
     let admin = f.token("admin", Role::Admin);

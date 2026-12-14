@@ -451,12 +451,9 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Refresh a book (metadata creator or admin). Update metadata only
-         *     from its recorded source, if any. For each chapter-mode plugin file
-         *     the caller owns or administers, queue a full background rebuild from
-         *     that file's own content source. The existing directory and bodies stay
-         *     readable until the entire file is ready to replace them. Uploads and
-         *     whole-file plugin content are not rebuilt by this operation.
+         * Refresh book metadata from its recorded plugin source (creator or admin).
+         *     Requires has_metadata_source, but does not require any attached files.
+         *     Never queries content providers or rebuilds files.
          */
         post: operations["refreshBook"];
         delete?: never;
@@ -565,8 +562,8 @@ export interface paths {
          *     Chapter-mode plugins declare the complete chapter list when content is
          *     created; the server saves that declaration with the content. For file-mode
          *     content, chapter titles and TOC are parsed and saved during creation.
-         *     Reading never queries the plugin or starts downloads. Only an explicit
-         *     user refresh updates the directory.
+         *     Reading and book metadata refresh never update the directory.
+         *     Use the file rebuild operation to replace it.
          */
         get: operations["getFile"];
         put?: never;
@@ -593,7 +590,7 @@ export interface paths {
         /**
          * Fetch one chapter's content
          * @description Returns only persisted chapter content, without fetching from the source
-         *     or waiting for background downloads. Acquisition and explicit user refresh
+         *     or waiting for background downloads. Acquisition and explicit file rebuilds
          *     download content separately. Returns 404 if a row or its body is not yet
          *     stored, including pending or failed downloads. A stored empty body is valid.
          */
@@ -685,7 +682,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Rebuild chapter bodies in the background (owner/admin only).
+         * Rebuild only this file's directory and chapter bodies in the background
+         *     (file owner or admin). Book metadata and other files remain unchanged.
          *     Concurrent requests for the same file reuse the in-progress rebuild.
          *     Uploads use the retained original; plugin content uses the declared
          *     provider. The current directory and bodies remain readable until
@@ -973,6 +971,8 @@ export interface components {
             description: string | null;
             cover_url: string | null;
             ext: components["schemas"]["BookExt"];
+            /** @description Whether a plugin source and external ID are recorded for metadata refresh, independent of attached files. */
+            has_metadata_source: boolean;
             /** @description Id of the user who created this metadata entry */
             created_by: string | null;
             /** Format: date-time */
@@ -2333,7 +2333,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Current metadata after refresh; eligible chapter rebuilds queued or joined */
+            /** @description Refreshed book metadata */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2342,7 +2342,7 @@ export interface operations {
                     "application/json": components["schemas"]["BookMeta"];
                 };
             };
-            /** @description No plugin source, source not loaded, or empty chapter directory */
+            /** @description No recorded metadata source or its plugin is unavailable */
             400: components["responses"]["BadRequest"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];

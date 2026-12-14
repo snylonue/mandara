@@ -11,29 +11,27 @@ use mandara_core::model::{Chapter, InChapter, Position, PositionKind, ReadingPro
 mod tests;
 
 // Tuple order matches each core Queryable model.
-pub const BOOK_COLUMNS: (
-    books::id,
-    books::title,
-    books::authors,
-    books::description,
-    books::cover_url,
-    books::ext,
-    books::created_by,
-    books::created_at,
-    books::series_id,
-    books::volume_no,
-) = (
-    books::id,
-    books::title,
-    books::authors,
-    books::description,
-    books::cover_url,
-    books::ext,
-    books::created_by,
-    books::created_at,
-    books::series_id,
-    books::volume_no,
-);
+#[diesel::dsl::auto_type]
+pub fn book_columns() -> _ {
+    use diesel::{BoolExpressionMethods as _, ExpressionMethods as _};
+
+    let has_metadata_source = books::meta_source
+        .is_not_null()
+        .and(books::meta_external_id.is_not_null());
+    (
+        books::id,
+        books::title,
+        books::authors,
+        books::description,
+        books::cover_url,
+        books::ext,
+        books::created_by,
+        books::created_at,
+        books::series_id,
+        books::volume_no,
+        has_metadata_source,
+    )
+}
 
 diesel::define_sql_function! {
     #[sql_name = "COALESCE"]

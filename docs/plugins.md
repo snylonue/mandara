@@ -165,12 +165,10 @@ state needs no conversion for this interface change.
   bodies. Background downloads fill missing bodies in chapter order, with
   at most two background fetches active globally. Cached bodies are skipped;
   failed chapters are logged without blocking subsequent chapters.
-- Book refresh rebuilds each chapter-mode plugin file the caller can manage
-  using the same background operation as `POST /api/files/{id}/rebuild`. A new
-  declaration can reorder chapters, so the host never reuses bodies by index
-  across declarations during refresh. The previous directory and bodies stay
-  readable until the entire replacement commits. Uploads and whole-file
-  plugins require an explicit per-file rebuild.
+- `POST /api/files/{id}/rebuild` rebuilds one file in the background without
+  changing book metadata or sibling files. A new declaration can reorder
+  chapters, so rebuilds do not reuse old bodies by index. The old directory
+  and bodies stay readable until the entire replacement commits.
 - Readers and background downloads use the same start-or-join operation for
   each cache key. Its short critical section only selects one writer and
   registers completion waiters; it does not hold cache data or cache states.
@@ -188,9 +186,10 @@ state needs no conversion for this interface change.
   returned directly, without joining a download or requiring an available plugin.
 - Automatic metadata for local uploads comes from the file parser. Users can
   still select a plugin metadata source explicitly.
-- `POST /api/books/{id}/refresh` re-pulls **metadata only** via
-  `get-book` (never a catalog scan); file-mode rows are never re-parsed;
-  materialized chapter bodies are never overwritten.
+- `POST /api/books/{id}/refresh` calls `get-book` on the recorded metadata
+  source only. `BookMeta.has_metadata_source` indicates whether the book has
+  this association. A book without files can still be refreshed; attaching
+  plugin content alone does not provide a metadata source.
 
 ## Interface (WIT)
 
@@ -266,12 +265,12 @@ content identity and loading form before acquisition returns. Missing bodies
 are downloaded separately in the background; they do not make the directory
 incomplete. For file-mode content, the host parses and saves the directory and
 TOC during creation. Reading uses this saved directory without querying the
-plugin; only an explicit user refresh updates it. The host never switches to
+plugin; use a file rebuild to update it. The host never switches to
 chapters on file failure. Rebuild all components with the current WIT.
 
 **Declared bodies (v0.10.0).** `declared-chapter.content` is explicitly optional:
-`none` omits the body for background downloading during acquisition or explicit
-refresh, while `some("")` supplies a valid empty chapter.
+`none` omits the body for background downloading during acquisition or a file
+rebuild, while `some("")` supplies a valid empty chapter.
 The host normalizes every supplied body and preserves its cache presence even
 when normalization produces an empty string. `chapter.content` returned by
 `get-chapter` remains a required string; a missing chapter is returned as `none`.

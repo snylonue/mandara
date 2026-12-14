@@ -33,7 +33,7 @@ beforeEach(() => {
   viewer = { id: "reader", username: "读者", role: "user", created_at: date };
   books = ["卷一", "卷二", "卷三"].map((title, index) => ({
     book: { id: "local:" + (index + 1), title, authors: ["原作者"], description: "原简介", cover_url: null,
-      ext: { isbn: "9787302257646" }, created_by: "reader", created_at: date, series_id: series.id, volume_no: index + 1 },
+      ext: { isbn: "9787302257646" }, has_metadata_source: false, created_by: "reader", created_at: date, series_id: series.id, volume_no: index + 1 },
     files: index === 0 ? [file("local:1")] : [], series,
   }));
   handler = async (path, init) => {

@@ -190,6 +190,8 @@ pub struct BookMeta {
     /// 1-based volume ordinal inside the series (`0` = standalone).
     #[diesel(deserialize_as = i64)]
     pub volume_no: u32,
+    /// A recorded plugin metadata source, independent of any attached files.
+    pub has_metadata_source: bool,
 }
 
 /// Loading operations selected when a content item is added.

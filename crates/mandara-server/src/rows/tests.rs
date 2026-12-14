@@ -97,7 +97,7 @@ fn reads_domain_values_without_field_adapters() {
         "2026-08-26T12:34:56.789+00:00"
     );
     let book: BookMeta = books::table
-        .select(BOOK_COLUMNS)
+        .select(book_columns())
         .first::<BookMeta>(conn)
         .unwrap();
     assert_eq!(book.authors.0, ["作者"]);
@@ -159,7 +159,7 @@ fn writes_and_filters_with_domain_values() {
         .execute(conn)
         .unwrap();
     let book = books::table
-        .select(BOOK_COLUMNS)
+        .select(book_columns())
         .first::<BookMeta>(conn)
         .unwrap();
     assert_eq!(book.authors, authors);
@@ -389,7 +389,7 @@ fn orm_rejects_invalid_integer_ranges() {
             .execute(conn)
             .unwrap();
         assert!(matches!(
-            books::table.select(BOOK_COLUMNS).first::<BookMeta>(conn),
+            books::table.select(book_columns()).first::<BookMeta>(conn),
             Err(DeserializationError(_))
         ));
         assert!(matches!(
@@ -533,7 +533,7 @@ fn unsigned_boundaries_round_trip_through_orm() {
             .unwrap();
         assert_eq!(
             books::table
-                .select(BOOK_COLUMNS)
+                .select(book_columns())
                 .first::<BookMeta>(conn)
                 .unwrap()
                 .volume_no,

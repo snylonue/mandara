@@ -17,7 +17,7 @@ const files: FileMeta[] = [
 const info: ShareInfo = { token: "token", url: "/share/token", kind: "book", file_id: "local", session_id: null, expires_at: null, created_at: date };
 const foreign: FileMeta = { ...files[0], id: "foreign", owner_id: "other", visibility: "public", label: "他人版本" };
 const entry: BookEntry = {
-  book: { id: "book", title: "测试书籍", authors: ["测试作者"], description: null, cover_url: null, ext: {}, created_by: "user", created_at: date, series_id: null, volume_no: 0 },
+  book: { id: "book", title: "测试书籍", authors: ["测试作者"], description: null, cover_url: null, ext: {}, has_metadata_source: false, created_by: "user", created_at: date, series_id: null, volume_no: 0 },
   files: [foreign, ...files], series: null,
 };
 const onClose = vi.fn();
