@@ -684,7 +684,6 @@ export interface paths {
         /**
          * Rebuild only this file's directory and chapter bodies in the background
          *     (file owner or admin). Book metadata and other files remain unchanged.
-         *     Concurrent requests for the same file reuse the in-progress rebuild.
          *     Uploads use the retained original; plugin content uses the declared
          *     provider. The current directory and bodies remain readable until
          *     the entire replacement succeeds. A failed rebuild leaves them intact.
@@ -2770,7 +2769,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The current file when a rebuild was queued or joined */
+            /** @description The current file when the rebuild request was accepted */
             200: {
                 headers: {
                     [name: string]: unknown;
