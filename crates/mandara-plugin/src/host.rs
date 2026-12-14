@@ -736,7 +736,7 @@ impl TryFrom<BookEntry> for SourceBook {
             ));
         }
         let ext = match b.extra {
-            Some(raw) => mandara_core::BookExt::from_value(serde_json::from_str(&raw)?)?,
+            Some(raw) => serde_json::from_str(&raw)?,
             None => Default::default(),
         };
         Ok(Self {
@@ -951,7 +951,7 @@ impl TryFrom<SeriesEntry> for SourceSeries {
             return Err(BookEntryError::Identity("empty series ID".into()));
         }
         let ext = match s.extra {
-            Some(raw) => mandara_core::SeriesExt::from_value(serde_json::from_str(&raw)?)?,
+            Some(raw) => serde_json::from_str(&raw)?,
             None => Default::default(),
         };
         Ok(Self {

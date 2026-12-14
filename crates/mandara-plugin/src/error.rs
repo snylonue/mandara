@@ -34,8 +34,6 @@ pub enum BookEntryError {
     Identity(String),
     #[error("invalid `extra` metadata JSON: {0}")]
     Json(#[from] serde_json::Error),
-    #[error("invalid `extra` metadata object: {0}")]
-    Metadata(#[from] mandara_core::ext::MetadataError),
 }
 
 impl From<wasmtime::Error> for Error {
