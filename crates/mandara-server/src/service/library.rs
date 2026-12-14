@@ -92,7 +92,7 @@ fn source_ext(ext: Option<&serde_json::Value>) -> Result<BookExt, ApiError> {
 // individual functions stay readable; only the async RunQueryDsl is
 // imported (the sync one would be ambiguous on execute/first/load).
 use super::blobs::BlobStore;
-use super::downloads::RebuildGuard;
+use super::downloads::{Completion, DownloadOutcome, DownloadWriter};
 use super::files::{self, detect_format};
 use super::images::DbImageStore;
 use crate::db::{DbConnection, DieselDb};
@@ -222,8 +222,8 @@ struct PreparedFile {
 
 enum DownloadJob {
     Missing,
-    RebuildFile(RebuildGuard),
-    RebuildChapters(RebuildGuard, Vec<SourceDeclaredChapter>),
+    RebuildFile(DownloadWriter),
+    RebuildChapters(DownloadWriter, Vec<SourceDeclaredChapter>),
 }
 
 enum PreparedMetadata<'a> {
@@ -284,8 +284,8 @@ impl<'resources> Library<'resources> {
             let library = Library::new(&db, plugins, &blobs, images, downloads);
             let result = match job {
                 DownloadJob::Missing => library.download_chapters(&file).await,
-                DownloadJob::RebuildFile(guard) => {
-                    guard.mark_queued();
+                DownloadJob::RebuildFile(mut writer) => {
+                    writer.publish(Ok(DownloadOutcome::RebuildQueued));
                     let _permit = library
                         .downloads
                         .permits
@@ -294,8 +294,8 @@ impl<'resources> Library<'resources> {
                         .expect("download limiter stays open");
                     library.reload_book_file(&file).await.map(|_| ())
                 }
-                DownloadJob::RebuildChapters(guard, directory) => {
-                    guard.mark_queued();
+                DownloadJob::RebuildChapters(mut writer, directory) => {
+                    writer.publish(Ok(DownloadOutcome::RebuildQueued));
                     library.rebuild_chapters(&file, directory).await
                 }
             };
@@ -2123,11 +2123,11 @@ impl<'resources> Library<'resources> {
 
     /// Resolve the directory before accepting the job, without modifying the live cache.
     pub async fn rebuild_file_content(&self, file: &FileMeta) -> Result<(), ApiError> {
-        let Some(guard) = self.downloads.start_rebuild(&file.id).await else {
+        let Some(writer) = self.downloads.start_rebuild(&file.id).await else {
             return Ok(());
         };
         let job = match file.content_mode {
-            ContentMode::File => DownloadJob::RebuildFile(guard),
+            ContentMode::File => DownloadJob::RebuildFile(writer),
             ContentMode::Chapters => {
                 let content = self
                     .plugins()
@@ -2137,7 +2137,7 @@ impl<'resources> Library<'resources> {
                 if content.chapters.is_empty() {
                     return Err(ApiError::bad_request("empty chapter directory"));
                 }
-                DownloadJob::RebuildChapters(guard, content.chapters)
+                DownloadJob::RebuildChapters(writer, content.chapters)
             }
         };
         self.queue_download(file, job);
@@ -2290,19 +2290,13 @@ impl<'resources> Library<'resources> {
         }
     }
 
-    async fn wait_download(
-        completed: tokio::sync::oneshot::Receiver<super::downloads::DownloadResult>,
-    ) -> super::downloads::DownloadResult {
+    async fn wait_download(completed: Completion) -> super::downloads::DownloadResult {
         completed
             .await
             .unwrap_or(Err(super::downloads::DownloadError::Failed))
     }
 
-    fn download_missing(
-        &self,
-        file: FileMeta,
-        idx: u32,
-    ) -> tokio::sync::oneshot::Receiver<super::downloads::DownloadResult> {
+    fn download_missing(&self, file: FileMeta, idx: u32) -> Completion {
         use super::downloads::{CacheKey, DownloadError};
         let book_file = file.content_mode.has_file();
         let key = if book_file {
@@ -2310,26 +2304,20 @@ impl<'resources> Library<'resources> {
         } else {
             CacheKey::Chapter(file.id.clone(), idx)
         };
-        let (completed, start) = self.downloads.join(key.clone());
-        if start {
+        let (completed, writer) = self.downloads.join(key.clone());
+        if let Some(mut writer) = writer {
             let db = self.diesel_db.clone();
             let plugins = Arc::clone(&self.plugins);
             let blobs = self.blobs.clone();
             let images = Arc::clone(&self.images);
             let downloads = Arc::clone(&self.downloads);
-            let writer_downloads = Arc::clone(&downloads);
             tokio::spawn(async move {
-                // Joining also releases waiters when the writer panics.
-                let result = tokio::spawn(async move {
-                    let library = Library::new(&db, plugins, &blobs, images, writer_downloads);
-                    if book_file {
-                        library.load_book_file(&file).await
-                    } else {
-                        library.load_chapter(&file, idx).await
-                    }
-                })
-                .await
-                .unwrap_or_else(|error| Err(error.into()));
+                let library = Library::new(&db, plugins, &blobs, images, downloads);
+                let result = if book_file {
+                    library.load_book_file(&file).await
+                } else {
+                    library.load_chapter(&file, idx).await
+                };
                 let result = result.map_err(|error| {
                     if matches!(error, ApiError::NotFound(_)) {
                         DownloadError::NotFound
@@ -2339,7 +2327,7 @@ impl<'resources> Library<'resources> {
                     }
                 });
                 // Content is sent only after the cache write has completed.
-                downloads.complete(&key, result);
+                writer.publish(result);
             });
         }
         completed
@@ -2364,11 +2352,7 @@ impl<'resources> Library<'resources> {
             .ok_or_else(|| ApiError::not_found("book file"))
     }
 
-    async fn load_book_file(
-        &self,
-        file: &FileMeta,
-    ) -> Result<super::downloads::DownloadedContent, ApiError> {
-        use super::downloads::DownloadedContent;
+    async fn load_book_file(&self, file: &FileMeta) -> Result<DownloadOutcome, ApiError> {
         let id = &file.id;
         // A writer may have completed between the caller's cache miss and registration.
         let cached = schema::chapters::table
@@ -2385,7 +2369,7 @@ impl<'resources> Library<'resources> {
             .filter_map(Option::<Chapter>::from)
             .collect::<Vec<_>>();
         if file.chapter_count != 0 && cached.len() == file.chapter_count as usize {
-            return Ok(DownloadedContent::Book(cached.into()));
+            return Ok(DownloadOutcome::Book(cached.into()));
         }
         let parsed = self.reload_book_file(file).await?;
         let chapters: Vec<_> = (0..)
@@ -2396,7 +2380,7 @@ impl<'resources> Library<'resources> {
                 content: chapter.content,
             })
             .collect();
-        Ok(DownloadedContent::Book(chapters.into()))
+        Ok(DownloadOutcome::Book(chapters.into()))
     }
 
     async fn reload_book_file(
@@ -2432,13 +2416,9 @@ impl<'resources> Library<'resources> {
         Ok(row.and_then(Option::<Chapter>::from))
     }
 
-    async fn load_chapter(
-        &self,
-        file: &FileMeta,
-        idx: u32,
-    ) -> Result<super::downloads::DownloadedContent, ApiError> {
+    async fn load_chapter(&self, file: &FileMeta, idx: u32) -> Result<DownloadOutcome, ApiError> {
         if let Some(chapter) = self.cached_chapter(&file.id, idx).await? {
-            return Ok(super::downloads::DownloadedContent::Chapter(chapter));
+            return Ok(DownloadOutcome::Chapter(chapter));
         }
         let chapter = self.source_chapter(file, idx).await?;
         // A rebuild may have replaced or removed this placeholder during I/O.
@@ -2457,9 +2437,9 @@ impl<'resources> Library<'resources> {
             return self
                 .get_chapter(file, idx)
                 .await
-                .map(super::downloads::DownloadedContent::Chapter);
+                .map(DownloadOutcome::Chapter);
         }
-        Ok(super::downloads::DownloadedContent::Chapter(Chapter {
+        Ok(DownloadOutcome::Chapter(Chapter {
             idx,
             title: chapter.title,
             content: chapter.content,
@@ -3297,10 +3277,9 @@ mod tests {
         let (resources, file, _dir) = download_fixture().await;
         let library = resources.library();
         let key = super::super::downloads::CacheKey::Chapter(file.id.clone(), 0);
-        let (pending, start) = library.downloads.join(key.clone());
-        assert!(start);
-        let (waiting, start) = library.downloads.join(key.clone());
-        assert!(!start);
+        let (pending, writer) = library.downloads.join(key.clone());
+        let (waiting, duplicate) = library.downloads.join(key);
+        assert!(duplicate.is_none());
         assert!(matches!(
             library.get_chapter(&file, 0).await,
             Err(ApiError::NotFound(_))
@@ -3337,12 +3316,9 @@ mod tests {
             .execute(&mut library.diesel_db.get().await.unwrap())
             .await
             .unwrap();
-        library.downloads.complete(
-            &key,
-            Ok(super::super::downloads::DownloadedContent::Chapter(
-                delivered,
-            )),
-        );
+        writer
+            .unwrap()
+            .publish(Ok(DownloadOutcome::Chapter(delivered)));
         pending.await.unwrap().unwrap();
         waiting.await.unwrap().unwrap();
         assert_eq!(reader.await.unwrap().unwrap().content, "<p>已缓存</p>");
