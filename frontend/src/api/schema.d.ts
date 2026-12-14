@@ -687,6 +687,7 @@ export interface paths {
         put?: never;
         /**
          * Rebuild chapter bodies in the background (owner/admin only).
+         *     Concurrent requests for the same file reuse the in-progress rebuild.
          *     Uploads use the retained original; plugin content uses the declared
          *     provider. The current directory and bodies remain readable until
          *     the entire replacement succeeds. A failed rebuild leaves them intact.
@@ -2770,7 +2771,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The current file when the background rebuild was queued */
+            /** @description The current file when a rebuild was queued or joined */
             200: {
                 headers: {
                     [name: string]: unknown;

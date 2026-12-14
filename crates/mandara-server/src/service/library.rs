@@ -92,6 +92,7 @@ fn source_ext(ext: Option<&serde_json::Value>) -> Result<BookExt, ApiError> {
 // individual functions stay readable; only the async RunQueryDsl is
 // imported (the sync one would be ambiguous on execute/first/load).
 use super::blobs::BlobStore;
+use super::downloads::RebuildGuard;
 use super::files::{self, detect_format};
 use super::images::DbImageStore;
 use crate::db::{DbConnection, DieselDb};
@@ -221,8 +222,8 @@ struct PreparedFile {
 
 enum DownloadJob {
     Missing,
-    RebuildFile,
-    RebuildChapters(Vec<SourceDeclaredChapter>),
+    RebuildFile(RebuildGuard),
+    RebuildChapters(RebuildGuard, Vec<SourceDeclaredChapter>),
 }
 
 enum PreparedMetadata<'a> {
@@ -283,7 +284,8 @@ impl<'resources> Library<'resources> {
             let library = Library::new(&db, plugins, &blobs, images, downloads);
             let result = match job {
                 DownloadJob::Missing => library.download_chapters(&file).await,
-                DownloadJob::RebuildFile => {
+                DownloadJob::RebuildFile(guard) => {
+                    guard.mark_queued();
                     let _permit = library
                         .downloads
                         .permits
@@ -292,7 +294,8 @@ impl<'resources> Library<'resources> {
                         .expect("download limiter stays open");
                     library.reload_book_file(&file).await.map(|_| ())
                 }
-                DownloadJob::RebuildChapters(directory) => {
+                DownloadJob::RebuildChapters(guard, directory) => {
+                    guard.mark_queued();
                     library.rebuild_chapters(&file, directory).await
                 }
             };
@@ -2120,8 +2123,11 @@ impl<'resources> Library<'resources> {
 
     /// Resolve the directory before accepting the job, without modifying the live cache.
     pub async fn rebuild_file_content(&self, file: &FileMeta) -> Result<(), ApiError> {
+        let Some(guard) = self.downloads.start_rebuild(&file.id).await else {
+            return Ok(());
+        };
         let job = match file.content_mode {
-            ContentMode::File => DownloadJob::RebuildFile,
+            ContentMode::File => DownloadJob::RebuildFile(guard),
             ContentMode::Chapters => {
                 let content = self
                     .plugins()
@@ -2131,7 +2137,7 @@ impl<'resources> Library<'resources> {
                 if content.chapters.is_empty() {
                     return Err(ApiError::bad_request("empty chapter directory"));
                 }
-                DownloadJob::RebuildChapters(content.chapters)
+                DownloadJob::RebuildChapters(guard, content.chapters)
             }
         };
         self.queue_download(file, job);
@@ -2972,7 +2978,10 @@ mod tests {
             Err(ApiError::NotFound(_))
         ));
         // Even retained local originals are reparsed only by an explicit refresh.
+        let permits = library.downloads.permits.acquire_many(2).await.unwrap();
         library.rebuild_file_content(&file).await.unwrap();
+        assert!(library.downloads.start_rebuild(&file.id).await.is_none());
+        drop(permits);
         await_download(&library, &file.id).await;
         assert_eq!(library.get_chapter(&file, 0).await.unwrap().content, "");
         assert!(
@@ -3212,6 +3221,34 @@ mod tests {
         );
         assert!(library.cached_chapter(&file.id, 3).await.unwrap().is_none());
         library.delete_file(&file.id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn overlapping_rebuilds_reuse_the_queued_directory_and_download() {
+        let (resources, file, _dir) = download_fixture().await;
+        let library = resources.library();
+        let mut unavailable = file.clone();
+        unavailable.source = "missing".into();
+        assert!(matches!(
+            library.rebuild_file_content(&unavailable).await,
+            Err(ApiError::NotFound(_))
+        ));
+
+        let permits = library.downloads.permits.acquire_many(2).await.unwrap();
+        library.rebuild_file_content(&file).await.unwrap();
+        // A fresh lookup would fail. A duplicate must return without touching
+        // the provider or waiting for the blocked chapter downloads.
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            resources.library().rebuild_file_content(&unavailable),
+        )
+        .await
+        .expect("duplicate rebuild waited for the writer")
+        .unwrap();
+        assert_eq!(cached_count(&library, &file).await, 0);
+        drop(permits);
+        await_download(&library, &file.id).await;
+        assert_eq!(cached_count(&library, &file).await, 2);
     }
 
     #[tokio::test]

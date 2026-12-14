@@ -3,7 +3,7 @@
 use mandara_core::model::Chapter;
 use std::collections::{HashMap, hash_map::Entry};
 use std::sync::{Arc, Mutex};
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{Semaphore, oneshot, watch};
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(super) enum CacheKey {
@@ -44,19 +44,71 @@ type Completion = oneshot::Sender<DownloadResult>;
 
 pub(crate) struct Downloads {
     waiters: Mutex<HashMap<CacheKey, Vec<Completion>>>,
+    rebuilds: Mutex<HashMap<String, watch::Receiver<bool>>>,
     pub permits: Semaphore,
+}
+
+/// Owns the file from directory lookup through the background commit.
+/// Dropping it also releases the reservation on error, cancellation or panic.
+pub(super) struct RebuildGuard {
+    downloads: Arc<Downloads>,
+    file_id: String,
+    queued: watch::Sender<bool>,
+}
+
+impl RebuildGuard {
+    pub(super) fn mark_queued(&self) {
+        self.queued.send_replace(true);
+    }
+}
+
+impl Drop for RebuildGuard {
+    fn drop(&mut self) {
+        self.downloads
+            .rebuilds
+            .lock()
+            .expect("rebuilds poisoned")
+            .remove(&self.file_id);
+    }
 }
 
 impl Default for Downloads {
     fn default() -> Self {
         Self {
             waiters: Mutex::new(HashMap::new()),
+            rebuilds: Mutex::new(HashMap::new()),
             permits: Semaphore::new(2),
         }
     }
 }
 
 impl Downloads {
+    /// Rebuild requests share admission, not the eventual chapter bodies.
+    /// Wait only for directory validation, never for the background replacement.
+    pub(super) async fn start_rebuild(self: &Arc<Self>, file_id: &str) -> Option<RebuildGuard> {
+        loop {
+            let mut queued = {
+                let mut rebuilds = self.rebuilds.lock().expect("rebuilds poisoned");
+                match rebuilds.entry(file_id.to_owned()) {
+                    Entry::Vacant(entry) => {
+                        let (queued, receiver) = watch::channel(false);
+                        entry.insert(receiver);
+                        return Some(RebuildGuard {
+                            downloads: self.clone(),
+                            file_id: file_id.to_owned(),
+                            queued,
+                        });
+                    }
+                    Entry::Occupied(entry) => entry.get().clone(),
+                }
+            };
+            if queued.wait_for(|ready| *ready).await.is_ok() {
+                return None;
+            }
+            // The previous request failed or was canceled before queuing a job.
+        }
+    }
+
     /// Only the first caller starts a writer; all callers receive its result.
     pub(super) fn join(&self, key: CacheKey) -> (oneshot::Receiver<DownloadResult>, bool) {
         let (sender, receiver) = oneshot::channel();
@@ -116,6 +168,26 @@ mod tests {
             assert_eq!(book.clone().chapter(0).unwrap().content, content);
             assert_eq!(book.chapter(1).unwrap_err(), DownloadError::NotFound);
         }
+    }
+
+    #[tokio::test]
+    async fn rebuilds_share_directory_validation_and_release_the_file_on_drop() {
+        let downloads = Arc::new(Downloads::default());
+        let first = downloads.start_rebuild("file").await.unwrap();
+        let mut duplicate = std::pin::pin!(downloads.start_rebuild("file"));
+        assert!(futures_util::poll!(&mut duplicate).is_pending());
+        let _other = downloads.start_rebuild("other").await.unwrap();
+
+        // No successful response if the first request exits before queueing.
+        drop(first);
+        let writer = duplicate.await.unwrap();
+        let mut waiting = std::pin::pin!(downloads.start_rebuild("file"));
+        assert!(futures_util::poll!(&mut waiting).is_pending());
+        writer.mark_queued();
+        assert!(waiting.await.is_none());
+        assert!(downloads.start_rebuild("file").await.is_none());
+        drop(writer);
+        assert!(downloads.start_rebuild("file").await.is_some());
     }
 
     #[tokio::test]

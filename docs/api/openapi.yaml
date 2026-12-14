@@ -1330,6 +1330,7 @@ paths:
       tags: [files]
       summary: |
         Rebuild chapter bodies in the background (owner/admin only).
+        Concurrent requests for the same file reuse the in-progress rebuild.
         Uploads use the retained original; plugin content uses the declared
         provider. The current directory and bodies remain readable until
         the entire replacement succeeds. A failed rebuild leaves them intact.
@@ -1340,7 +1341,7 @@ paths:
         - $ref: "#/components/parameters/FileId"
       responses:
         "200":
-          description: The current file when the background rebuild was queued
+          description: The current file when a rebuild was queued or joined
           content:
             application/json:
               schema:
