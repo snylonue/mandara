@@ -537,11 +537,12 @@ fn extract_opf_ext<R: Read + Seek>(doc: &epub::doc::EpubDoc<R>) -> Result<BookEx
         .iter()
         .filter(|d| d.property.eq_ignore_ascii_case("identifier"))
     {
+        const ISBN_PREFIX: &str = "urn:isbn:";
         let raw = ident.value.trim();
         let candidate = raw
-            .strip_prefix("urn:isbn:")
-            .or_else(|| raw.strip_prefix("URN:ISBN:"))
-            .unwrap_or(raw);
+            .split_at_checked(ISBN_PREFIX.len())
+            .filter(|(prefix, _)| prefix.eq_ignore_ascii_case(ISBN_PREFIX))
+            .map_or(raw, |(_, isbn)| isbn);
         if !candidate.trim().is_empty() && ext.set_isbn(Some(candidate)).is_ok() {
             break;
         }
@@ -2578,7 +2579,7 @@ mod tests {
             version: "3.0",
             spine: vec![("ch1.xhtml".into(), true)],
             metadata_extra: r##"
-                <dc:identifier>urn:isbn:9787536692930</dc:identifier>
+                <dc:identifier>UrN:IsBn:9787536692930</dc:identifier>
                 <dc:publisher>重庆出版社</dc:publisher>
                 <dc:language>zh-CN</dc:language>
                 <meta property="role" refines="#creator" scheme="marc:relators">trl</meta>"##,
