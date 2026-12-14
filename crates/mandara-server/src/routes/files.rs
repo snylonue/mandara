@@ -165,7 +165,7 @@ pub async fn patch_file(
     Ok(Json(updated))
 }
 
-// POST /api/files/{id}/rematerialize -------------------------------------------
+// POST /api/files/{id}/rebuild -----------------------------------------------
 //
 // Queue a background replacement without invalidating readable chapters.
 // The retry path for incomplete

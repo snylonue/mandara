@@ -166,11 +166,11 @@ state needs no conversion for this interface change.
   at most two background fetches active globally. Cached bodies are skipped;
   failed chapters are logged without blocking subsequent chapters.
 - Book refresh rebuilds each chapter-mode plugin file the caller can manage
-  using the same background operation as per-file rematerialization. A new
+  using the same background operation as `POST /api/files/{id}/rebuild`. A new
   declaration can reorder chapters, so the host never reuses bodies by index
   across declarations during refresh. The previous directory and bodies stay
   readable until the entire replacement commits. Uploads and whole-file
-  plugins require explicit per-file rematerialization to rebuild content.
+  plugins require an explicit per-file rebuild.
 - Readers and background downloads use the same start-or-join operation for
   each cache key. Its short critical section only selects one writer and
   registers completion waiters; it does not hold cache data or cache states.
@@ -414,7 +414,7 @@ interface store {
 
 Caps: 20 MiB per image, 96 MiB per call; exceeding them traps. A failed
 download should fall back to the remote URL (degraded rendering, retried
-on the next re-materialization) — see the wenku8 plugin.)
+on the next rebuild) — see the wenku8 plugin.
 
 The host records intrinsic dimensions (PNG/GIF/JPEG/WebP headers) as image
 metadata, but does not scan or annotate plugin chapter HTML. Plugins can

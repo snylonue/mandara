@@ -15,14 +15,7 @@ async fn failed_rebuild_keeps_the_last_readable_chapter() {
     let before = request(f.app(), "GET", uri, Some(&token), "").await;
     assert_eq!(before.status(), StatusCode::OK);
     let chapter = response_json(before).await;
-    let rebuild = request(
-        f.app(),
-        "POST",
-        "/api/files/file/rematerialize",
-        Some(&token),
-        "",
-    )
-    .await;
+    let rebuild = request(f.app(), "POST", "/api/files/file/rebuild", Some(&token), "").await;
     assert_eq!(rebuild.status(), StatusCode::BAD_REQUEST);
     let after = request(f.app(), "GET", uri, Some(&token), "").await;
     assert_eq!(after.status(), StatusCode::OK);

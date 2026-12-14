@@ -675,7 +675,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/files/{id}/rematerialize": {
+    "/api/files/{id}/rebuild": {
         parameters: {
             query?: never;
             header?: never;
@@ -691,7 +691,7 @@ export interface paths {
          *     provider. The current directory and bodies remain readable until
          *     the entire replacement succeeds. A failed rebuild leaves them intact.
          */
-        post: operations["rematerializeFile"];
+        post: operations["rebuildFileContent"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2758,7 +2758,7 @@ export interface operations {
             };
         };
     };
-    rematerializeFile: {
+    rebuildFileContent: {
         parameters: {
             query?: never;
             header?: never;

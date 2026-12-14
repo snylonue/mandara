@@ -132,7 +132,7 @@ def main():
             request("POST", f'/books/{book_id}/refresh')
             details = request("GET", f'/books/{book_id}')
             assert {f["external_id"] for f in details["files"]} == {"r-alpha", "r-beta"}
-            request("POST", f'/files/{second["id"]}/rematerialize')
+            request("POST", f'/files/{second["id"]}/rebuild')
             assert request("GET", f'/files/{file["id"]}/chapters/0')["content"] == chapter["content"]
             request("DELETE", f'/files/{second["id"]}')
             assert request("GET", f'/files/{file["id"]}/chapters/0')["content"] == chapter["content"]
@@ -143,7 +143,7 @@ def main():
             local = uploaded["files"][0]
             assert local["content_mode"] == "file"
             before = request("GET", f'/files/{local["id"]}/chapters/0')
-            request("POST", f'/files/{local["id"]}/rematerialize')
+            request("POST", f'/files/{local["id"]}/rebuild')
             assert request("GET", f'/files/{local["id"]}/chapters/0') == before
             attached = acquire({"book_id": uploaded["book"]["id"], "visibility": "public"}, upload=True)
             assert attached["books"][0]["book"]["id"] == uploaded["book"]["id"]

@@ -646,7 +646,7 @@ async fn protected_routes_authenticate_before_parsing_request_data() {
         ("GET", "/api/files/id/chapters/invalid"),
         ("GET", "/api/files/id/download"),
         ("PATCH", "/api/files/id"),
-        ("POST", "/api/files/id/rematerialize"),
+        ("POST", "/api/files/id/rebuild"),
         ("DELETE", "/api/files/id"),
         ("GET", "/api/sessions"),
         ("GET", "/api/files/id/sessions"),

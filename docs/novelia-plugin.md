@@ -40,7 +40,7 @@ Wenku declares file-mode content and returns a translated EPUB/TXT through `get-
 
 Web automatic mode chooses the first complete translation array, falling back to Japanese. A fixed translator with no complete array returns unavailable; empty chapters remain valid. Wenku requires a positive chapter count for a selected translator and does not support Japanese-only downloads. Downloads use `mode=zh&translationsMode=priority` with repeated `translations` parameters. Partial translations remain partial: the upstream exporter retains original EPUB chapters or inserts missing-translation notes in TXT. The plugin never starts translation jobs.
 
-Translation settings are not encoded into content IDs. Changing the translator or upstream file can change the returned bytes without changing the ID; rematerialize cached content when necessary. Search totals are estimates until the final upstream page. GET transport/timeouts and 5xx have at most one retry; 401 has only the cached-token recovery described above, while 403/404/429 are final. Host fetch size/time caps apply to large downloads.
+Translation settings are not encoded into content IDs. Changing the translator or upstream file can change the returned bytes without changing the ID; rebuild cached content when necessary. Search totals are estimates until the final upstream page. GET transport/timeouts and 5xx have at most one retry; 401 has only the cached-token recovery described above, while 403/404/429 are final. Host fetch size/time caps apply to large downloads.
 
 ## Upgrade from earlier builds
 

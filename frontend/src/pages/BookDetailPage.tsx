@@ -97,7 +97,7 @@ function FileSection({
 
   async function rebuildContent() {
     try {
-      await api<FileMeta>(`/files/${file.id}/rematerialize`, { method: "POST" });
+      await api<FileMeta>(`/files/${file.id}/rebuild`, { method: "POST" });
       toast.push("success", t("book.rebuildContentDone"));
       await onChanged();
     } catch (err) {

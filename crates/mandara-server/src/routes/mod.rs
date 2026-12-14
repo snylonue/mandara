@@ -111,10 +111,7 @@ pub fn router(state: St, max_upload_mb: u64, frontend_dir: &Path) -> std::io::Re
             "/api/files/{id}/chapters/{idx}/retry",
             post(files::retry_chapter),
         )
-        .route(
-            "/api/files/{id}/rematerialize",
-            post(files::rebuild_file_content),
-        )
+        .route("/api/files/{id}/rebuild", post(files::rebuild_file_content))
         .route("/api/files/{id}/download", get(files::download_file))
         .route("/api/images/{id}", get(images::get_image))
         .route(
