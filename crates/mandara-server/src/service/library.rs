@@ -295,7 +295,6 @@ impl<'resources> Library<'resources> {
                     }
                 }
                 DownloadJob::Fetch(writer, source) => {
-                    writer.mark_queued();
                     let result = library.fetch(&file, source).await.map_err(|error| {
                         warn!(file = %file.id, %error, "content download failed");
                         match error {
@@ -2131,12 +2130,14 @@ impl<'resources> Library<'resources> {
 
     /// Resolve the directory before accepting the job, without modifying the live cache.
     pub async fn rebuild_file_content(&self, file: &FileMeta) -> Result<(), ApiError> {
-        let Some(writer) = self.downloads.join(CacheKey::File(file.id.clone())).await else {
-            return Ok(());
-        };
+        let key = CacheKey::File(file.id.clone());
         let source = match file.content_mode {
             ContentMode::File => DownloadSource::File,
             ContentMode::Chapters => {
+                // Skip redundant directory I/O. Only join below elects the writer.
+                if self.downloads.is_in_flight(&key) {
+                    return Ok(());
+                }
                 let content = self
                     .plugins()
                     .get_content(&file.source, &file.external_id, false)
@@ -2148,7 +2149,9 @@ impl<'resources> Library<'resources> {
                 DownloadSource::Chapters(content.chapters)
             }
         };
-        self.queue_download(file, DownloadJob::Fetch(writer, source));
+        if let Some(writer) = self.downloads.join(key, None) {
+            self.queue_download(file, DownloadJob::Fetch(writer, source));
+        }
         Ok(())
     }
 
@@ -2295,20 +2298,7 @@ impl<'resources> Library<'resources> {
         };
         let (completed, writer) = self.downloads.subscribe(key);
         if let Some(writer) = writer {
-            // Another writer may have committed between the initial miss and registration.
-            // A file subscription can have readers waiting on different chapter indices.
-            let cached = match file.content_mode {
-                ContentMode::File => self.cached_book(&file.id).await?,
-                ContentMode::Chapters => self
-                    .cached_chapter(&file.id, idx)
-                    .await?
-                    .map(DownloadedContent::Chapter),
-            };
-            if let Some(content) = cached {
-                writer.publish(Ok(content));
-            } else {
-                self.queue_download(file, DownloadJob::Fetch(writer, source));
-            }
+            self.queue_download(file, DownloadJob::Fetch(writer, source));
         }
         completed
             .await
@@ -2334,39 +2324,6 @@ impl<'resources> Library<'resources> {
             .get_book_file(&file.source, &file.external_id)
             .await?
             .ok_or_else(|| ApiError::not_found("book file"))
-    }
-
-    async fn cached_book(&self, id: &str) -> Result<Option<DownloadedContent>, ApiError> {
-        // A concurrent replacement may have changed the count since the caller read FileMeta.
-        // Read the directory and count from the same snapshot; never compact a missing index.
-        use schema::{book_files, chapters};
-        let rows = chapters::table
-            .inner_join(book_files::table)
-            .filter(chapters::file_id.eq(id))
-            .order(chapters::idx.asc())
-            .select((
-                (chapters::idx, chapters::title, chapters::content),
-                (book_files::chapter_count,),
-            ))
-            .load::<(ChapterRow, U32Value)>(&mut self.diesel_db.get().await?)
-            .await?;
-        let Some((_, U32Value(count))) = rows.as_slice().first() else {
-            return Ok(None);
-        };
-        if rows.len() != *count as usize {
-            return Ok(None);
-        }
-        let chapters = rows
-            .into_iter()
-            .enumerate()
-            .map(|(idx, (row, _))| {
-                if row.idx as usize != idx {
-                    return None;
-                }
-                Option::<Chapter>::from(row)
-            })
-            .collect::<Option<Arc<[Chapter]>>>();
-        Ok(chapters.map(DownloadedContent::Book))
     }
 
     fn downloaded_book(chapters: Vec<mandara_formats::ParsedChapter>) -> DownloadedContent {
@@ -3146,19 +3103,22 @@ mod tests {
             library.get_chapter(&file, 1).await.unwrap().content,
             " \n\t"
         );
-        // Simulate a file download completing after the caller's cache miss.
-        // The fixture has no file provider, so a second fetch would fail.
+        // The caller handles cache hits. Once registered, a writer always tries
+        // the provider, even if a previous download has already filled the cache.
         let mut whole = file.clone();
         whole.content_mode = ContentMode::File;
-        whole.chapter_count = 1; // The winning writer expanded the directory to two chapters.
         assert_eq!(
-            library.download_missing(&whole, 0).await.unwrap().content,
+            library.download_chapter(&whole, 0).await.unwrap().content,
             ""
         );
         assert_eq!(
-            library.download_missing(&whole, 1).await.unwrap().content,
+            library.retry_chapter(&whole, 1).await.unwrap().content,
             " \n\t"
         );
+        assert!(matches!(
+            library.download_missing(&whole, 0).await,
+            Err(ApiError::NotFound(_))
+        ));
         library
             .upsert_placeholder_titles(
                 &file.id,

@@ -688,26 +688,16 @@ async fn cached_chapters_preserve_plugin_html_without_image_lookups() {
     .await
     .unwrap();
     let queries = count_selects(library.diesel_db).await;
-    let result = library.cached_book(&file.id).await.unwrap().unwrap();
-    assert_eq!(
-        queries.swap(0, Ordering::SeqCst),
-        1,
-        "cached chapter reads must not query image metadata"
-    );
-    let crate::service::downloads::DownloadedContent::Book(chapters) = result else {
-        panic!("expected a whole cached book");
-    };
-    assert_eq!(
-        chapters.iter().map(|c| c.idx).collect::<Vec<_>>(),
-        vec![0, 1, 2, 3]
-    );
-    assert_eq!(chapters[0].content, chapters[3].content);
-    assert_eq!(chapters[0].content, html);
-    assert_eq!(chapters[1].content, "");
-    assert_eq!(chapters[2].content, "<p>末章</p>");
-    let chapter = library.cached_chapter(&file.id, 0).await.unwrap().unwrap();
-    assert_eq!(chapter.content, html);
-    assert_eq!(queries.swap(0, Ordering::SeqCst), 1);
+    for (idx, expected) in (0..).zip(content) {
+        let chapter = library.download_chapter(&file, idx).await.unwrap();
+        assert_eq!(chapter.idx, idx);
+        assert_eq!(chapter.content, expected);
+        assert_eq!(
+            queries.swap(0, Ordering::SeqCst),
+            1,
+            "cached chapter reads must not query image metadata"
+        );
+    }
 }
 
 #[tokio::test]
