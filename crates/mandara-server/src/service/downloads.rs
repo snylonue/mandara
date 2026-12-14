@@ -1,6 +1,5 @@
 //! Atomic download starts and delivery of persisted content.
 
-use futures_util::future::{FutureExt as _, Shared};
 use mandara_core::model::Chapter;
 use std::collections::{HashMap, hash_map::Entry};
 use std::sync::{Arc, Mutex};
@@ -22,15 +21,13 @@ pub(super) enum DownloadError {
 }
 
 #[derive(Debug, Clone)]
-pub(super) enum DownloadOutcome {
+pub(super) enum DownloadedContent {
     Chapter(Chapter),
     // All chapter indices share one immutable whole-book result.
     Book(Arc<[Chapter]>),
-    // Rebuild requests return on admission, before the replacement is committed.
-    RebuildQueued,
 }
 
-impl DownloadOutcome {
+impl DownloadedContent {
     pub fn chapter(self, idx: u32) -> Result<Chapter, DownloadError> {
         match self {
             Self::Chapter(chapter) if chapter.idx == idx => Ok(chapter),
@@ -43,36 +40,45 @@ impl DownloadOutcome {
     }
 }
 
-pub(super) type DownloadResult = Result<DownloadOutcome, DownloadError>;
-pub(super) type Completion = Shared<oneshot::Receiver<DownloadResult>>;
+pub(super) type DownloadResult = Result<DownloadedContent, DownloadError>;
+pub(super) type Completion = oneshot::Receiver<DownloadResult>;
+type Waiter = oneshot::Sender<DownloadResult>;
 
 pub(crate) struct Downloads {
-    in_flight: Mutex<HashMap<CacheKey, Completion>>,
+    in_flight: Mutex<HashMap<CacheKey, Vec<Waiter>>>,
     pub permits: Semaphore,
 }
 
-/// Only the writer owns the registration. Publishing a result need not end it:
-/// a queued rebuild keeps its key until the background write finishes.
+/// The writer owns the registration until it publishes content or exits.
 pub(super) struct DownloadWriter {
     downloads: Arc<Downloads>,
-    key: CacheKey,
-    sender: Option<oneshot::Sender<DownloadResult>>,
+    key: Option<CacheKey>,
 }
 
 impl DownloadWriter {
-    pub(super) fn publish(&mut self, result: DownloadResult) {
-        let sender = self.sender.take().expect("publish only once");
-        let _ = sender.send(result);
+    fn unregister(&mut self) -> Vec<Waiter> {
+        // Never remove a subsequent writer's registration on drop after publish.
+        let Some(key) = self.key.take() else {
+            return Vec::new();
+        };
+        self.downloads
+            .in_flight
+            .lock()
+            .expect("downloads poisoned")
+            .remove(&key)
+            .unwrap_or_default()
+    }
+
+    pub(super) fn publish(mut self, result: DownloadResult) {
+        for waiter in self.unregister() {
+            let _ = waiter.send(result.clone());
+        }
     }
 }
 
 impl Drop for DownloadWriter {
     fn drop(&mut self) {
-        self.downloads
-            .in_flight
-            .lock()
-            .expect("downloads poisoned")
-            .remove(&self.key);
+        self.unregister();
     }
 }
 
@@ -86,35 +92,35 @@ impl Default for Downloads {
 }
 
 impl Downloads {
-    /// Only the first caller gets a writer. Late joiners share the same result
-    /// even if it was published before they arrived.
-    pub(super) fn join(self: &Arc<Self>, key: CacheKey) -> (Completion, Option<DownloadWriter>) {
+    /// Only the first caller gets a writer. Background rebuilds need no waiter.
+    pub(super) fn join(
+        self: &Arc<Self>,
+        key: CacheKey,
+        waiter: Option<Waiter>,
+    ) -> Option<DownloadWriter> {
         let mut in_flight = self.in_flight.lock().expect("downloads poisoned");
         match in_flight.entry(key) {
             Entry::Vacant(entry) => {
-                let (sender, receiver) = oneshot::channel();
-                let writer = DownloadWriter {
+                let key = entry.key().clone();
+                entry.insert(waiter.into_iter().collect());
+                Some(DownloadWriter {
                     downloads: self.clone(),
-                    key: entry.key().clone(),
-                    sender: Some(sender),
-                };
-                (entry.insert(receiver.shared()).clone(), Some(writer))
+                    key: Some(key),
+                })
             }
-            Entry::Occupied(entry) => (entry.get().clone(), None),
+            Entry::Occupied(mut entry) => {
+                entry.get_mut().extend(waiter);
+                None
+            }
         }
     }
 
-    pub(super) async fn start_rebuild(self: &Arc<Self>, file_id: &str) -> Option<DownloadWriter> {
-        loop {
-            let (queued, writer) = self.join(CacheKey::Rebuild(file_id.to_owned()));
-            if writer.is_some() {
-                return writer;
-            }
-            if matches!(queued.await, Ok(Ok(DownloadOutcome::RebuildQueued))) {
-                return None;
-            }
-            // Directory validation failed or was canceled before a job was queued.
-        }
+    pub(super) fn subscribe(
+        self: &Arc<Self>,
+        key: CacheKey,
+    ) -> (Completion, Option<DownloadWriter>) {
+        let (sender, receiver) = oneshot::channel();
+        (receiver, self.join(key, Some(sender)))
     }
 }
 
@@ -123,8 +129,8 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn content() -> DownloadOutcome {
-        DownloadOutcome::Chapter(Chapter {
+    fn content() -> DownloadedContent {
+        DownloadedContent::Chapter(Chapter {
             idx: 0,
             title: "第一章".into(),
             content: "<p>内容</p>".into(),
@@ -139,46 +145,41 @@ mod tests {
                 title: "第一章".into(),
                 content: content.into(),
             };
-            let single = DownloadOutcome::Chapter(chapter.clone());
+            let single = DownloadedContent::Chapter(chapter.clone());
             assert_eq!(single.clone().chapter(0).unwrap().content, content);
             assert_eq!(single.chapter(1).unwrap_err(), DownloadError::NotFound);
-            let book = DownloadOutcome::Book(vec![chapter].into());
+            let book = DownloadedContent::Book(vec![chapter].into());
             assert_eq!(book.clone().chapter(0).unwrap().content, content);
             assert_eq!(book.chapter(1).unwrap_err(), DownloadError::NotFound);
         }
     }
 
-    #[tokio::test]
-    async fn rebuilds_share_directory_validation_and_release_the_file_on_drop() {
+    #[test]
+    fn rebuilds_join_without_waiters_and_release_the_file_on_drop() {
         let downloads = Arc::new(Downloads::default());
-        let first = downloads.start_rebuild("file").await.unwrap();
-        let mut duplicate = std::pin::pin!(downloads.start_rebuild("file"));
-        assert!(futures_util::poll!(&mut duplicate).is_pending());
-        let _other = downloads.start_rebuild("other").await.unwrap();
-        // Cache fills and explicit rebuilds have different completion semantics.
-        let (_, fill) = downloads.join(CacheKey::BookFile("file".into()));
+        let key = CacheKey::Rebuild("file".into());
+        let writer = downloads.join(key.clone(), None).unwrap();
+        assert!(downloads.join(key.clone(), None).is_none());
+        assert!(downloads.in_flight.lock().unwrap()[&key].is_empty());
+        assert!(
+            downloads
+                .join(CacheKey::Rebuild("other".into()), None)
+                .is_some()
+        );
+        let (_, fill) = downloads.subscribe(CacheKey::BookFile("file".into()));
         assert!(fill.is_some());
-
-        // No successful response if the first request exits before queueing.
-        drop(first);
-        let mut writer = duplicate.await.unwrap();
-        let mut waiting = std::pin::pin!(downloads.start_rebuild("file"));
-        assert!(futures_util::poll!(&mut waiting).is_pending());
-        writer.publish(Ok(DownloadOutcome::RebuildQueued));
-        assert!(waiting.await.is_none());
-        assert!(downloads.start_rebuild("file").await.is_none());
         drop(writer);
-        assert!(downloads.start_rebuild("file").await.is_some());
+        assert!(downloads.join(key, None).is_some());
     }
 
     #[tokio::test]
     async fn starts_once_and_delivers_content_after_the_cache_write() {
         let downloads = Arc::new(Downloads::default());
         let key = CacheKey::Chapter("file".into(), 0);
-        let (first, writer) = downloads.join(key.clone());
-        let (mut second, duplicate) = downloads.join(key.clone());
+        let (first, writer) = downloads.subscribe(key.clone());
+        let (mut second, duplicate) = downloads.subscribe(key.clone());
         assert!(duplicate.is_none());
-        let (canceled, duplicate) = downloads.join(key);
+        let (canceled, duplicate) = downloads.subscribe(key);
         assert!(duplicate.is_none());
         drop(canceled);
         assert!(futures_util::poll!(&mut second).is_pending());
@@ -187,7 +188,7 @@ mod tests {
             CacheKey::Chapter("other".into(), 0),
             CacheKey::BookFile("file".into()),
         ] {
-            let (done, other_writer) = downloads.join(other);
+            let (done, other_writer) = downloads.subscribe(other);
             other_writer.unwrap().publish(Ok(content()));
             done.await.unwrap().unwrap();
         }
@@ -223,9 +224,9 @@ mod tests {
             let joined = joined.clone();
             let starts = starts.clone();
             readers.push(tokio::spawn(async move {
-                let (completed, writer) = downloads.join(key);
+                let (completed, writer) = downloads.subscribe(key);
                 joined.wait().await;
-                if let Some(mut writer) = writer {
+                if let Some(writer) = writer {
                     starts.fetch_add(1, Ordering::Relaxed);
                     writer.publish(Ok(content()));
                 }
@@ -244,18 +245,18 @@ mod tests {
         let downloads = Arc::new(Downloads::default());
         let key = CacheKey::BookFile("file".into());
         for error in [DownloadError::NotFound, DownloadError::Failed] {
-            let (first, writer) = downloads.join(key.clone());
-            let (second, duplicate) = downloads.join(key.clone());
+            let (first, writer) = downloads.subscribe(key.clone());
+            let (second, duplicate) = downloads.subscribe(key.clone());
             assert!(duplicate.is_none());
             writer.unwrap().publish(Err(error));
             for waiter in [first, second] {
                 assert_eq!(waiter.await.unwrap().unwrap_err(), error);
             }
         }
-        let (aborted, writer) = downloads.join(key.clone());
+        let (aborted, writer) = downloads.subscribe(key.clone());
         drop(writer.unwrap());
         assert!(aborted.await.is_err());
-        let (retry, writer) = downloads.join(key);
+        let (retry, writer) = downloads.subscribe(key);
         writer.unwrap().publish(Ok(content()));
         retry.await.unwrap().unwrap();
     }
@@ -264,8 +265,8 @@ mod tests {
     async fn whole_book_waiters_select_different_chapters_from_the_same_result() {
         let downloads = Arc::new(Downloads::default());
         let key = CacheKey::BookFile("file".into());
-        let (first, writer) = downloads.join(key.clone());
-        let (second, duplicate) = downloads.join(key);
+        let (first, writer) = downloads.subscribe(key.clone());
+        let (second, duplicate) = downloads.subscribe(key);
         assert!(duplicate.is_none());
         let chapters: Arc<[Chapter]> = vec![
             Chapter {
@@ -282,11 +283,11 @@ mod tests {
         .into();
         writer
             .unwrap()
-            .publish(Ok(DownloadOutcome::Book(chapters.clone())));
+            .publish(Ok(DownloadedContent::Book(chapters.clone())));
         let first = first.await.unwrap().unwrap();
         let second = second.await.unwrap().unwrap();
-        assert!(matches!(&first,DownloadOutcome::Book(book) if Arc::ptr_eq(book,&chapters)));
-        assert!(matches!(&second,DownloadOutcome::Book(book) if Arc::ptr_eq(book,&chapters)));
+        assert!(matches!(&first,DownloadedContent::Book(book) if Arc::ptr_eq(book,&chapters)));
+        assert!(matches!(&second,DownloadedContent::Book(book) if Arc::ptr_eq(book,&chapters)));
         assert_eq!(first.clone().chapter(0).unwrap().content, "<p>甲</p>");
         assert_eq!(second.chapter(1).unwrap().content, "<p>乙</p>");
         assert_eq!(first.chapter(2).unwrap_err(), DownloadError::NotFound);

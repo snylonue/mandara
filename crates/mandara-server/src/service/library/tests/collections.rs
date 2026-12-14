@@ -690,7 +690,7 @@ async fn cached_chapters_preserve_plugin_html_without_image_lookups() {
         1,
         "cached chapter reads must not query image metadata"
     );
-    let crate::service::downloads::DownloadOutcome::Book(chapters) = result else {
+    let crate::service::downloads::DownloadedContent::Book(chapters) = result else {
         panic!("expected a whole cached book");
     };
     assert_eq!(
