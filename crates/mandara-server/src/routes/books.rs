@@ -3,6 +3,7 @@
 //! files to an existing metadata entry.
 
 use axum::Json;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
@@ -302,8 +303,9 @@ pub async fn put_book_cover(
 pub async fn patch_book(
     ManageableBook { id, user }: ManageableBook,
     State(st): State<St>,
-    Json(req): Json<PatchBook>,
+    body: Result<Json<PatchBook>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let Json(req) = body.map_err(ApiError::JsonRejection)?;
     let updated = st.library().patch_book(&user, &id, req).await?;
     Ok(Json(updated))
 }

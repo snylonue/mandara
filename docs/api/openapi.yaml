@@ -761,10 +761,30 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BookMeta"
+        "400":
+          description: Malformed JSON or invalid metadata or series assignment, including an invalid ISBN or volume zero
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
         "403":
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          description: Another book already occupies the requested volume in the series
+          $ref: "#/components/responses/Conflict"
+        "413":
+          description: Request body exceeds the server limit
+          $ref: "#/components/responses/Error"
+        "415":
+          description: Missing or unsupported JSON content type
+          $ref: "#/components/responses/Error"
+        "422":
+          description: JSON cannot be decoded as a book patch, for example an array instead of an object for `ext`
+          $ref: "#/components/responses/Error"
+        "500":
+          description: Internal server error
+          $ref: "#/components/responses/Error"
     delete:
       tags: [books]
       summary: |

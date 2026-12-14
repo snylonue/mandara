@@ -226,6 +226,15 @@ async fn book_in_series() -> Fixture {
     f
 }
 
+async fn patch_error(response: Response, status: StatusCode) -> String {
+    assert_eq!(response.status(), status);
+    assert_eq!(response.headers()[header::CONTENT_TYPE], "application/json");
+    let body = response_json(response).await;
+    let message = body["error"].as_str().unwrap();
+    assert!(!message.is_empty());
+    message.to_owned()
+}
+
 #[tokio::test]
 async fn explicit_null_unassigns_a_book_and_zero_is_not_a_valid_volume() {
     let f = book_in_series().await;
@@ -236,14 +245,8 @@ async fn explicit_null_unassigns_a_book_and_zero_is_not_a_valid_volume() {
     assert_eq!(response.status(), StatusCode::OK);
     let unassigned = f.state.library().get_book("book").await.unwrap().unwrap();
     let zero = patch(r#"{"series_id":"series","volume_no":0}"#).await;
-    assert_eq!(
-        (
-            unassigned.series_id,
-            unassigned.volume_no,
-            zero.status().is_client_error()
-        ),
-        (None, 0, true)
-    );
+    assert_eq!((unassigned.series_id, unassigned.volume_no), (None, 0));
+    patch_error(zero, StatusCode::BAD_REQUEST).await;
     let persisted = f.state.library().get_book("book").await.unwrap().unwrap();
     assert!(persisted.series_id.is_none());
     assert_eq!(persisted.volume_no, 0);
@@ -271,18 +274,30 @@ async fn omitted_and_null_volume_numbers_have_distinct_patch_semantics() {
 }
 
 #[tokio::test]
-async fn non_object_ext_is_rejected_before_a_book_patch_is_applied() {
+async fn book_patch_json_rejections_preserve_status_and_leave_the_book_unchanged() {
     let f = book_in_series().await;
     let token = f.token("user", Role::User);
-    let response = request(
-        f.app(),
-        "PATCH",
-        "/api/books/book",
-        Some(&token),
-        r#"{"volume_no":7,"ext":[]}"#,
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    for (body, status) in [
+        (
+            r#"{"volume_no":7,"ext":[]}"#,
+            StatusCode::UNPROCESSABLE_ENTITY,
+        ),
+        (r#"{"volume_no":7"#, StatusCode::BAD_REQUEST),
+    ] {
+        let response = request(f.app(), "PATCH", "/api/books/book", Some(&token), body).await;
+        patch_error(response, status).await;
+    }
+    let missing_content_type = Request::patch("/api/books/book")
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .body(Body::from(r#"{"volume_no":7}"#))
+        .unwrap();
+    let response = f.app().oneshot(missing_content_type).await.unwrap();
+    patch_error(response, StatusCode::UNSUPPORTED_MEDIA_TYPE).await;
+
+    let limited =
+        crate::routes::router(f.state.clone(), 0, &f.dir.path().join("frontend")).unwrap();
+    let response = request(limited, "PATCH", "/api/books/book", Some(&token), "{}").await;
+    patch_error(response, StatusCode::PAYLOAD_TOO_LARGE).await;
     let book = f.state.library().get_book("book").await.unwrap().unwrap();
     assert_eq!(book.volume_no, 2);
 }
@@ -300,13 +315,8 @@ async fn invalid_metadata_patch_does_not_commit_a_volume_change() {
         r#"{"title":"新版","description":"修订","volume_no":7,"ext":{"isbn":"invalid"}}"#,
     )
     .await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert!(
-        response_json(response).await["error"]
-            .as_str()
-            .unwrap()
-            .contains("ISBN")
-    );
+    let error = patch_error(response, StatusCode::BAD_REQUEST).await;
+    assert!(error.contains("ISBN"));
     let book = f.state.library().get_book("book").await.unwrap().unwrap();
     assert_eq!(book.volume_no, 2);
     assert_eq!(json!(book), json!(before));
@@ -339,9 +349,9 @@ async fn mixed_book_patch_commits_only_after_all_fields_succeed() {
             &body.to_string(),
         )
         .await;
-        assert_eq!(response.status(), expected);
         let after = snapshot().await;
         if expected == StatusCode::OK {
+            assert_eq!(response.status(), StatusCode::OK);
             assert_eq!(response_json(response).await, after);
             assert_eq!(after["title"], title);
             assert_eq!(after["description"], "修订");
@@ -351,6 +361,7 @@ async fn mixed_book_patch_commits_only_after_all_fields_succeed() {
                 json!({"language":"zh", "publisher":"新出版社"})
             );
         } else {
+            patch_error(response, expected).await;
             assert_eq!(after, before);
         }
     }

@@ -2248,8 +2248,21 @@ export interface operations {
                     "application/json": components["schemas"]["BookMeta"];
                 };
             };
+            /** @description Malformed JSON or invalid metadata or series assignment, including an invalid ISBN or volume zero */
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            /** @description Another book already occupies the requested volume in the series */
+            409: components["responses"]["Conflict"];
+            /** @description Request body exceeds the server limit */
+            413: components["responses"]["Error"];
+            /** @description Missing or unsupported JSON content type */
+            415: components["responses"]["Error"];
+            /** @description JSON cannot be decoded as a book patch, for example an array instead of an object for `ext` */
+            422: components["responses"]["Error"];
+            /** @description Internal server error */
+            500: components["responses"]["Error"];
         };
     };
     getBookCover: {

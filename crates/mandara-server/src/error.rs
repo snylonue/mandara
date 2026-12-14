@@ -9,6 +9,7 @@ use mandara_core::error::Error as CoreError;
 #[derive(Debug)]
 pub enum ApiError {
     BadRequest(String),
+    JsonRejection(axum::extract::rejection::JsonRejection),
     /// Invalid client data with its original validation/parser error.
     InvalidInput(anyhow::Error),
     Unauthorized,
@@ -48,6 +49,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, msg) = match self {
             ApiError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
+            ApiError::JsonRejection(e) => (e.status(), e.body_text()),
             ApiError::InvalidInput(e) => (StatusCode::BAD_REQUEST, e.to_string()),
             ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized".into()),
             ApiError::Forbidden => (StatusCode::FORBIDDEN, "forbidden".into()),
@@ -106,6 +108,7 @@ impl std::fmt::Display for ApiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             ApiError::BadRequest(m) => write!(f, "bad request: {m}"),
+            ApiError::JsonRejection(e) => write!(f, "{e}"),
             ApiError::InvalidInput(e) => write!(f, "bad request: {e}"),
             ApiError::Unauthorized => write!(f, "unauthorized"),
             ApiError::Forbidden => write!(f, "forbidden"),
@@ -130,6 +133,7 @@ impl std::error::Error for ApiError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             ApiError::Internal(e) | ApiError::InvalidInput(e) => Some(e.as_ref()),
+            ApiError::JsonRejection(e) => Some(e),
             ApiError::ConfigErrors(e) => Some(e),
             _ => None,
         }
