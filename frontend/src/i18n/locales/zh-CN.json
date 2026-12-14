@@ -175,6 +175,8 @@
     "opFailed": "操作失败",
     "othersUpload": "他人上传 · 仅可阅读",
     "refreshFromSource": "从插件源更新书目信息",
+    "refreshWithChapters": "更新书目并重新获取全部章节",
+    "refreshRebuilding": "正在后台重新获取章节，全部成功后再替换原有内容。",
     "refreshed": "书目信息已从插件源更新。",
     "deleteMetadata": "删除书目",
     "confirmDeleteMetadata": "删除书目「{{title}}」？",

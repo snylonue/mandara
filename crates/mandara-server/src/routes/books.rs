@@ -310,7 +310,7 @@ pub async fn patch_book(
 
 // POST /api/books/{id}/refresh -------------------------------------------------
 //
-// Re-pull metadata from the plugin source(s) backing this book.
+// Refresh metadata and queue rebuilds for manageable chapter-mode plugin files.
 
 pub async fn refresh_book(
     AuthenticatedUser(user): AuthenticatedUser,

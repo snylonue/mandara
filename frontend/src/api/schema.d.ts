@@ -451,13 +451,12 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Update metadata from the book's recorded metadata source (creator
-         *     or admin). Re-pulls title/authors/description/cover-url from that
-         *     source only and refreshes each plugin file's chapter titles from
-         *     its own content source; materialized chapter content is never
-         *     overwritten. A book whose metadata came from plugin A but holds
-         *     files from plugin B is refreshed without B ever overwriting A's
-         *     metadata.
+         * Refresh a book (metadata creator or admin). Update metadata only
+         *     from its recorded source, if any. For each chapter-mode plugin file
+         *     the caller owns or administers, queue a full background rebuild from
+         *     that file's own content source. The existing directory and bodies stay
+         *     readable until the entire file is ready to replace them. Uploads and
+         *     whole-file plugin content are not rebuilt by this operation.
          */
         post: operations["refreshBook"];
         delete?: never;
@@ -2334,7 +2333,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Metadata refreshed from the plugin source */
+            /** @description Current metadata after refresh; eligible chapter rebuilds queued or joined */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2343,7 +2342,7 @@ export interface operations {
                     "application/json": components["schemas"]["BookMeta"];
                 };
             };
-            /** @description Book has no plugin source (or the source is not loaded) */
+            /** @description No plugin source, source not loaded, or empty chapter directory */
             400: components["responses"]["BadRequest"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];

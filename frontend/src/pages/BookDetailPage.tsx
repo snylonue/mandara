@@ -400,11 +400,11 @@ export function BookDetailPage() {
     }
   }
 
-  /** Re-pull metadata from the plugin source(s) backing this book. */
+  /** Refresh metadata and queue full rebuilds of eligible chapter files. */
   async function refreshFromSource() {
     try {
       await api<BookMeta>(`/books/${id}/refresh`, { method: "POST" });
-      toast.push("success", t("book.refreshed"));
+      toast.push("success", t(rebuildsChapters ? "book.refreshRebuilding" : "book.refreshed"));
       await load();
     } catch (err) {
       toast.push("error", err instanceof Error ? err.message : t("book.opFailed"));
@@ -488,6 +488,10 @@ export function BookDetailPage() {
   const { book, files } = detail;
   const canManage = user !== null && (user.role === "admin" || book.created_by === user.id);
   const pluginBacked = files.some((f) => f.source !== "local");
+  const rebuildsChapters = files.some((f) =>
+    f.source !== "local" && f.content_mode === "chapters" &&
+    (user?.role === "admin" || f.owner_id === user?.id),
+  );
   const firstReadable = files.find((f) => f.chapter_count > 0);
   const shareableFiles = files.filter((file) => user && (user.role === "admin" || file.owner_id === user.id || (file.visibility === "public" && file.owner_id === null)));
 
@@ -543,7 +547,7 @@ export function BookDetailPage() {
             )}
             {canManage && pluginBacked && (
               <button className="btn ghost" disabled={deleting} onClick={() => void refreshFromSource()}>
-                <IconRefresh size={14} /> {t("book.refreshFromSource")}
+                <IconRefresh size={14} /> {t(rebuildsChapters ? "book.refreshWithChapters" : "book.refreshFromSource")}
               </button>
             )}
             {canManage && (

@@ -165,9 +165,12 @@ state needs no conversion for this interface change.
   bodies. Background downloads fill missing bodies in chapter order, with
   at most two background fetches active globally. Cached bodies are skipped;
   failed chapters are logged without blocking subsequent chapters.
-- Refresh queues newly discovered chapters; rematerialize clears cached
-  bodies and queues a download of the same content item. Existing downloads
-  are joined rather than restarted; deletion does not wait for remote requests.
+- Book refresh rebuilds each chapter-mode plugin file the caller can manage
+  using the same background operation as per-file rematerialization. A new
+  declaration can reorder chapters, so the host never reuses bodies by index
+  across declarations during refresh. The previous directory and bodies stay
+  readable until the entire replacement commits. Uploads and whole-file
+  plugins require explicit per-file rematerialization to rebuild content.
 - Readers and background downloads use the same start-or-join operation for
   each cache key. Its short critical section only selects one writer and
   registers completion waiters; it does not hold cache data or cache states.
