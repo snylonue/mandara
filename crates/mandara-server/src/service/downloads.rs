@@ -103,8 +103,21 @@ impl Downloads {
             .contains_key(key)
     }
 
-    /// Register only when ready to start. Exactly one caller owns the writer.
-    pub(super) fn join(
+    /// Join a background download without subscribing to its result.
+    pub(super) fn join(self: &Arc<Self>, key: CacheKey) -> Option<DownloadWriter> {
+        self.register(key, None)
+    }
+
+    pub(super) fn subscribe(
+        self: &Arc<Self>,
+        key: CacheKey,
+    ) -> (oneshot::Receiver<DownloadResult>, Option<DownloadWriter>) {
+        let (sender, receiver) = oneshot::channel();
+        (receiver, self.register(key, Some(sender)))
+    }
+
+    /// Elect the writer and attach any subscriber under the same lock.
+    fn register(
         self: &Arc<Self>,
         key: CacheKey,
         subscriber: Option<oneshot::Sender<DownloadResult>>,
@@ -124,14 +137,6 @@ impl Downloads {
                 None
             }
         }
-    }
-
-    pub(super) fn subscribe(
-        self: &Arc<Self>,
-        key: CacheKey,
-    ) -> (oneshot::Receiver<DownloadResult>, Option<DownloadWriter>) {
-        let (sender, receiver) = oneshot::channel();
-        (receiver, self.join(key, Some(sender)))
     }
 }
 
@@ -169,14 +174,14 @@ mod tests {
     async fn background_writers_share_the_file_with_readers_until_drop() {
         let downloads = Arc::new(Downloads::default());
         let key = CacheKey::File("file".into());
-        let writer = downloads.join(key.clone(), None).unwrap();
-        assert!(downloads.join(key.clone(), None).is_none());
+        let writer = downloads.join(key.clone()).unwrap();
+        assert!(downloads.join(key.clone()).is_none());
         assert!(downloads.in_flight.lock().unwrap()[&key].is_empty());
         let (reader, duplicate) = downloads.subscribe(key.clone());
         assert!(duplicate.is_none());
         drop(writer);
         assert!(reader.await.is_err());
-        assert!(downloads.join(key, None).is_some());
+        assert!(downloads.join(key).is_some());
     }
 
     #[tokio::test]
@@ -184,9 +189,9 @@ mod tests {
         let downloads = Arc::new(Downloads::default());
         let key = CacheKey::File("file".into());
         let (reader, writer) = downloads.subscribe(key.clone());
-        assert!(downloads.join(key.clone(), None).is_none());
+        assert!(downloads.join(key.clone()).is_none());
         writer.unwrap().publish(Err(DownloadError::NotFound));
-        let next = downloads.join(key.clone(), None).unwrap();
+        let next = downloads.join(key.clone()).unwrap();
         assert_eq!(reader.await.unwrap().unwrap_err(), DownloadError::NotFound);
         assert!(downloads.is_in_flight(&key));
         drop(next);

@@ -2149,7 +2149,7 @@ impl<'resources> Library<'resources> {
                 DownloadSource::Chapters(content.chapters)
             }
         };
-        if let Some(writer) = self.downloads.join(key, None) {
+        if let Some(writer) = self.downloads.join(key) {
             self.queue_download(file, DownloadJob::Fetch(writer, source));
         }
         Ok(())
