@@ -81,15 +81,15 @@ async fn late_reparse_failure_preserves_progress_and_previous_file_commit() {
            ('last', 0, '原第一章', '旧正文甲'), ('last', 1, '原第二章', '旧正文乙');
          INSERT INTO sessions (id, user_id, file_id, label, chapter_idx, fraction, reading_session_id)
            SELECT 'progress', user_id, 'last', label, 1, 0.5, id FROM reading_sessions WHERE user_id = 'user';
-         CREATE TRIGGER fail_clamp AFTER UPDATE OF chapter_idx ON sessions WHEN NEW.chapter_idx = 0
-           BEGIN SELECT RAISE(ABORT, 'session clamp failed'); END;",
+         CREATE TRIGGER fail_reset AFTER UPDATE OF chapter_idx ON sessions WHEN NEW.chapter_idx = 0
+           BEGIN SELECT RAISE(ABORT, 'session reset failed'); END;",
         size = text.len(),
     )).await;
     let db = &f.state.diesel_db;
     let err = crate::service::library::reparse_originals(db, &f.state.blobs, &f.state.images)
         .await
         .unwrap_err();
-    assert!(err.to_string().contains("session clamp failed"), "{err:#}");
+    assert!(err.to_string().contains("session reset failed"), "{err:#}");
     let library = f.state.library();
     let first = library.get_file("first").await.unwrap().unwrap();
     assert_eq!(first.chapter_count, 1);

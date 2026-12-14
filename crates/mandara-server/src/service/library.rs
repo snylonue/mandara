@@ -59,17 +59,6 @@ diesel::define_sql_function! {
     ) -> mandara_core::model::VisibilityMapping;
 }
 
-// `LEAST(a, b)` — declared like the other SQLite builtins Diesel lacks.
-diesel::define_sql_function! {
-    #[sql_name = "MIN"]
-    fn least(x: diesel::sql_types::BigInt, y: diesel::sql_types::BigInt) -> diesel::sql_types::BigInt;
-}
-
-diesel::define_sql_function! {
-    #[sql_name = "MIN"]
-    fn least_double(x: diesel::sql_types::Double, y: diesel::sql_types::Double) -> diesel::sql_types::Double;
-}
-
 // `COALESCE(a, b)` — also declared, for the same reason.
 diesel::define_sql_function! {
     #[sql_name = "COALESCE"]
@@ -104,7 +93,7 @@ use crate::rows::{
 use crate::service::plugins::{
     PluginRegistry, PluginService, SearchItem, SearchItemKind, SearchResponse,
 };
-use crate::writes::{BookVolume, ChapterIndex, FileChapterCount};
+use crate::writes::{BookVolume, ChapterIndex, FileChapterCount, SessionCoordinates};
 
 /// Where the *content* of a library addition comes from. Every addition
 /// to the library is "acquire content, then attach metadata": this is the
@@ -486,6 +475,23 @@ impl<'resources> Library<'resources> {
                 .execute(conn)
                 .await?;
         }
+        // Keep session identities, position kinds and reading timestamps intact.
+        // A position whose chapter disappeared restarts at the beginning of the file.
+        use schema::sessions;
+        diesel::update(
+            sessions::table
+                .filter(sessions::file_id.eq(file_id))
+                .filter(sessions::chapter_idx.ge(i64::try_from(chapters.len())?)),
+        )
+        .set((
+            SessionCoordinates {
+                chapter_idx: 0,
+                offset: 0,
+            },
+            sessions::fraction.eq(0.0),
+        ))
+        .execute(conn)
+        .await?;
         Ok(())
     }
 
@@ -2342,8 +2348,8 @@ async fn store_parsed_images(
 /// One-shot upgrade migration (`--reparse-originals`, owner decision:
 /// manual, no HTTP endpoint): re-run the current parser over every
 /// retained original and replace the stored chapters + toc in one
-/// transaction per file. Sessions are kept; `chapter_idx` is clamped to
-/// the new chapter count. Returns (reparsed, failed).
+/// transaction per file. Only sessions beyond the new chapter range restart
+/// at the beginning of the file. Returns (reparsed, failed).
 pub async fn reparse_originals(
     db: &DieselDb,
     blobs: &BlobStore,
@@ -2401,19 +2407,6 @@ pub async fn reparse_originals(
                     ))
                     .execute(conn)
                     .await?;
-                // Keep every session; clamp positions into the new chapter range.
-                diesel::update(
-                    schema::sessions::table.filter(schema::sessions::file_id.eq(&file_id)),
-                )
-                .set((
-                    schema::sessions::chapter_idx.eq(least(
-                        schema::sessions::chapter_idx,
-                        i64::from(chapter_count.saturating_sub(1)),
-                    )),
-                    schema::sessions::fraction.eq(least_double(schema::sessions::fraction, 1.0)),
-                ))
-                .execute(conn)
-                .await?;
                 Ok(())
             })
             .await?;
@@ -3007,6 +3000,62 @@ mod tests {
                 .contains("插件")
         );
         assert!(library.cached_chapter(&file.id, 2).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn shrinking_a_directory_resets_only_progress_past_its_last_chapter() {
+        use diesel_async::SimpleAsyncConnection as _;
+        use mandara_core::model::PositionKind;
+        use schema::sessions;
+
+        let (resources, file, _dir) = download_fixture().await;
+        let library = resources.library();
+        let mut conn = resources.db.get().await.unwrap();
+        conn.batch_execute(&format!(
+            "INSERT INTO users (id, username, password_hash, role) VALUES ('u', '读者', '', 'user');
+             INSERT INTO reading_sessions (id, user_id, label) VALUES
+                 ('a', 'u', '手机'), ('b', 'u', '电脑'), ('c', 'u', '平板');
+             UPDATE book_files SET chapter_count = 3;
+             INSERT INTO chapters (file_id, idx, title, content)
+                 SELECT id, 2, '附录', '旧正文' FROM book_files;
+             INSERT INTO book_files (id, book_id, source, external_id, chapter_count)
+                 SELECT 'other', id, 'local', 'upload', 3 FROM books;
+             INSERT INTO sessions (id, reading_session_id, user_id, label, file_id, chapter_idx, fraction, offset, position_kind) VALUES
+                 ('a', 'a', 'u', '手机', '{id}', 1, 0.5, 0, 'fraction'),
+                 ('b', 'b', 'u', '电脑', '{id}', 2, 0.8, 0, 'fraction'),
+                 ('c', 'c', 'u', '平板', '{id}', 2, 0, 120, 'offset'),
+                 ('d', 'c', 'u', '平板', 'other', 2, 0, 42, 'offset');",
+            id = file.id,
+        )).await.unwrap();
+        drop(conn);
+
+        let permits = library.downloads.permits.acquire_many(2).await.unwrap();
+        library.rebuild_file_content(&file).await.unwrap();
+        let (done, writer) = library.downloads.subscribe(CacheKey::File(file.id.clone()));
+        assert!(writer.is_none());
+        drop(permits);
+        done.await.unwrap().unwrap();
+
+        let positions = sessions::table
+            .order(sessions::id)
+            .select((
+                sessions::chapter_idx,
+                sessions::fraction,
+                sessions::offset,
+                sessions::position_kind,
+            ))
+            .load::<(i64, f64, i64, PositionKind)>(&mut resources.db.get().await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(
+            positions,
+            vec![
+                (1, 0.5, 0, PositionKind::Fraction),
+                (0, 0.0, 0, PositionKind::Fraction),
+                (0, 0.0, 0, PositionKind::Offset),
+                (2, 0.0, 42, PositionKind::Offset),
+            ]
+        );
     }
 
     #[tokio::test]

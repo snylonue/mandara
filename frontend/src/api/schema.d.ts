@@ -686,7 +686,9 @@ export interface paths {
          *     (file owner or admin). Book metadata and other files remain unchanged.
          *     Uploads use the retained original; plugin content uses the declared
          *     provider. The current directory and bodies remain readable until
-         *     the entire replacement succeeds. A failed rebuild leaves them intact.
+         *     the entire replacement succeeds. Sessions whose chapter index is outside
+         *     the new directory restart at the beginning of the file. All other
+         *     positions are preserved. A failed rebuild leaves content and progress intact.
          */
         post: operations["rebuildFileContent"];
         delete?: never;

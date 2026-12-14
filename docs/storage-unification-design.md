@@ -118,8 +118,9 @@ roomier paragraph rhythm readers are used to from txt (§7.3).
   HTTP endpoint. Instead, reparse is an **upgrade-time manual migration**:
   a one-shot CLI mode (`mandara-server --reparse-originals`) that
   re-runs the current parser over every stored original and replaces
-  chapters + toc in place (sessions kept, positions clamped), then
-  exits. The operator runs it deliberately after deploying a parser
+  chapters + toc in place, then exits. Sessions are kept; only positions
+  outside the new directory reset to the start of the file.
+  The operator runs it deliberately after deploying a parser
   improvement; the running server exposes nothing.
 
 ### 4.3 What plugins see
@@ -182,7 +183,7 @@ paragraph margins.
   cards, e2e (upload → download roundtrip sha-equal; authz matrix).
 - **P1b — reparse CLI:** one-shot `--reparse-originals` mode (replaces
   the rejected HTTP endpoint; owner decision 2), e2e via a temp
-  instance (reparse → chapters/toc replaced → sessions clamped).
+  instance (reparse → chapters/toc replaced → out-of-range progress reset).
 - **P2 — canonical ingest (G1):** txt→html and plugin-text→html
   converters in `mandara-formats` (unit tests: escaping, blank-line
   paragraphs, convention expansion, URL validation), wired into upload
