@@ -79,15 +79,6 @@ diesel::define_sql_function! {
     ) -> diesel::sql_types::Nullable<diesel::sql_types::Text>;
 }
 
-/// Validate and normalize a source's extended metadata object. Invalid payloads
-/// fail acquisition before persistence (docs/metadata-ext-design.md).
-fn source_ext(ext: Option<&serde_json::Value>) -> Result<BookExt, ApiError> {
-    match ext {
-        None => Ok(BookExt::default()),
-        Some(v) => Ok(BookExt::from_value(v.clone())?),
-    }
-}
-
 // Diesel translation (docs/sql-refactor-plan.md): module-wide traits so
 // individual functions stay readable; only the async RunQueryDsl is
 // imported (the sync one would be ambiguous on execute/first/load).
@@ -194,7 +185,7 @@ pub struct PatchBook {
     pub description: Option<String>,
     /// Extended-metadata merge patch (JSON object): absent key = keep,
     /// `null` = clear, value = set. Re-validated on merge.
-    pub ext: Option<serde_json::Value>,
+    pub ext: Option<serde_json::Map<String, serde_json::Value>>,
     /// Series assignment: a series id
     /// moves the book into it, `null` unassigns, absent keeps the
     /// current series.
@@ -576,8 +567,6 @@ impl<'resources> Library<'resources> {
         owner: Option<&str>,
         series: &SourceSeries,
     ) -> Result<String, ApiError> {
-        let ext =
-            SeriesExt::from_value(series.ext.clone().unwrap_or_else(|| serde_json::json!({})))?;
         let id = uuid::Uuid::new_v4().simple().to_string();
         let authors = Authors(series.authors.clone());
         diesel::insert_into(schema::series::table)
@@ -588,7 +577,7 @@ impl<'resources> Library<'resources> {
                 schema::series::authors.eq(&authors),
                 schema::series::description.eq(&series.description),
                 schema::series::cover_url.eq(&series.cover_url),
-                schema::series::ext.eq(&ext),
+                schema::series::ext.eq(&series.ext),
                 schema::series::created_by.eq(owner),
                 schema::series::meta_source.eq(source),
                 schema::series::meta_external_id.eq(&series.id),
@@ -603,7 +592,7 @@ impl<'resources> Library<'resources> {
                 schema::series::authors.eq(&authors),
                 schema::series::description.eq(&series.description),
                 schema::series::cover_url.eq(&series.cover_url),
-                schema::series::ext.eq(&ext),
+                schema::series::ext.eq(&series.ext),
             ))
             .execute(conn)
             .await?;
@@ -626,7 +615,6 @@ impl<'resources> Library<'resources> {
         book: &SourceBook,
     ) -> Result<String, ApiError> {
         let authors = Authors(book.authors.clone());
-        let ext_value = source_ext(book.ext.as_ref())?;
         let series_id = match &book.series {
             Some(series) => Some(Self::resolve_plugin_series(conn, source, owner, series).await?),
             None => None,
@@ -655,7 +643,7 @@ impl<'resources> Library<'resources> {
                         schema::books::authors.eq(&authors),
                         schema::books::description.eq(&book.description),
                         schema::books::cover_url.eq(&book.cover_url),
-                        schema::books::ext.eq(&ext_value),
+                        schema::books::ext.eq(&book.ext),
                         // The metadata source is this plugin itself.
                         schema::books::meta_source.eq(source),
                         schema::books::meta_external_id.eq(&book.id),
@@ -680,7 +668,7 @@ impl<'resources> Library<'resources> {
                 schema::books::cover_url.eq(&book.cover_url),
                 // Refresh replaces the extended metadata wholesale (same
                 // overwrite rule as title/description/cover).
-                schema::books::ext.eq(&ext_value),
+                schema::books::ext.eq(&book.ext),
                 schema::books::series_id.eq(&series_id),
                 BookVolume {
                     volume_no: book.volume_no,
@@ -792,8 +780,7 @@ impl<'resources> Library<'resources> {
             .ok_or_else(|| ApiError::bad_request("a metadata-only addition needs a title"))?;
         let book_id = uuid::Uuid::new_v4().simple().to_string();
         let authors = Authors(overrides.authors.clone().unwrap_or_default());
-        let mut ext = overrides.ext.clone().unwrap_or_default();
-        ext.sanitize()?;
+        let ext = overrides.ext.clone().unwrap_or_default();
         diesel::insert_into(schema::books::table)
             .values((
                 schema::books::created_at.eq(chrono::Utc::now()),
@@ -1090,7 +1077,6 @@ impl<'resources> Library<'resources> {
         if let Some(o) = &overrides.ext {
             ext.apply_override(o);
         }
-        ext.sanitize()?;
         diesel::insert_into(schema::books::table)
             .values((
                 schema::books::created_at.eq(chrono::Utc::now()),
@@ -1380,15 +1366,6 @@ impl<'resources> Library<'resources> {
         if patch.volume_no == Some(Some(0)) {
             return Err(ApiError::bad_request("volume_no must be positive"));
         }
-        let ext_patch = patch
-            .ext
-            .as_ref()
-            .map(|value| {
-                value
-                    .as_object()
-                    .ok_or_else(|| ApiError::bad_request("`ext` must be a JSON object"))
-            })
-            .transpose()?;
         self.diesel_db
             .get()
             .await?
@@ -1403,8 +1380,8 @@ impl<'resources> Library<'resources> {
                 if !user.can_manage_book_metadata(&book) {
                     return Err(ApiError::Forbidden);
                 }
-                if let Some(ext) = ext_patch {
-                    book.ext = Self::merge_book_ext(&book.ext, ext)?;
+                if let Some(ext) = patch.ext {
+                    book.ext = book.ext.patched(ext)?;
                 }
                 if patch.series_id.is_some() || patch.volume_no.is_some() {
                     if patch.series_id.is_none()
@@ -1466,20 +1443,11 @@ impl<'resources> Library<'resources> {
             .first(conn)
             .await
             .optional()?;
-        let stored_ext = stored_ext.ok_or_else(|| ApiError::not_found("book"))?;
-        // Extended metadata merges per-key on top of the stored object
-        // (create-time overrides never clear what the source produced).
-        // The merge result and the field update land in ONE UPDATE, so a
-        // failure cannot leave a half-updated book (ext changed but the
-        // title/description not, or vice versa).
-        let ext_value = match ext {
-            None => None,
-            Some(ext) => {
-                let patch = serde_json::to_value(ext).map_err(ApiError::internal)?;
-                let obj = patch.as_object().context("invalid serialized BookExt")?;
-                Some(Self::merge_book_ext(&stored_ext, obj)?)
-            }
-        };
+        let mut stored_ext = stored_ext.ok_or_else(|| ApiError::not_found("book"))?;
+        let ext_value = ext.map(|overrides| {
+            stored_ext.apply_override(overrides);
+            stored_ext
+        });
         diesel::update(schema::books::table.find(id))
             .set((
                 schema::books::title.eq(coalesce_opt_nn(title, schema::books::title)),
@@ -1497,27 +1465,6 @@ impl<'resources> Library<'resources> {
             .execute(conn)
             .await?;
         Ok(())
-    }
-
-    /// Merge-patch a book's extended metadata (`PATCH /api/books/{id}`):
-    /// absent key = keep, `null` = clear, value = set. The merged object
-    /// is re-validated (ISBN normalization etc.) before it lands.
-    fn merge_book_ext(
-        stored: &BookExt,
-        obj: &serde_json::Map<String, serde_json::Value>,
-    ) -> Result<BookExt, ApiError> {
-        let mut merged = serde_json::to_value(stored).map_err(ApiError::internal)?;
-        let map = merged
-            .as_object_mut()
-            .context("invalid serialized BookExt")?;
-        for (k, v) in obj {
-            if v.is_null() {
-                map.remove(k);
-            } else {
-                map.insert(k.clone(), v.clone());
-            }
-        }
-        Ok(BookExt::from_value(merged)?)
     }
 
     /// Re-pull metadata from the plugin source(s) backing this book via
@@ -1572,7 +1519,6 @@ impl<'resources> Library<'resources> {
             })?;
             let entry = SourceBook::try_from(entry)?;
             let authors = Authors(entry.authors.clone());
-            let ext_value = source_ext(entry.ext.as_ref())?;
             self.diesel_db
                 .get()
                 .await?
@@ -1591,7 +1537,7 @@ impl<'resources> Library<'resources> {
                             schema::books::description.eq(&entry.description),
                             schema::books::cover_url.eq(&entry.cover_url),
                             // Refresh replaces the extended metadata wholesale.
-                            schema::books::ext.eq(ext_value),
+                            schema::books::ext.eq(&entry.ext),
                             schema::books::series_id.eq(&series_id),
                             BookVolume {
                                 volume_no: entry.volume_no,
@@ -1840,7 +1786,7 @@ impl<'resources> Library<'resources> {
         title: Option<&str>,
         authors: Option<&Vec<String>>,
         description: Option<&str>,
-        ext_patch: Option<&serde_json::Value>,
+        ext_patch: Option<serde_json::Map<String, serde_json::Value>>,
     ) -> Result<SeriesMeta, ApiError> {
         let series = self
             .get_series(id)
@@ -1850,21 +1796,7 @@ impl<'resources> Library<'resources> {
             return Err(ApiError::Forbidden);
         }
         if let Some(patch) = ext_patch {
-            let Some(obj) = patch.as_object() else {
-                return Err(ApiError::bad_request("`ext` must be a JSON object"));
-            };
-            let mut map = serde_json::to_value(series.ext.clone())
-                .ok()
-                .and_then(|v| v.as_object().cloned())
-                .unwrap_or_default();
-            for (k, v) in obj {
-                if v.is_null() {
-                    map.remove(k);
-                } else {
-                    map.insert(k.clone(), v.clone());
-                }
-            }
-            let ext = SeriesExt::from_value(serde_json::Value::Object(map))?;
+            let ext = series.ext.patched(patch)?;
             diesel::update(schema::series::table.find(id))
                 .set(schema::series::ext.eq(&ext))
                 .execute(&mut self.diesel_db.get().await?)
@@ -2708,7 +2640,7 @@ mod tests {
             authors: vec![],
             description: None,
             cover_url: None,
-            ext: None,
+            ext: Default::default(),
             series: None,
             volume_no: 0,
         };
@@ -3489,14 +3421,14 @@ mod tests {
             authors: vec![],
             description: None,
             cover_url: None,
-            ext: None,
+            ext: Default::default(),
             series: Some(SourceSeries {
                 id: "opaque-series".into(),
                 title: "系列".into(),
                 authors: vec![],
                 description: None,
                 cover_url: None,
-                ext: None,
+                ext: Default::default(),
             }),
             volume_no: 1,
         };

@@ -33,31 +33,17 @@ ALTER TABLE books ADD COLUMN ext_meta TEXT NOT NULL DEFAULT '{}';
 Migration 0024 renames the book and series JSON columns to `ext`, matching
 the Rust model and HTTP field name.
 
-with one typed struct in `mandara-core` that owns the well-known keys
-and passes everything else through verbatim:
+`BookExt` in `mandara-core` owns the known keys and preserves unknown
+non-null entries in a flattened map. Its fields are private. For example:
 
 ```rust
-/// Extended book metadata (bangumi/douban-style). All fields optional;
-/// unknown keys are preserved round-trip so older/newer servers and
-/// plugin sources never lose data.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct BookExt {
-    pub subtitle: Option<String>,        // 副标题
-    pub original_title: Option<String>,  // 原作名
-    pub isbn: Option<String>,            // raw string, hyphens preserved
-    pub publisher: Option<String>,       // 出版社
-    pub pub_date: Option<String>,        // partial dates ok: "2012-5"
-    pub translators: Option<Vec<String>>,// 译者
-    pub illustrators: Option<Vec<String>>,// 插图/插画师 (bangumi 插図)
-    pub pages: Option<u32>,              // 页数
-    pub price: Option<String>,           // 定价, currency as printed
-    pub binding: Option<String>,         // 装帧 (文库/单行本/…)
-    pub language: Option<String>,        // BCP-47 hint: "zh-CN", "ja"
-
-    /// Anything we did not model yet. Survives every read/write cycle.
-    #[serde(flatten)]
-    pub extra: serde_json::Map<String, serde_json::Value>,
-}
+let mut ext = BookExt::from_value(serde_json::json!({
+    "publisher": " 出版社 ", "future": {"edition": 1}
+}))?;
+ext.set_isbn(Some("1-55860-832-X"))?;
+assert_eq!(ext.publisher(), Some("出版社"));
+assert_eq!(ext.isbn(), Some("9781558608320"));
+assert_eq!(ext.extra()["future"]["edition"], 1);
 ```
 
 `BookMeta` gains `pub ext: BookExt`, stored serialized in
@@ -85,21 +71,9 @@ JSON column, `SeriesExt` struct with flatten passthrough) because a
 series has edition-independent facts that neither belong on one volume
 nor duplicate well onto every 卷 row:
 
-```rust
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SeriesExt {
-    pub original_title: Option<String>, // 原作名
-    pub publisher: Option<String>,      // 出版社 (usually constant per series)
-    pub pub_date: Option<String>,       // 首卷发售时间, verbatim
-    pub language: Option<String>,       // BCP-47 hint
-    /// ongoing | completed | hiatus
-    pub status: Option<SeriesStatus>,
-    pub total_volumes: Option<u32>,     // planned volume count
-    pub tags: Option<Vec<String>>,      // 类型标签 (bangumi-style)
-    #[serde(flatten)]
-    pub extra: serde_json::Map<String, serde_json::Value>,
-}
-```
+`SeriesExt` uses the same private-field design for `original_title`,
+`publisher`, `pub_date`, `language`, `status`, `total_volumes`, `tags`
+and the passthrough map.
 
 `SeriesStatus` is an enum (`ongoing`/`completed`/`hiatus`) following the
 existing `FromStr`/`AsRef<str>`/`Display` pattern used by
@@ -121,10 +95,12 @@ filters by publisher or ISBN. When that changes, a single field can be
 `json_extract(ext, '$.isbn')` — the upgrade path stays open, which
 is exactly what "consider future additions" requires.
 
-Normalization rules stay simple and live in one place (`BookExt::sanitize`,
-applied on every write boundary): trim strings, empty → `None`, drop
-`null` values from the passthrough map. No checksum validation for ISBN
-in v1 (store what the source says).
+Deserialization and construction apply the same field rules as `patched`
+on an empty value. Strings are trimmed, blank strings and empty lists
+become absent, and ISBNs are checked and normalized. A failed change
+never leaves a partially updated object. `apply_override` copies only
+present values from another validated instance; unlike PATCH it cannot
+clear a key.
 
 ## Where metadata flows — all six write paths
 
@@ -145,8 +121,8 @@ in v1 (store what the source says).
    `series_id` but per-key inside one object, avoiding an explosion of
    `Option<Option<T>>` request fields.
 
-`series` is intentionally left alone: ISBN/publisher are edition-level
-facts and do not aggregate over a series.
+Patching a book does not change its parent series. Both PATCH endpoints
+decode `ext` as an optional JSON object, not an arbitrary JSON value.
 
 ## API contract (OpenAPI)
 
@@ -195,8 +171,8 @@ record book-entry {
 ```
 
 - Host parses & validates it once at the conversion boundary
-  (`source.rs`); a malformed payload fails the call like any other bad
-  plugin output.
+  into `SourceBook` or `SourceSeries`. These carry validated metadata,
+  not raw JSON. A malformed payload fails the call.
 - **Future metadata fields will never require a WIT bump or guest
   rebuilds** — plugins just add keys to the JSON object.
 - Demo plugins rebuilt; wenku8 can start filling `publisher` etc. later
@@ -214,9 +190,9 @@ parser tests only.
 ## Implementation plan (one feature = one commit)
 
 1. `feat(core/db)` — migration 0012 (`books.ext_meta`), `BookExt` +
-   `BookMeta.ext`, sanitize helper, storage read/write on all six paths'
+   `BookMeta.ext`, validated construction, storage read/write on all six paths'
    shared helpers, `just schema` regen. Unit tests: serde round-trip incl.
-   unknown-key preservation, sanitize rules.
+   unknown-key preservation, normalization rules.
 2. `feat(api)` — `BookMeta.ext` / `PatchBook.ext` merge semantics /
    multipart `ext` override / refresh replacement; OpenAPI + regenerated
    frontend types. Unit tests: patch merge (set/clear/keep), override

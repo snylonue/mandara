@@ -278,6 +278,23 @@ async fn omitted_and_null_volume_numbers_have_distinct_patch_semantics() {
 }
 
 #[tokio::test]
+async fn non_object_ext_is_rejected_before_a_book_patch_is_applied() {
+    let f = book_in_series().await;
+    let token = f.token("user", Role::User);
+    let response = request(
+        f.app(),
+        "PATCH",
+        "/api/books/book",
+        Some(&token),
+        r#"{"volume_no":7,"ext":[]}"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let book = f.state.library().get_book("book").await.unwrap().unwrap();
+    assert_eq!(book.volume_no, 2);
+}
+
+#[tokio::test]
 async fn invalid_metadata_patch_does_not_commit_a_volume_change() {
     let f = book_in_series().await;
     let before = f.state.library().get_book("book").await.unwrap().unwrap();

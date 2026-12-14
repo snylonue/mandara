@@ -134,10 +134,7 @@ fn overrides(fields: &UploadFields) -> Result<MetadataOverrides, ApiError> {
         authors: fields.authors.clone(),
         description: fields.description.clone(),
         cover_url: fields.cover_url.clone(),
-        ext: match &fields.ext {
-            None => None,
-            Some(raw) => Some(BookExt::from_value(raw.clone())?),
-        },
+        ext: fields.ext.clone().map(BookExt::try_from).transpose()?,
     })
 }
 

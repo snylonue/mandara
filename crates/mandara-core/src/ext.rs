@@ -22,6 +22,8 @@ pub enum IsbnError {
 /// Validation failures for extended metadata, retaining parser errors.
 #[derive(Debug, thiserror::Error)]
 pub enum MetadataError {
+    #[error("extended metadata must be a JSON object")]
+    ExpectedObject,
     #[error("invalid extended metadata object: {0}")]
     Json(#[from] serde_json::Error),
     #[error("{0}")]
@@ -92,18 +94,34 @@ fn isbn13_check(first12: &str) -> u8 {
     ((10 - sum % 10) % 10) as u8
 }
 
-fn trimmed(s: &str) -> Option<String> {
-    let s = s.trim();
-    (!s.is_empty()).then(|| s.to_string())
+fn text(value: Value) -> Result<Option<String>, MetadataError> {
+    let value: Option<String> = serde_json::from_value(value)?;
+    Ok(value
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned))
 }
 
-fn opt_trim(v: &mut Option<String>) {
-    *v = v.as_deref().and_then(trimmed);
+fn strings(value: Value) -> Result<Option<Vec<String>>, MetadataError> {
+    let items: Option<Vec<String>> = serde_json::from_value(value)?;
+    let items: Vec<_> = items
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|s| {
+            let s = s.trim();
+            (!s.is_empty()).then(|| s.to_owned())
+        })
+        .collect();
+    Ok((!items.is_empty()).then_some(items))
 }
 
-/// Drop `null` entries and non-object junk from the passthrough map.
-fn clean_extra(extra: &mut Map<String, Value>) {
-    extra.retain(|_, v| !v.is_null());
+fn patch_extra(extra: &mut Map<String, Value>, key: String, value: Value) {
+    if value.is_null() {
+        extra.remove(&key);
+    } else {
+        extra.insert(key, value);
+    }
 }
 
 /// Extended book metadata. Every known key is optional; unknown keys are
@@ -119,94 +137,144 @@ fn clean_extra(extra: &mut Map<String, Value>) {
     diesel::FromSqlRow,
 )]
 #[diesel(sql_type = diesel::sql_types::Text)]
+#[serde(try_from = "Map<String, Value>")]
 pub struct BookExt {
     /// 副标题
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub subtitle: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    subtitle: Option<String>,
     /// 原作名
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub original_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    original_title: Option<String>,
     /// Canonical hyphenless ISBN-13 (inputs are normalized on storage).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub isbn: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    isbn: Option<String>,
     /// 出版社
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub publisher: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    publisher: Option<String>,
     /// 出版时间, stored exactly as supplied ("2012-5" style included)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pub_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub_date: Option<String>,
     /// 译者
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub translators: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    translators: Option<Vec<String>>,
     /// 插画师
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub illustrators: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    illustrators: Option<Vec<String>>,
     /// 页数
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pages: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pages: Option<u32>,
     /// 定价, currency as printed
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub price: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    price: Option<String>,
     /// 装帧 (文库/单行本/…)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub binding: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    binding: Option<String>,
     /// BCP-47 language hint ("zh-CN", "ja")
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
     /// Anything not modeled yet — preserved round-trip.
-    #[serde(flatten, default, skip_serializing_if = "Map::is_empty")]
-    pub extra: Map<String, Value>,
+    #[serde(flatten, skip_serializing_if = "Map::is_empty")]
+    extra: Map<String, Value>,
+}
+
+impl TryFrom<Map<String, Value>> for BookExt {
+    type Error = MetadataError;
+
+    fn try_from(object: Map<String, Value>) -> Result<Self, Self::Error> {
+        Self::default().patched(object)
+    }
 }
 
 impl BookExt {
-    /// Parse a raw JSON object (plugin `extra`, stored column) into a
-    /// validated, normalized `BookExt`. Fails on non-objects and invalid
-    /// ISBNs — bad data never lands.
     pub fn from_value(value: Value) -> Result<Self, MetadataError> {
-        let this: Self = serde_json::from_value(value)?;
-        let mut this = this;
-        this.sanitize()?;
-        Ok(this)
+        match value {
+            Value::Object(object) => Self::try_from(object),
+            _ => Err(MetadataError::ExpectedObject),
+        }
     }
 
-    /// Trim strings (empty → `None`), normalize the ISBN, drop null
-    /// passthrough entries.
-    pub fn sanitize(&mut self) -> Result<(), MetadataError> {
-        opt_trim(&mut self.subtitle);
-        opt_trim(&mut self.original_title);
-        self.isbn = match self.isbn.as_deref().map(str::trim) {
-            None => None,
-            Some("") => None,
-            Some(raw) => Some(normalize_isbn(raw)?),
-        };
-        opt_trim(&mut self.publisher);
-        opt_trim(&mut self.pub_date);
-        opt_trim(&mut self.price);
-        opt_trim(&mut self.binding);
-        opt_trim(&mut self.language);
-        if let Some(list) = &mut self.translators {
-            list.retain(|t| !t.trim().is_empty());
-            for t in list.iter_mut() {
-                *t = t.trim().to_string();
-            }
-            if list.is_empty() {
-                self.translators = None;
+    /// Apply a partial object: omitted keys stay unchanged and null clears a key.
+    /// Consume the old value so a failed patch cannot expose a partial update.
+    pub fn patched(mut self, patch: Map<String, Value>) -> Result<Self, MetadataError> {
+        for (key, value) in patch {
+            match key.as_str() {
+                "subtitle" => self.subtitle = text(value)?,
+                "original_title" => self.original_title = text(value)?,
+                "isbn" => {
+                    self.set_isbn(serde_json::from_value::<Option<String>>(value)?.as_deref())?
+                }
+                "publisher" => self.publisher = text(value)?,
+                "pub_date" => self.pub_date = text(value)?,
+                "translators" => self.translators = strings(value)?,
+                "illustrators" => self.illustrators = strings(value)?,
+                "pages" => self.pages = serde_json::from_value(value)?,
+                "price" => self.price = text(value)?,
+                "binding" => self.binding = text(value)?,
+                "language" => self.language = text(value)?,
+                _ => patch_extra(&mut self.extra, key, value),
             }
         }
-        if let Some(list) = &mut self.illustrators {
-            list.retain(|t| !t.trim().is_empty());
-            for t in list.iter_mut() {
-                *t = t.trim().to_string();
-            }
-            if list.is_empty() {
-                self.illustrators = None;
-            }
-        }
-        clean_extra(&mut self.extra);
+        Ok(self)
+    }
+
+    pub fn subtitle(&self) -> Option<&str> {
+        self.subtitle.as_deref()
+    }
+
+    pub fn original_title(&self) -> Option<&str> {
+        self.original_title.as_deref()
+    }
+
+    pub fn isbn(&self) -> Option<&str> {
+        self.isbn.as_deref()
+    }
+
+    pub fn set_isbn(&mut self, raw: Option<&str>) -> Result<(), IsbnError> {
+        self.isbn = raw
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(normalize_isbn)
+            .transpose()?;
         Ok(())
     }
 
-    /// Apply create-time manual overrides: every `Some` key replaces the
+    pub fn publisher(&self) -> Option<&str> {
+        self.publisher.as_deref()
+    }
+
+    pub fn pub_date(&self) -> Option<&str> {
+        self.pub_date.as_deref()
+    }
+
+    pub fn translators(&self) -> Option<&[String]> {
+        self.translators.as_deref()
+    }
+
+    pub fn illustrators(&self) -> Option<&[String]> {
+        self.illustrators.as_deref()
+    }
+
+    pub fn pages(&self) -> Option<u32> {
+        self.pages
+    }
+
+    pub fn price(&self) -> Option<&str> {
+        self.price.as_deref()
+    }
+
+    pub fn binding(&self) -> Option<&str> {
+        self.binding.as_deref()
+    }
+
+    pub fn language(&self) -> Option<&str> {
+        self.language.as_deref()
+    }
+
+    pub fn extra(&self) -> &Map<String, Value> {
+        &self.extra
+    }
+
+    /// Apply manual overrides: every `Some` key replaces the
     /// target's value; passthrough keys present in `o` win too.
     pub fn apply_override(&mut self, o: &Self) {
         if o.subtitle.is_some() {
@@ -299,57 +367,98 @@ impl std::str::FromStr for SeriesStatus {
     diesel::FromSqlRow,
 )]
 #[diesel(sql_type = diesel::sql_types::Text)]
+#[serde(try_from = "Map<String, Value>")]
 pub struct SeriesExt {
     /// 原作名
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub original_title: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    original_title: Option<String>,
     /// 出版社 (usually constant across a series)
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub publisher: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    publisher: Option<String>,
     /// 首卷发售时间, verbatim
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pub_date: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub_date: Option<String>,
     /// BCP-47 language hint
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub language: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    language: Option<String>,
     /// Publication status
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<SeriesStatus>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    status: Option<SeriesStatus>,
     /// Planned volume count
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub total_volumes: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    total_volumes: Option<u32>,
     /// 类型标签
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tags: Option<Vec<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tags: Option<Vec<String>>,
     /// Anything not modeled yet — preserved round-trip.
-    #[serde(flatten, default, skip_serializing_if = "Map::is_empty")]
-    pub extra: Map<String, Value>,
+    #[serde(flatten, skip_serializing_if = "Map::is_empty")]
+    extra: Map<String, Value>,
+}
+
+impl TryFrom<Map<String, Value>> for SeriesExt {
+    type Error = MetadataError;
+
+    fn try_from(object: Map<String, Value>) -> Result<Self, Self::Error> {
+        Self::default().patched(object)
+    }
 }
 
 impl SeriesExt {
-    /// Parse a raw JSON object into a validated `SeriesExt`.
     pub fn from_value(value: Value) -> Result<Self, MetadataError> {
-        let mut this: Self = serde_json::from_value(value)?;
-        this.sanitize()?;
-        Ok(this)
+        match value {
+            Value::Object(object) => Self::try_from(object),
+            _ => Err(MetadataError::ExpectedObject),
+        }
     }
 
-    pub fn sanitize(&mut self) -> Result<(), MetadataError> {
-        opt_trim(&mut self.original_title);
-        opt_trim(&mut self.publisher);
-        opt_trim(&mut self.pub_date);
-        opt_trim(&mut self.language);
-        if let Some(list) = &mut self.tags {
-            list.retain(|t| !t.trim().is_empty());
-            for t in list.iter_mut() {
-                *t = t.trim().to_string();
-            }
-            if list.is_empty() {
-                self.tags = None;
+    /// Apply a partial object: omitted keys stay unchanged and null clears a key.
+    /// Consume the old value so a failed patch cannot expose a partial update.
+    pub fn patched(mut self, patch: Map<String, Value>) -> Result<Self, MetadataError> {
+        for (key, value) in patch {
+            match key.as_str() {
+                "original_title" => self.original_title = text(value)?,
+                "publisher" => self.publisher = text(value)?,
+                "pub_date" => self.pub_date = text(value)?,
+                "language" => self.language = text(value)?,
+                "status" => self.status = serde_json::from_value(value)?,
+                "total_volumes" => self.total_volumes = serde_json::from_value(value)?,
+                "tags" => self.tags = strings(value)?,
+                _ => patch_extra(&mut self.extra, key, value),
             }
         }
-        clean_extra(&mut self.extra);
-        Ok(())
+        Ok(self)
+    }
+
+    pub fn original_title(&self) -> Option<&str> {
+        self.original_title.as_deref()
+    }
+
+    pub fn publisher(&self) -> Option<&str> {
+        self.publisher.as_deref()
+    }
+
+    pub fn pub_date(&self) -> Option<&str> {
+        self.pub_date.as_deref()
+    }
+
+    pub fn language(&self) -> Option<&str> {
+        self.language.as_deref()
+    }
+
+    pub fn status(&self) -> Option<SeriesStatus> {
+        self.status
+    }
+
+    pub fn total_volumes(&self) -> Option<u32> {
+        self.total_volumes
+    }
+
+    pub fn tags(&self) -> Option<&[String]> {
+        self.tags.as_deref()
+    }
+
+    pub fn extra(&self) -> &Map<String, Value> {
+        &self.extra
     }
 
     /// Apply create-time manual overrides (every `Some` key wins).
@@ -428,14 +537,15 @@ mod tests {
     }
 
     #[test]
-    fn book_ext_sanitizes_and_normalizes() {
-        let mut ext = BookExt {
-            subtitle: Some("  副标题 ".into()),
-            isbn: Some("978-7-5366-9293-0".into()),
-            pages: Some(256),
-            ..Default::default()
-        };
-        ext.sanitize().unwrap();
+    fn book_ext_deserialization_validates_and_normalizes() {
+        let ext: BookExt = serde_json::from_value(json!({
+            "subtitle": "  副标题 ", "isbn": "978-7-5366-9293-0", "pages": 256,
+            "translators": [" 李译者 ", "  "], "illustrators": [" "]
+        }))
+        .unwrap();
+        assert_eq!(ext.translators(), Some(["李译者".to_owned()].as_slice()));
+        assert_eq!(ext.illustrators(), None);
+        assert!(serde_json::from_str::<BookExt>(r#"{"isbn":"123"}"#).is_err());
         assert_eq!(ext.subtitle.as_deref(), Some("副标题"));
         assert_eq!(ext.isbn.as_deref(), Some("9787536692930"));
     }
@@ -463,21 +573,60 @@ mod tests {
     fn book_ext_rejects_invalid_isbn_and_non_objects() {
         assert!(BookExt::from_value(json!({"isbn": "123"})).is_err());
         assert!(BookExt::from_value(json!([1, 2])).is_err());
+        assert!(BookExt::from_value(Value::Null).is_err());
+        assert!(serde_json::from_str::<BookExt>("null").is_err());
+    }
+
+    #[test]
+    fn invalid_isbn_does_not_replace_the_previous_value() {
+        let mut ext = BookExt::default();
+        ext.set_isbn(Some(" 1-55860-832-X ")).unwrap();
+        assert!(ext.set_isbn(Some("123")).is_err());
+        assert_eq!(ext.isbn(), Some("9781558608320"));
+    }
+
+    #[test]
+    fn patches_normalize_replacements_and_clear_only_requested_keys() {
+        let book = BookExt::from_value(json!({
+            "pages": 256, "language": "ja", "custom": true, "price": "10"
+        }))
+        .unwrap();
+        let patch = serde_json::from_str(
+            r#"{
+            "pages": null, "price": " ", "isbn": "0306406152", "custom": null, "new": {"k":null}
+        }"#,
+        )
+        .unwrap();
+        assert_eq!(
+            json!(book.patched(patch).unwrap()),
+            json!({
+                "language": "ja", "isbn": "9780306406157", "new": {"k":null}
+            })
+        );
+
+        let series: SeriesExt = serde_json::from_value(json!({
+            "status": "ongoing", "publisher": " 出版社 ", "custom": true
+        }))
+        .unwrap();
+        let patch =
+            serde_json::from_str(r#"{"status":null,"tags":[" 小说 ",""],"custom":null}"#).unwrap();
+        assert_eq!(
+            json!(series.patched(patch).unwrap()),
+            json!({"publisher":"出版社", "tags":["小说"]})
+        );
     }
 
     #[test]
     fn book_ext_apply_override_wins_per_key() {
-        let mut target = BookExt {
-            publisher: Some("原出版社".into()),
-            pages: Some(100),
-            ..Default::default()
-        };
-        let o = BookExt {
-            isbn: Some("9787536692930".into()),
-            pages: Some(200),
-            ..Default::default()
-        };
+        let mut target =
+            BookExt::from_value(json!({"publisher": "原出版社", "pages": 100, "custom": 1}))
+                .unwrap();
+        let o = BookExt::from_value(
+            json!({"isbn": "978-7-5366-9293-0", "pages": 200, "publisher": "  ", "custom": 2}),
+        )
+        .unwrap();
         target.apply_override(&o);
+        assert_eq!(target.extra()["custom"], 2);
         assert_eq!(target.publisher.as_deref(), Some("原出版社")); // kept
         assert_eq!(target.pages, Some(200)); // overridden
         assert_eq!(target.isbn.as_deref(), Some("9787536692930")); // added
@@ -503,12 +652,7 @@ mod tests {
 
     #[test]
     fn empty_strings_become_none() {
-        let mut ext = BookExt {
-            publisher: Some("  ".into()),
-            price: Some(String::new()),
-            ..Default::default()
-        };
-        ext.sanitize().unwrap();
+        let ext = BookExt::from_value(json!({"publisher": "  ", "price": ""})).unwrap();
         assert_eq!(ext, BookExt::default());
         assert_eq!(serde_json::to_value(ext).unwrap(), json!({}));
     }

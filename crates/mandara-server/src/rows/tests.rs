@@ -106,8 +106,8 @@ fn reads_domain_values_without_field_adapters() {
         serde_json::json!(["作者"])
     );
     assert_eq!(book.volume_no, 2);
-    assert_eq!(book.ext.publisher.as_deref(), Some("出版社"));
-    assert_eq!(book.ext.extra["future"]["nested"], true);
+    assert_eq!(book.ext.publisher(), Some("出版社"));
+    assert_eq!(book.ext.extra()["future"]["nested"], true);
     let file: FileMeta = book_files::table
         .select(file_columns())
         .first::<FileMeta>(conn)
@@ -369,14 +369,14 @@ fn metadata_column_rename_preserves_values() {
         .select(books::ext)
         .first::<BookExt>(conn)
         .unwrap();
-    assert_eq!(book.publisher.as_deref(), Some("出版社"));
-    assert_eq!(book.extra["future"]["nested"], true);
+    assert_eq!(book.publisher(), Some("出版社"));
+    assert_eq!(book.extra()["future"]["nested"], true);
     let series = series::table
         .select(series::ext)
         .first::<SeriesExt>(conn)
         .unwrap();
-    assert_eq!(series.status, Some(mandara_core::SeriesStatus::Completed));
-    assert_eq!(series.extra["future"]["nested"], true);
+    assert_eq!(series.status(), Some(mandara_core::SeriesStatus::Completed));
+    assert_eq!(series.extra()["future"]["nested"], true);
 }
 
 #[test]

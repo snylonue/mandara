@@ -119,7 +119,7 @@ pub fn parse_with_policy(
     // docs/metadata-ext-design.md). Values are stored verbatim except the
     // ISBN, which is validated + canonicalized; anything unparseable or
     // invalid is skipped — a broken field never fails the upload.
-    let ext = extract_opf_ext(&doc);
+    let ext = extract_opf_ext(&doc)?;
     // Producer-class recovery is not EPUB semantics. Apply it only when the
     // entire declared publisher CSS set is genuinely present but zero-length.
     let stylesheets: Vec<_> = doc
@@ -465,39 +465,29 @@ pub fn parse_with_policy(
 /// `dc:identifier` that validates, `urn:isbn:` prefix allowed), publisher,
 /// date, language, and translator-credited creators (`opf:role="trl"` /
 /// EPUB3 `role` refinement).
-fn extract_opf_ext<R: Read + Seek>(doc: &epub::doc::EpubDoc<R>) -> BookExt {
-    let mut ext = BookExt::default();
+fn extract_opf_ext<R: Read + Seek>(doc: &epub::doc::EpubDoc<R>) -> Result<BookExt> {
+    use serde_json::{Map, Value};
+
+    let mut fields = Map::new();
     let md = &doc.metadata;
     // The primary display fields are projections, not the complete package
     // metadata. Keep repeated titles, descriptions, identifiers and refinements.
     let metadata: Vec<_> = md.iter().map(|m| serde_json::json!({ "property": m.property, "value": m.value, "language": m.lang,
         "refinements": m.refined.iter().map(|r| serde_json::json!({ "property": r.property, "value": r.value, "language": r.lang, "scheme": r.scheme })).collect::<Vec<_>>() })).collect();
-    ext.extra
-        .insert("epub_metadata".into(), serde_json::Value::Array(metadata));
-    let by_property = |name: &str| {
-        md.iter()
-            .find(|d| d.property.eq_ignore_ascii_case(name))
-            .map(|d| d.value.trim().to_string())
-            .filter(|v| !v.is_empty())
-    };
-    ext.publisher = by_property("publisher");
-    ext.pub_date = by_property("date");
-    ext.language = by_property("language");
-    for ident in md
-        .iter()
-        .filter(|d| d.property.eq_ignore_ascii_case("identifier"))
-    {
-        let raw = ident.value.trim();
-        let candidate = raw
-            .strip_prefix("urn:isbn:")
-            .or_else(|| raw.strip_prefix("URN:ISBN:"))
-            .unwrap_or(raw);
-        if let Ok(isbn) = mandara_core::ext::normalize_isbn(candidate) {
-            ext.isbn = Some(isbn);
-            break;
+    fields.insert("epub_metadata".into(), Value::Array(metadata));
+    for (property, key) in [
+        ("publisher", "publisher"),
+        ("date", "pub_date"),
+        ("language", "language"),
+    ] {
+        if let Some(item) = md
+            .iter()
+            .find(|d| d.property.eq_ignore_ascii_case(property))
+        {
+            fields.insert(key.into(), Value::String(item.value.clone()));
         }
     }
-    let translators: Vec<String> = md
+    let translators = md
         .iter()
         .filter(|d| {
             d.property.eq_ignore_ascii_case("creator")
@@ -509,10 +499,9 @@ fn extract_opf_ext<R: Read + Seek>(doc: &epub::doc::EpubDoc<R>) -> BookExt {
                     && matches!(r.value.trim().to_lowercase().as_str(), "trl" | "translator")
             })
         })
-        .map(|d| d.value.trim().to_string())
-        .filter(|t| !t.is_empty())
+        .map(|d| Value::String(d.value.clone()))
         .collect();
-    ext.translators = (!translators.is_empty()).then_some(translators);
+    fields.insert("translators".into(), Value::Array(translators));
     let mut illustrators = Vec::new();
     let mut contributors = Vec::new();
     for item in md.iter().filter(|d| {
@@ -539,15 +528,25 @@ fn extract_opf_ext<R: Read + Seek>(doc: &epub::doc::EpubDoc<R>) -> BookExt {
         contributors.push(serde_json::json!({ "name": name, "kind": item.property,
             "language": item.lang, "roles": roles.iter().map(|r| serde_json::json!({ "value": r.value.trim(), "scheme": r.scheme })).collect::<Vec<_>>() }));
     }
-    ext.illustrators = (!illustrators.is_empty()).then_some(illustrators);
+    fields.insert("illustrators".into(), Value::from(illustrators));
     if !contributors.is_empty() {
-        ext.extra.insert(
-            "epub_contributors".into(),
-            serde_json::Value::Array(contributors),
-        );
+        fields.insert("epub_contributors".into(), Value::Array(contributors));
     }
-    let _ = ext.sanitize();
-    ext
+    let mut ext = BookExt::try_from(fields)?;
+    for ident in md
+        .iter()
+        .filter(|d| d.property.eq_ignore_ascii_case("identifier"))
+    {
+        let raw = ident.value.trim();
+        let candidate = raw
+            .strip_prefix("urn:isbn:")
+            .or_else(|| raw.strip_prefix("URN:ISBN:"))
+            .unwrap_or(raw);
+        if !candidate.trim().is_empty() && ext.set_isbn(Some(candidate)).is_ok() {
+            break;
+        }
+    }
+    Ok(ext)
 }
 
 // ---- table of contents ------------------------------------------------
@@ -1181,7 +1180,7 @@ mod tests {
         let book = parse(&bytes).unwrap();
         assert_eq!(book.title, "测试书");
         assert_eq!(book.description.as_deref(), Some("说明正文"));
-        let metadata = book.ext.extra["epub_metadata"].as_array().unwrap();
+        let metadata = book.ext.extra()["epub_metadata"].as_array().unwrap();
         let titles: Vec<_> = metadata
             .iter()
             .filter(|m| m["property"] == "title")
@@ -1437,9 +1436,9 @@ mod tests {
             });
             let book = parse(&bytes).unwrap();
             assert_eq!(book.authors, vec!["测试作者", "第二作者"]);
-            assert_eq!(book.ext.translators, Some(vec!["译者".into()]));
-            assert_eq!(book.ext.illustrators, Some(vec!["画师".into()]));
-            let contributors = book.ext.extra["epub_contributors"].as_array().unwrap();
+            assert_eq!(book.ext.translators().unwrap(), ["译者"]);
+            assert_eq!(book.ext.illustrators().unwrap(), ["画师"]);
+            let contributors = book.ext.extra()["epub_contributors"].as_array().unwrap();
             assert_eq!(contributors[0]["name"], "测试作者");
             assert!(contributors.iter().any(|c| {
                 c["roles"]
@@ -2566,11 +2565,11 @@ mod tests {
             toc: vec![e("第一章", "ch1.xhtml", vec![])],
         });
         let book = parse(&bytes).unwrap();
-        assert_eq!(book.ext.isbn.as_deref(), Some("9781558608320"));
-        assert_eq!(book.ext.publisher.as_deref(), Some("新潮社"));
-        assert_eq!(book.ext.pub_date.as_deref(), Some("2012-5"));
-        assert_eq!(book.ext.language.as_deref(), Some("ja"));
-        assert_eq!(book.ext.translators, Some(vec!["李译者".to_string()]));
+        assert_eq!(book.ext.isbn(), Some("9781558608320"));
+        assert_eq!(book.ext.publisher(), Some("新潮社"));
+        assert_eq!(book.ext.pub_date(), Some("2012-5"));
+        assert_eq!(book.ext.language(), Some("ja"));
+        assert_eq!(book.ext.translators().unwrap(), ["李译者"]);
     }
 
     #[test]
@@ -2587,9 +2586,9 @@ mod tests {
         });
         let book = parse(&bytes).unwrap();
         // urn:isbn prefix stripped, checksum verified, stored canonically
-        assert_eq!(book.ext.isbn.as_deref(), Some("9787536692930"));
-        assert_eq!(book.ext.publisher.as_deref(), Some("重庆出版社"));
-        assert_eq!(book.ext.language.as_deref(), Some("zh-CN"));
+        assert_eq!(book.ext.isbn(), Some("9787536692930"));
+        assert_eq!(book.ext.publisher(), Some("重庆出版社"));
+        assert_eq!(book.ext.language(), Some("zh-CN"));
     }
 
     #[test]
@@ -2603,7 +2602,7 @@ mod tests {
             toc: vec![e("第一章", "ch1.xhtml", vec![])],
         });
         let book = parse(&bytes).unwrap();
-        assert_eq!(book.ext.isbn, None, "invalid ISBN never lands");
-        assert_eq!(book.ext.publisher.as_deref(), Some("出版社"));
+        assert_eq!(book.ext.isbn(), None, "invalid ISBN never lands");
+        assert_eq!(book.ext.publisher(), Some("出版社"));
     }
 }

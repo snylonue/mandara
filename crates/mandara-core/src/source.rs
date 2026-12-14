@@ -12,7 +12,7 @@ pub struct SourceSeries {
     pub authors: Vec<String>,
     pub description: Option<String>,
     pub cover_url: Option<String>,
-    pub ext: Option<serde_json::Value>,
+    pub ext: crate::SeriesExt,
 }
 
 /// A book as advertised by a plugin source.
@@ -24,10 +24,7 @@ pub struct SourceBook {
     pub authors: Vec<String>,
     pub description: Option<String>,
     pub cover_url: Option<String>,
-    /// Extended metadata as a raw JSON object (`BookExt` shape plus
-    /// free-form extras; see `docs/metadata-ext-design.md`). Validated at
-    /// the storage boundary; `None` = no extended metadata.
-    pub ext: Option<serde_json::Value>,
+    pub ext: crate::BookExt,
     pub series: Option<SourceSeries>,
     pub volume_no: u32,
 }

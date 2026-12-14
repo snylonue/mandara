@@ -29,7 +29,7 @@ pub struct UploadFields {
     pub authors: Option<Vec<String>>,
     pub description: Option<String>,
     pub cover_url: Option<String>,
-    pub ext: Option<serde_json::Value>,
+    pub ext: Option<Map<String, Value>>,
     pub metadata_only: bool,
 }
 
@@ -81,10 +81,8 @@ impl FromRequest<St> for BookUpload {
                     }
                 }
                 Some("ext") => {
-                    if let Some(object) =
-                        parse_optional_json::<Map<String, Value>>(&field_text(field).await?)?
-                    {
-                        fields.ext = Some(Value::Object(object));
+                    if let Some(object) = parse_optional_json(&field_text(field).await?)? {
+                        fields.ext = Some(object);
                     }
                 }
                 Some(other) => {

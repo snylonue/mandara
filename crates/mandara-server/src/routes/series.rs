@@ -59,10 +59,7 @@ mod tests {
                 authors: mandara_core::Authors(vec!["作者".into()]),
                 description: None,
                 cover_url: None,
-                ext: SeriesExt {
-                    status: Some(mandara_core::SeriesStatus::Ongoing),
-                    ..Default::default()
-                },
+                ext: SeriesExt::from_value(serde_json::json!({"status": "ongoing"})).unwrap(),
                 created_by: None,
                 created_at: chrono::Utc::now(),
             },
@@ -175,7 +172,7 @@ pub struct PatchSeries {
     pub description: Option<String>,
     /// Extended-metadata merge patch (JSON object): absent key = keep,
     /// `null` = clear, value = set.
-    pub ext: Option<serde_json::Value>,
+    pub ext: Option<serde_json::Map<String, serde_json::Value>>,
 }
 
 pub async fn patch_series(
@@ -192,7 +189,7 @@ pub async fn patch_series(
             req.title.as_deref(),
             req.authors.as_ref(),
             req.description.as_deref(),
-            req.ext.as_ref(),
+            req.ext,
         )
         .await?;
     Ok(Json(SeriesBrief::from_meta(&st, updated).await?))

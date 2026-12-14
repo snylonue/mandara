@@ -736,12 +736,8 @@ impl TryFrom<BookEntry> for SourceBook {
             ));
         }
         let ext = match b.extra {
-            None => None,
-            Some(raw) => {
-                let value: serde_json::Value = serde_json::from_str(&raw)?;
-                let validated = mandara_core::ext::BookExt::from_value(value.clone())?;
-                Some(serde_json::to_value(validated).unwrap_or(value))
-            }
+            Some(raw) => mandara_core::BookExt::from_value(serde_json::from_str(&raw)?)?,
+            None => Default::default(),
         };
         Ok(Self {
             id: b.id,
@@ -954,14 +950,10 @@ impl TryFrom<SeriesEntry> for SourceSeries {
         if s.id.is_empty() {
             return Err(BookEntryError::Identity("empty series ID".into()));
         }
-        let ext = s
-            .extra
-            .map(|raw| -> std::result::Result<_, BookEntryError> {
-                let value = serde_json::from_str(&raw)?;
-                let ext = mandara_core::ext::SeriesExt::from_value(value)?;
-                Ok(serde_json::to_value(ext).expect("series metadata is serializable"))
-            })
-            .transpose()?;
+        let ext = match s.extra {
+            Some(raw) => mandara_core::SeriesExt::from_value(serde_json::from_str(&raw)?)?,
+            None => Default::default(),
+        };
         Ok(Self {
             id: s.id,
             title: s.title,
