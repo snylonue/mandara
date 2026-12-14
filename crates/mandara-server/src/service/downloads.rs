@@ -3,13 +3,12 @@
 use mandara_core::model::Chapter;
 use std::collections::{HashMap, hash_map::Entry};
 use std::sync::{Arc, Mutex};
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::{Semaphore, oneshot, watch};
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub(super) enum CacheKey {
     Chapter(String, u32),
-    BookFile(String),
-    Rebuild(String),
+    File(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -44,8 +43,13 @@ pub(super) type DownloadResult = Result<DownloadedContent, DownloadError>;
 pub(super) type Completion = oneshot::Receiver<DownloadResult>;
 type Waiter = oneshot::Sender<DownloadResult>;
 
+struct Flight {
+    queued: watch::Receiver<bool>,
+    waiters: Vec<Waiter>,
+}
+
 pub(crate) struct Downloads {
-    in_flight: Mutex<HashMap<CacheKey, Vec<Waiter>>>,
+    in_flight: Mutex<HashMap<CacheKey, Flight>>,
     pub permits: Semaphore,
 }
 
@@ -53,9 +57,15 @@ pub(crate) struct Downloads {
 pub(super) struct DownloadWriter {
     downloads: Arc<Downloads>,
     key: Option<CacheKey>,
+    queued: watch::Sender<bool>,
 }
 
 impl DownloadWriter {
+    /// Only an actual download can satisfy a caller that requested fresh content.
+    pub(super) fn mark_queued(&self) {
+        self.queued.send_replace(true);
+    }
+
     fn unregister(&mut self) -> Vec<Waiter> {
         // Never remove a subsequent writer's registration on drop after publish.
         let Some(key) = self.key.take() else {
@@ -66,7 +76,8 @@ impl DownloadWriter {
             .lock()
             .expect("downloads poisoned")
             .remove(&key)
-            .unwrap_or_default()
+            .expect("writer owns its registration")
+            .waiters
     }
 
     pub(super) fn publish(mut self, result: DownloadResult) {
@@ -92,25 +103,50 @@ impl Default for Downloads {
 }
 
 impl Downloads {
-    /// Only the first caller gets a writer. Background rebuilds need no waiter.
-    pub(super) fn join(
+    pub(super) async fn permit(&self) -> tokio::sync::SemaphorePermit<'_> {
+        self.permits
+            .acquire()
+            .await
+            .expect("download limiter stays open")
+    }
+
+    fn register(
         self: &Arc<Self>,
         key: CacheKey,
         waiter: Option<Waiter>,
-    ) -> Option<DownloadWriter> {
+    ) -> Result<DownloadWriter, watch::Receiver<bool>> {
         let mut in_flight = self.in_flight.lock().expect("downloads poisoned");
         match in_flight.entry(key) {
             Entry::Vacant(entry) => {
                 let key = entry.key().clone();
-                entry.insert(waiter.into_iter().collect());
-                Some(DownloadWriter {
+                let (sender, queued) = watch::channel(false);
+                entry.insert(Flight {
+                    queued,
+                    waiters: waiter.into_iter().collect(),
+                });
+                Ok(DownloadWriter {
                     downloads: self.clone(),
                     key: Some(key),
+                    queued: sender,
                 })
             }
             Entry::Occupied(mut entry) => {
-                entry.get_mut().extend(waiter);
-                None
+                entry.get_mut().waiters.extend(waiter);
+                Err(entry.get().queued.clone())
+            }
+        }
+    }
+
+    /// Wait for admission, not content. If preparation failed or a cache recheck
+    /// satisfied the readers without queuing a download, try to claim the key again.
+    pub(super) async fn join(self: &Arc<Self>, key: CacheKey) -> Option<DownloadWriter> {
+        loop {
+            let mut queued = match self.register(key.clone(), None) {
+                Ok(writer) => return Some(writer),
+                Err(queued) => queued,
+            };
+            if queued.wait_for(|ready| *ready).await.is_ok() {
+                return None;
             }
         }
     }
@@ -120,7 +156,7 @@ impl Downloads {
         key: CacheKey,
     ) -> (Completion, Option<DownloadWriter>) {
         let (sender, receiver) = oneshot::channel();
-        (receiver, self.join(key, Some(sender)))
+        (receiver, self.register(key, Some(sender)).ok())
     }
 }
 
@@ -154,22 +190,44 @@ mod tests {
         }
     }
 
-    #[test]
-    fn rebuilds_join_without_waiters_and_release_the_file_on_drop() {
+    #[tokio::test]
+    async fn joins_wait_only_for_admission_and_share_the_file_with_readers() {
         let downloads = Arc::new(Downloads::default());
-        let key = CacheKey::Rebuild("file".into());
-        let writer = downloads.join(key.clone(), None).unwrap();
-        assert!(downloads.join(key.clone(), None).is_none());
-        assert!(downloads.in_flight.lock().unwrap()[&key].is_empty());
+        let key = CacheKey::File("file".into());
+        let writer = downloads.join(key.clone()).await.unwrap();
+        let mut join = std::pin::pin!(downloads.join(key.clone()));
+        assert!(futures_util::poll!(&mut join).is_pending());
         assert!(
             downloads
-                .join(CacheKey::Rebuild("other".into()), None)
+                .join(CacheKey::File("other".into()))
+                .await
                 .is_some()
         );
-        let (_, fill) = downloads.subscribe(CacheKey::BookFile("file".into()));
-        assert!(fill.is_some());
+        writer.mark_queued();
+        assert!(join.await.is_none());
+        assert!(downloads.join(key.clone()).await.is_none());
+        assert!(downloads.in_flight.lock().unwrap()[&key].waiters.is_empty());
+        let (reader, duplicate) = downloads.subscribe(key.clone());
+        assert!(duplicate.is_none());
         drop(writer);
-        assert!(downloads.join(key, None).is_some());
+        assert!(reader.await.is_err());
+        assert!(downloads.join(key).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_cache_hit_or_cancelled_preparation_does_not_consume_a_fresh_request() {
+        let downloads = Arc::new(Downloads::default());
+        let key = CacheKey::File("file".into());
+        let (reader, writer) = downloads.subscribe(key.clone());
+        let mut first = std::pin::pin!(downloads.join(key.clone()));
+        assert!(futures_util::poll!(&mut first).is_pending());
+        writer.unwrap().publish(Ok(content()));
+        reader.await.unwrap().unwrap();
+        let preparing = first.await.unwrap();
+        let mut second = std::pin::pin!(downloads.join(key));
+        assert!(futures_util::poll!(&mut second).is_pending());
+        drop(preparing);
+        assert!(second.await.is_some());
     }
 
     #[tokio::test]
@@ -186,7 +244,7 @@ mod tests {
         for other in [
             CacheKey::Chapter("file".into(), 1),
             CacheKey::Chapter("other".into(), 0),
-            CacheKey::BookFile("file".into()),
+            CacheKey::File("file".into()),
         ] {
             let (done, other_writer) = downloads.subscribe(other);
             other_writer.unwrap().publish(Ok(content()));
@@ -243,7 +301,7 @@ mod tests {
     #[tokio::test]
     async fn failures_notify_waiters_and_a_new_request_can_start() {
         let downloads = Arc::new(Downloads::default());
-        let key = CacheKey::BookFile("file".into());
+        let key = CacheKey::File("file".into());
         for error in [DownloadError::NotFound, DownloadError::Failed] {
             let (first, writer) = downloads.subscribe(key.clone());
             let (second, duplicate) = downloads.subscribe(key.clone());
@@ -264,7 +322,7 @@ mod tests {
     #[tokio::test]
     async fn whole_book_waiters_select_different_chapters_from_the_same_result() {
         let downloads = Arc::new(Downloads::default());
-        let key = CacheKey::BookFile("file".into());
+        let key = CacheKey::File("file".into());
         let (first, writer) = downloads.subscribe(key.clone());
         let (second, duplicate) = downloads.subscribe(key);
         assert!(duplicate.is_none());

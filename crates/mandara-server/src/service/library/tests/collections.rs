@@ -637,7 +637,7 @@ async fn search_annotations_batch_matches_and_preserve_mixed_result_order() {
 
 #[tokio::test]
 async fn cached_chapters_preserve_plugin_html_without_image_lookups() {
-    let (resources, mut file, _dir) = download_fixture().await;
+    let (resources, file, _dir) = download_fixture().await;
     let library = resources.library();
     library
         .diesel_db
@@ -671,7 +671,11 @@ async fn cached_chapters_preserve_plugin_html_without_image_lookups() {
             .await
             .unwrap();
     }
-    file.chapter_count = 4;
+    diesel::update(schema::book_files::table.find(&file.id))
+        .set(FileChapterCount { chapter_count: 4 })
+        .execute(&mut library.diesel_db.get().await.unwrap())
+        .await
+        .unwrap();
     Library::upsert_chapters(
         &mut library.diesel_db.get().await.unwrap(),
         &file.id,
@@ -684,7 +688,7 @@ async fn cached_chapters_preserve_plugin_html_without_image_lookups() {
     .await
     .unwrap();
     let queries = count_selects(library.diesel_db).await;
-    let result = library.load_book_file(&file).await.unwrap();
+    let result = library.cached_book(&file.id).await.unwrap().unwrap();
     assert_eq!(
         queries.swap(0, Ordering::SeqCst),
         1,
