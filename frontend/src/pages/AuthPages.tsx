@@ -59,7 +59,6 @@ function AuthForm({ mode }: { mode: "login" | "register" }) {
             onChange={(e) => setPassword(e.target.value)}
             autoComplete={isLogin ? "current-password" : "new-password"}
             required
-            minLength={8}
           />
         </label>
         {error && <div className="error">{error}</div>}

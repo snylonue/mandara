@@ -1873,7 +1873,7 @@ components:
           pattern: '^[A-Za-z0-9_-]+$'
         password:
           type: string
-          minLength: 8
+          minLength: 1
 
     AuthResponse:
       type: object

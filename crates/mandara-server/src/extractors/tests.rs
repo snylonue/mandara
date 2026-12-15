@@ -157,6 +157,21 @@ async fn response_json(response: Response) -> Value {
 }
 
 #[tokio::test]
+async fn short_passwords_work_for_registration_and_login() {
+    let f = Fixture::new().await;
+    for (path, password, expected) in [
+        ("/api/auth/register", "", StatusCode::BAD_REQUEST),
+        ("/api/auth/register", "a", StatusCode::OK),
+        ("/api/auth/login", "a", StatusCode::OK),
+        ("/api/auth/login", "b", StatusCode::UNAUTHORIZED),
+    ] {
+        let body = json!({"username": "new-reader", "password": password}).to_string();
+        let response = request(f.app(), "POST", path, None, &body).await;
+        assert_eq!(response.status(), expected, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn plugin_names_are_editable_and_never_used_as_ids() {
     let f = Fixture::with_plugin_file(Some("demo#1.wasm")).await;
     let admin = f.token("admin", Role::Admin);

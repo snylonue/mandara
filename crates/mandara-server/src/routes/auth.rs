@@ -49,10 +49,8 @@ pub async fn register(
         return Err(ApiError::Forbidden);
     }
     let username: Username = req.username.parse()?;
-    if req.password.chars().count() < 8 {
-        return Err(ApiError::bad_request(
-            "password must be at least 8 characters",
-        ));
+    if req.password.is_empty() {
+        return Err(ApiError::bad_request("password must not be empty"));
     }
     let id = uuid::Uuid::new_v4().simple().to_string();
     let hash = st.auth.hash_password(&req.password)?;
