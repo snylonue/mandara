@@ -15,7 +15,7 @@ info:
     files. Each user-wide reading session holds independent progress for
     every file. All authenticated users can read, download, edit, share and
     delete any library item. Reading progress belongs to its user only.
-    Uploads with the obsolete `visibility` field are rejected with 400.
+    Unknown multipart upload fields are ignored.
 
     Protected endpoints authenticate requests before parsing path, query,
     or body data. Missing, invalid, or expired credentials and deleted

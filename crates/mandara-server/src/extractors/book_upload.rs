@@ -48,8 +48,6 @@ impl FromRequest<St> for BookUpload {
                     }
                     upload.file = Some((bytes, filename));
                 }
-                // Never silently publish an upload from a client expecting privacy.
-                Some("visibility") => return Err(BookUploadError::LegacyVisibility),
                 Some("label") => upload.label = field_text(field).await?,
                 Some("book_id") => fields.book_id = Some(field_text(field).await?),
                 Some("plugin_source") => fields.plugin_source = Some(field_text(field).await?),
@@ -116,8 +114,6 @@ pub enum BookUploadError {
     Multipart(#[from] MultipartError),
     #[error("invalid JSON")]
     Json(#[from] serde_json::Error),
-    #[error("visibility is no longer supported; all uploads are shared")]
-    LegacyVisibility,
 }
 
 impl IntoResponse for BookUploadError {

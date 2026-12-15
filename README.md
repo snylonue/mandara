@@ -229,8 +229,7 @@ Copy `.env.example` to `.env` to override defaults.
 and editable by every account on the next server start. Review existing
 accounts and disable open registration before upgrading a trusted library.
 Back up the database and files first: ownership and per-file privacy settings
-are dropped. Upgrade the web client at the same time; requests specifying
-`visibility` are rejected rather than silently publishing an upload.
+are dropped. Upgrade the web client at the same time.
 
 Retained book files, local covers, and chapter images share one immutable
 SHA-256 object store at `files/<first-two-hex>/<sha256>` under

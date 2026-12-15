@@ -339,22 +339,14 @@ async fn file_attachment_uses_the_shared_multipart_extractor() {
         .await;
     let token = f.token("user", Role::User);
     let uri = "/api/books/book/files";
-    for (field, value, error) in [
-        (
-            "visibility",
-            "private",
-            "visibility is no longer supported; all uploads are shared",
-        ),
-        ("ext", "[]", "invalid JSON"),
-        ("ext", "{", "invalid JSON"),
-        ("authors", "{}", "invalid JSON"),
-    ] {
+    for (field, value) in [("ext", "[]"), ("ext", "{"), ("authors", "{}")] {
         let response = post_multipart(&f, uri, &token, &[(field, value)], true).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(response_json(response).await["error"], error);
+        assert_eq!(response_json(response).await["error"], "invalid JSON");
     }
 
-    let response = post_multipart(&f, uri, &token, &[("label", "  另一版本  ")], true).await;
+    let fields = [("visibility", "private"), ("label", "  另一版本  ")];
+    let response = post_multipart(&f, uri, &token, &fields, true).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     let file = response_json(response).await;
     assert_eq!(file["book_id"], "book");
