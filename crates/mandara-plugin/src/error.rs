@@ -6,12 +6,6 @@ pub enum Error {
     Runtime(#[from] anyhow::Error),
     #[error("invalid plugin book entry: {0}")]
     Entry(#[from] BookEntryError),
-    #[error("`{file}` {resource} exceeds the {limit} byte cap")]
-    ContentLimit {
-        file: String,
-        resource: &'static str,
-        limit: usize,
-    },
 }
 
 /// Failures from an image storage implementation, independent of its backend.

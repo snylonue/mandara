@@ -33,9 +33,7 @@ The core plugin extension error accepts a boxed `dyn Error + Send + Sync`.
 The host's `ImageStore` returns `ImageStoreError`, whose backend variant
 retains a boxed `dyn Error + Send + Sync`. Implementations do not expose
 `anyhow` or database-specific errors in the trait signature. The Wasmtime
-import converts failures to runtime traps with context: storage failures and
-size limits return errors, never host panics.
-A failed image write does not consume the call's image budget.
+import converts storage failures to runtime traps with context, not host panics.
 
 ## HTTP and WIT boundaries
 
@@ -71,7 +69,7 @@ semantics or satisfy external callback signatures:
 - Diesel connection setup must wrap a query error in its required connection
   error type; the boxed cause remains available.
 - CSS parser callbacks adapt basic parser errors to grammar errors.
-- HTTP transport classification selects retry/timeout/size/redirect outcomes;
+- HTTP transport classification distinguishes timeouts from other failures;
   invalid URL/request and transport failures retain native errors.
 
 Optional EPUB resources and metadata enrichment remain tolerant: missing or

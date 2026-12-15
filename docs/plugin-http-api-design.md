@@ -2,7 +2,7 @@
 
 Status: **implemented** (owner decision, 2026-08-25:
 "wasm 插件的请求不用检查了，提供联网能力就行" — the host provides
-plain network access with timeout/size caps only). The rest of this
+plain network access with a per-request timeout). The rest of this
  document (book-file acquisition, config-driven base URLs) stands.
 Extends the v2 plugin interface (`crates/mandara-plugin/wit/mandara.wit`,
 `mandara:plugin@0.2.0`). Does **not** replace the
@@ -40,8 +40,7 @@ Goals:
 - Configuration stays the single input channel: URL templates, API keys,
   page sizes are per-instance `config-schema` values, so one wasm file
   serves many sites.
-- Every request is subject to host policy: timeouts, size caps,
-  redirect limits, secret-free logging.
+- Every request is subject to host policy: timeouts and secret-free logging.
 - Book files flow through the existing parser instead of a second,
   plugin-specific storage path.
 
@@ -89,9 +88,9 @@ interface http {
     variant fetch-error {
         invalid-url,              // permanent: invalid HTTP method or URL
         denied(string),           // permanent: host policy rejected the URL
-        redirect-limit(u32),      // permanent: too many redirects
+        redirect-limit(u32),      // reserved for compatibility
         timeout(u64),             // transient: took longer than the cap
-        size-limit(u64),          // permanent: response exceeded the cap
+        size-limit(u64),          // reserved for compatibility
         transport(string),        // transient-if-connect: DNS/TLS/connection
     }
 
@@ -106,7 +105,7 @@ Notes:
 - `timeout-ms`: the plugin asks for a timeout, the host enforces
   `min(requested, MANDARA_PLUGIN_FETCH_TIMEOUT_MS)`.
 - `fetch-error` distinguishes **permanent** (do not retry: bad URL,
-  denied, redirect loop, oversized) from **transient** (retry with
+  denied) from **transient** (retry with
   backoff: timeout, connect failures) errors.
 - Bodies are `list<u8>`; the plugin cheaply re-borrows them as
   `&[u8]` for `serde_json::from_slice` / `rowan`-style parsing, or
@@ -141,9 +140,9 @@ Capabilities gain one entry: `"book-file"`.
 | Concern | Policy |
 |---|---|
 | Scheme | http + https (self-hosted sources are often plain http). |
-| Redirects | Followed up to 5 hops; exceeding the cap is a `redirect-limit` error (not the last response). |
+| Redirects | Followed within the request deadline, without a hop limit. |
 | Timeout | Hard cap `MANDARA_PLUGIN_FETCH_TIMEOUT_MS` (default 30 000). |
-| Size | `MANDARA_PLUGIN_FETCH_MAX_BYTES` (default 64 MiB, aligned with `max_upload_mb`). Oversized responses abort with `size-limit` — no partial data. |
+| Size | The host buffers the complete response without a byte cap. |
 | Secrets | Host logs never include full URLs (only `scheme://host/path`, query/fragment stripped). Plugins should put credentials in config, not URLs. |
 | Execution | `fetch` is synchronous in WIT; Wasmtime suspends the guest while the host awaits the asynchronous HTTP client. |
 
@@ -212,11 +211,10 @@ results (the host logs a sanitized request location).
 
 ## 5. Security review (summary)
 
-1. A compromised plugin gets general outbound access — the host's only
-   caps are timeout, size and redirect count.
+1. A compromised plugin gets general outbound access — each request has a deadline.
 2. No ambient credentials: the host never forwards host cookies to
    plugin requests (only the headers the plugin sets are sent).
-3. Response size caps bound fetched payloads; fuel metering bounds guest
+3. Large response bodies can exhaust memory. Fuel metering bounds guest
    computation without charging network waits. Per-request timeouts bound
    individual HTTP waits, which yield to other tasks.
 4. Logs are query-stripped; API keys live in plugin config (already
@@ -226,7 +224,7 @@ results (the host logs a sanitized request location).
 
 | Phase | Scope | Acceptance |
 |---|---|---|
-| P1 | WIT 0.3.0 (`http` interface + `book-file`), host `fetch` import (async reqwest; timeout/size caps, redirect policy, stripped logging), config knobs; a tiny local test source (e.g. `python3 -m http.server`-style fixture or a mock endpoint in `mandara-server`) | unit tests: timeout, size-limit, redirect-limit, header-strip-on-cross-host; chapter-mode e2e against the mock source |
+| P1 | WIT 0.3.0 (`http` interface + `book-file`), host `fetch` import (async reqwest; timeouts, redirect policy, stripped logging), config knobs; a tiny local test source (e.g. `python3 -m http.server`-style fixture or a mock endpoint in `mandara-server`) | unit tests: timeout, large responses, long redirect chains, header-strip-on-cross-host; chapter-mode e2e against the mock source |
 | P2 | Rewrite `wiki-plugin` against a real public API (e.g. Chinese Wikipedia REST/Action API) and `reader-plugin` chapter-mode against it (or a documented mock); config-driven base-url | e2e: search → materialize → lazy chapters all served from the network source; refresh pulls metadata only |
 | P3 | `get-book-file` export + host file-mode materialization through `mandara-formats::parse` + capability plumbing; `reader-plugin` gains file mode returning a generated epub | e2e: file-mode book materializes with real TOC + sanitized chapters like an upload |
 | P4 | Guard hardening (per-instance QPS token bucket if needed), `docs/plugins.md` rewrite, AGENTS.md progress log | `just` checks green; both patterns documented |

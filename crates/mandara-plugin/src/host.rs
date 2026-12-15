@@ -17,7 +17,7 @@ use tracing::{info, warn};
 use wasmtime::component::{Component, HasSelf, Linker, Resource, ResourceTable};
 use wasmtime::{Config, Engine, Store};
 
-use crate::error::{BookEntryError, Error, ImageStoreError, Result};
+use crate::error::{BookEntryError, ImageStoreError, Result};
 use mandara_core::source::{SourceBook, SourceBookFile, SourceChapter, SourceSeries};
 use wasmtime::error::Context as _;
 
@@ -67,25 +67,9 @@ impl serde::Serialize for Capability {
     }
 }
 
-/// Host caps (design R4 guards).
+/// Pagination limits for catalog searches.
 pub const MAX_SEARCH_LIMIT: u32 = 50;
 pub const MAX_SEARCH_OFFSET: u32 = 10_000;
-pub const MAX_CONTENT_OPTIONS: usize = 10_000;
-pub const MAX_SERIES_BOOKS: usize = 10_000;
-pub const MAX_CONTENT_CHAPTERS: usize = 100_000;
-pub const MAX_CHAPTER_CONTENT_BYTES: usize = 2 * 1024 * 1024;
-/// Whole book files from `get-book-file` are capped at this size (the
-/// http size cap usually kicks in first; this guards non-fetched files).
-pub const MAX_BOOK_FILE_BYTES: usize = 256 * 1024 * 1024;
-
-/// Per-image byte cap for the `store-image` import (a plugin fetching its
-/// own chapter images must not park arbitrarily large blobs).
-pub const MAX_IMAGE_BYTES: usize = 20 * 1024 * 1024;
-/// Per-call total byte cap for `store-image` (a fresh [`CallContext`] per
-/// call makes this accounting free). Roughly a full illustration chapter's
-/// worth of plates.
-pub const MAX_CALL_IMAGE_BYTES: usize = 96 * 1024 * 1024;
-
 /// Per-call guest instruction budget. Host I/O does not consume fuel, so
 /// serial network requests have no aggregate wall-clock deadline. A spinning
 /// guest still traps when it exhausts fuel.
@@ -124,7 +108,6 @@ struct CallContext {
     file: Arc<str>,
     resources: ResourceTable,
     services: HostServices,
-    image_bytes_stored: u64,
 }
 
 impl CallContext {
@@ -135,13 +118,8 @@ impl CallContext {
     }
 
     fn state_error(&self, error: StateStoreError) -> String {
-        match error {
-            StateStoreError::QuotaExceeded => "plugin state quota exceeded".into(),
-            StateStoreError::Backend(error) => {
-                warn!(plugin = %self.log_id, error = %error, "plugin state storage failed");
-                "plugin state storage unavailable".into()
-            }
-        }
+        warn!(plugin = %self.log_id, error = %error, "plugin state storage failed");
+        "plugin state storage unavailable".into()
     }
 }
 
@@ -193,30 +171,12 @@ impl mandara::plugin::store::Host for CallContext {
     }
 
     async fn store_image(&mut self, bytes: Vec<u8>, mime: String) -> wasmtime::Result<String> {
-        if bytes.len() > MAX_IMAGE_BYTES {
-            return Err(Error::ContentLimit {
-                file: self.file.to_string(),
-                resource: "store-image (per-image)",
-                limit: MAX_IMAGE_BYTES,
-            }
-            .into());
-        }
-        if self.image_bytes_stored + bytes.len() as u64 > MAX_CALL_IMAGE_BYTES as u64 {
-            return Err(Error::ContentLimit {
-                file: self.file.to_string(),
-                resource: "store-image (per-call)",
-                limit: MAX_CALL_IMAGE_BYTES,
-            }
-            .into());
-        }
-        let len = bytes.len() as u64;
         let id = self
             .services
             .images
             .store_image(bytes, mime)
             .await
             .with_context(|| format!("`{}` store-image failed", self.file))?;
-        self.image_bytes_stored += len;
         Ok(id)
     }
 }
@@ -226,9 +186,7 @@ impl mandara::plugin::store::Host for CallContext {
 impl mandara::plugin::types::Host for CallContext {}
 
 impl mandara::plugin::http::Host for CallContext {
-    /// The only way a plugin touches the outside world. The full policy
-    /// (timeout/size caps, redirect limit, stripped logging) lives in
-    /// `HttpFetcher`, which suspends the guest while waiting on the network.
+    /// `HttpFetcher` enforces the request deadline and strips secrets from logs.
     async fn fetch(
         &mut self,
         request: mandara::plugin::http::Request,
@@ -259,14 +217,8 @@ impl mandara::plugin::http::Host for CallContext {
             Err(e) => Err(match e {
                 http_fetch::FetchError::InvalidUrl => mandara::plugin::http::FetchError::InvalidUrl,
                 http_fetch::FetchError::Denied(m) => mandara::plugin::http::FetchError::Denied(m),
-                http_fetch::FetchError::RedirectLimit(n) => {
-                    mandara::plugin::http::FetchError::RedirectLimit(n)
-                }
                 http_fetch::FetchError::Timeout(ms) => {
                     mandara::plugin::http::FetchError::Timeout(ms)
-                }
-                http_fetch::FetchError::SizeLimit(n) => {
-                    mandara::plugin::http::FetchError::SizeLimit(n)
                 }
                 http_fetch::FetchError::Transport(m) => {
                     mandara::plugin::http::FetchError::Transport(m.to_string())
@@ -457,7 +409,6 @@ impl PluginRuntime {
                 file: plugin.file.clone(),
                 resources: ResourceTable::new(),
                 services: self.services.clone(),
-                image_bytes_stored: 0,
             },
         );
         store.set_fuel(MAX_CALL_FUEL)?;
@@ -543,8 +494,7 @@ impl PluginRuntime {
         )
     }
 
-    /// Fetch one chapter (`content` capability). Content is capped at
-    /// [`MAX_CHAPTER_CONTENT_BYTES`] per call.
+    /// Fetch one chapter (`content` capability).
     pub async fn get_chapter(
         &self,
         instance: &PluginInstance,
@@ -557,23 +507,11 @@ impl PluginRuntime {
                 .call_get_chapter(&mut store, &config, state, book_id, index)
                 .await,
         )?;
-        match chapter {
-            Some(c) => {
-                if c.content.len() > MAX_CHAPTER_CONTENT_BYTES {
-                    return Err(Error::ContentLimit {
-                        file: instance.file().to_string(),
-                        resource: "chapter",
-                        limit: MAX_CHAPTER_CONTENT_BYTES,
-                    });
-                }
-                Ok(Some(SourceChapter {
-                    title: c.title,
-                    format: c.format,
-                    content: c.content,
-                }))
-            }
-            None => Ok(None),
-        }
+        Ok(chapter.map(|c| SourceChapter {
+            title: c.title,
+            format: c.format,
+            content: c.content,
+        }))
     }
 
     /// Enumerate independent content choices without downloading their bodies.
@@ -583,22 +521,11 @@ impl PluginRuntime {
         reference: &str,
     ) -> Result<Option<Vec<ContentOption>>> {
         let (mut store, bindings, config, state) = self.instantiate_with_state(instance).await?;
-        let options = instance.compiled().call_result(
+        instance.compiled().call_result(
             bindings
                 .call_list_content(&mut store, &config, state, reference)
                 .await,
-        )?;
-        if options
-            .as_ref()
-            .is_some_and(|items| items.len() > MAX_CONTENT_OPTIONS)
-        {
-            return Err(Error::ContentLimit {
-                file: instance.file().to_string(),
-                resource: "content options",
-                limit: MAX_CONTENT_OPTIONS,
-            });
-        }
-        Ok(options)
+        )
     }
 
     /// Content identity, loading and chapter declarations from one plugin call.
@@ -613,15 +540,6 @@ impl PluginRuntime {
                 .call_get_content(&mut store, &config, state, content_id)
                 .await,
         )?;
-        if let Some(content) = &content
-            && content.chapters.len() > MAX_CONTENT_CHAPTERS
-        {
-            return Err(Error::ContentLimit {
-                file: instance.file().to_string(),
-                resource: "content chapters",
-                limit: MAX_CONTENT_CHAPTERS,
-            });
-        }
         Ok(content.map(Into::into))
     }
 
@@ -639,9 +557,6 @@ impl PluginRuntime {
         )?;
         if let Some(series) = &result {
             SourceSeries::try_from(series.series.clone())?;
-            if series.books.len() > MAX_SERIES_BOOKS {
-                return Err(BookEntryError::Identity("series member limit exceeded".into()).into());
-            }
             let mut ids = std::collections::HashSet::new();
             for book in &series.books {
                 SourceBook::try_from(book.clone())?;
@@ -659,7 +574,6 @@ impl PluginRuntime {
     }
 
     /// Fetch a whole content file. `None` means content is unavailable.
-    /// Bytes are capped at [`MAX_BOOK_FILE_BYTES`].
     pub async fn get_book_file(
         &self,
         instance: &PluginInstance,
@@ -671,23 +585,11 @@ impl PluginRuntime {
                 .call_get_book_file(&mut store, &config, state, book_id)
                 .await,
         )?;
-        match file {
-            Some(f) => {
-                if f.bytes.len() > MAX_BOOK_FILE_BYTES {
-                    return Err(Error::ContentLimit {
-                        file: instance.file().to_string(),
-                        resource: "book file",
-                        limit: MAX_BOOK_FILE_BYTES,
-                    });
-                }
-                Ok(Some(SourceBookFile {
-                    filename: f.filename,
-                    mime: f.mime,
-                    bytes: f.bytes,
-                }))
-            }
-            None => Ok(None),
-        }
+        Ok(file.map(|f| SourceBookFile {
+            filename: f.filename,
+            mime: f.mime,
+            bytes: f.bytes,
+        }))
     }
 }
 

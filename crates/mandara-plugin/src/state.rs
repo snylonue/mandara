@@ -1,12 +1,7 @@
 //! Instance-scoped storage behind the borrowed state resource.
 
-pub const MAX_STATE_ENTRIES: usize = 4096;
-pub const MAX_STATE_BYTES: usize = 16 * 1024 * 1024;
-
 #[derive(Debug, thiserror::Error)]
 pub enum StateStoreError {
-    #[error("plugin state quota exceeded")]
-    QuotaExceeded,
     #[error("plugin state backend failed: {0:#}")]
     Backend(#[from] anyhow::Error),
 }

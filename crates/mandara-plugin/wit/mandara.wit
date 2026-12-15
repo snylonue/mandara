@@ -193,9 +193,7 @@ interface store {
     /// — that exact form is the canonical reference every producer
     /// (plugins and epub upload ingest) converges on.
     ///
-    /// Per-image and per-call byte budgets are host caps; exceeding them
-    /// traps the call. Fails (traps) when the store cannot persist the
-    /// bytes.
+    /// Traps when the store cannot persist the bytes.
     store-image: func(bytes: list<u8>, mime: string) -> string;
 
     /// Host-owned instance state, borrowed for the duration of a business call.
@@ -213,8 +211,8 @@ interface store {
 
 /// Outbound HTTP (see docs/plugin-http-api-design.md §3.1).
 ///
-/// This is the only network access a plugin gets. The host caps timeout,
-/// response size and redirect count. The plugin decides what an
+/// This is the only network access a plugin gets. One request timeout covers
+/// redirects and the response body. The plugin decides what an
 /// application-level status (404, ...) means: `fetch` only fails on
 /// transport-level problems.
 interface http {
@@ -256,11 +254,11 @@ interface http {
         invalid-url,
         /// Permanent: host policy rejected the URL/scheme/address.
         denied(string),
-        /// Permanent: too many redirect hops (host cap).
+        /// Reserved for compatibility; not emitted by this host.
         redirect-limit(u32),
         /// Transient: took longer than the (capped) timeout.
         timeout(u64),
-        /// Permanent: response exceeded the size cap (no partial data).
+        /// Reserved for compatibility; not emitted by this host.
         size-limit(u64),
         /// Transient-if-connect: DNS/TLS/connection problem.
         transport(string),

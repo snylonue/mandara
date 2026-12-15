@@ -53,9 +53,7 @@ bytes to the store and reference them by id.
 **Producers**
 
 1. *Plugins* — new WIT import (v6): `store.store-image(bytes, mime)
-   -> string` under the existing per-call budget (epoch deadline already
-   covers the extra http.fetch round-trips); host caps per-image/per-call
-   byte totals via env (`MANDARA_PLUGIN_IMAGE_MAX_BYTES`, …). The plugin
+   -> string`. The plugin
    downloads via `http.fetch` itself (its own retry/referer policy, e.g.
    wenku8 CDN), calls `store-image`, embeds the returned `/api/images/{id}`
    ref. Duplicate bytes return the same id.

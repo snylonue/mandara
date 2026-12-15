@@ -97,13 +97,13 @@ struct UnavailableState;
 #[async_trait::async_trait]
 impl StateStore for UnavailableState {
     async fn get(&self, _: &str) -> Result<Option<Vec<u8>>, StateStoreError> {
-        Err(StateStoreError::QuotaExceeded)
+        Err(anyhow::anyhow!("storage unavailable").into())
     }
     async fn set(&self, _: &str, _: &[u8]) -> Result<(), StateStoreError> {
-        Err(StateStoreError::QuotaExceeded)
+        Err(anyhow::anyhow!("storage unavailable").into())
     }
     async fn delete(&self, _: &str) -> Result<bool, StateStoreError> {
-        Err(StateStoreError::QuotaExceeded)
+        Err(anyhow::anyhow!("storage unavailable").into())
     }
 }
 

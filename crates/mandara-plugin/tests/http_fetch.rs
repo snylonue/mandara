@@ -1,5 +1,5 @@
 //! Behavioral tests for the plugin `fetch` implementation: statuses,
-//! headers, bodies, redirects, timeout and size caps. There is no
+//! headers, bodies, redirects and timeouts. There is no
 //! destination policy to test — the host provides plain network access.
 
 use std::time::Duration;
@@ -67,8 +67,15 @@ fn router() -> Box<common::HttpHandler> {
                 ),
                 "/status/404" => (404, vec![], b"not found".to_vec()),
                 "/status/500" => (500, vec![], b"boom".to_vec()),
-                "/redirect" => (302, vec![("Location".into(), "/hello".into())], Vec::new()),
-                "/loop" => (302, vec![("Location".into(), "/loop".into())], Vec::new()),
+                "/redirect" => {
+                    let hops: u32 = query.parse().unwrap();
+                    let next = if hops == 1 {
+                        "/hello".into()
+                    } else {
+                        format!("/redirect?{}", hops - 1)
+                    };
+                    (302, vec![("Location".into(), next)], vec![])
+                }
                 "/echo" => {
                     // Reflect method, headers and body as JSON, so tests can
                     // assert exactly what the host forwarded.
@@ -180,10 +187,7 @@ async fn malformed_and_unsupported_urls_are_rejected() {
 #[tokio::test]
 async fn slow_source_hits_the_timeout_cap() {
     let server = common::MockServer::start(router());
-    let p = FetchPolicy {
-        timeout_ms: 300,
-        max_bytes: 64 * 1024 * 1024,
-    };
+    let p = FetchPolicy { timeout_ms: 300 };
     let err = fetch(
         p,
         FetchRequest {
@@ -232,31 +236,17 @@ async fn requested_timeout_covers_a_stalled_response_body() {
 }
 
 #[tokio::test]
-async fn oversized_response_aborts_with_size_limit() {
+async fn response_body_can_exceed_the_former_default_limit() {
     let server = common::MockServer::start(router());
-    let p = FetchPolicy {
-        timeout_ms: 5_000,
-        max_bytes: 10,
-    };
-    let err = fetch(
-        p,
-        FetchRequest {
-            method: "GET".into(),
-            url: server.url("/big?n=100"),
-            headers: vec![],
-            body: None,
-            timeout_ms: None,
-        },
-    )
-    .await
-    .expect_err("must hit the size cap");
-    assert!(matches!(err, FetchError::SizeLimit(10)));
+    let size = 64 * 1024 * 1024 + 1;
+    let response = get(&server.url(&format!("/big?n={size}"))).await.unwrap();
+    assert_eq!(response.body.len(), size);
 }
 
 #[tokio::test]
 async fn redirect_chains_are_followed_and_reported() {
     let server = common::MockServer::start(router());
-    let resp = get(&server.url("/redirect"))
+    let resp = get(&server.url("/redirect?12"))
         .await
         .expect("redirects followed");
     assert_eq!(resp.body, b"hello world");
@@ -287,13 +277,4 @@ async fn cross_origin_redirects_do_not_forward_credentials() {
     for header in ["authorization", "cookie"] {
         assert!(echoed.get(header).is_none(), "{header} was forwarded");
     }
-}
-
-#[tokio::test]
-async fn redirect_loops_hit_the_hop_limit() {
-    let server = common::MockServer::start(router());
-    let err = get(&server.url("/loop"))
-        .await
-        .expect_err("redirect loop must hit the limit");
-    assert!(matches!(err, FetchError::RedirectLimit(5)));
 }

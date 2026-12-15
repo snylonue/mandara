@@ -74,15 +74,8 @@ async fn main() -> anyhow::Result<()> {
         return Ok(());
     }
 
-    // Operational caps of every plugin's `fetch` import
-    // (MANDARA_PLUGIN_FETCH_* env vars). Plugins get plain network access;
-    // Wasmtime suspends their execution while the async client waits.
     let fetch_policy = FetchPolicy::from_env();
-    tracing::info!(
-        timeout_ms = fetch_policy.timeout_ms,
-        max_bytes = fetch_policy.max_bytes,
-        "plugin fetch caps"
-    );
+    tracing::info!(timeout_ms = fetch_policy.timeout_ms, "plugin fetch timeout");
 
     // Load wasm plugins (the wasmtime engine needs no async runtime).
     let runtime = Arc::new(PluginRuntime::new(fetch_policy, images.clone())?);

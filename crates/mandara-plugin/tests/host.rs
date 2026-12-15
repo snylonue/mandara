@@ -145,14 +145,10 @@ async fn borrowed_state_delegates_key_and_value_policy() {
     assert_eq!(store.0.lock().unwrap()["key"].len(), 256 * 1024 + 1);
 }
 
-struct FailingState(bool);
+struct FailingState;
 impl FailingState {
     fn error(&self) -> mandara_plugin::StateStoreError {
-        if self.0 {
-            mandara_plugin::StateStoreError::QuotaExceeded
-        } else {
-            anyhow::anyhow!("private backend failure details").into()
-        }
+        anyhow::anyhow!("private backend failure details").into()
     }
 }
 #[async_trait::async_trait]
@@ -169,23 +165,21 @@ impl mandara_plugin::StateStore for FailingState {
 }
 
 #[tokio::test]
-async fn state_backend_errors_are_redacted_and_quota_is_reported() {
+async fn state_backend_errors_are_redacted() {
     let (runtime, compiled) = compile(FetchPolicy::default());
-    for (quota, message) in [(false, "storage unavailable"), (true, "quota exceeded")] {
-        let plugin = runtime
-            .instance(
-                "test",
-                compiled.clone(),
-                serde_json::json!({}),
-                Arc::new(FailingState(quota)),
-            )
-            .unwrap();
-        for operation in [0, 1, 2] {
-            let result = state_probe(&runtime, &plugin, "key", operation, "value").await;
-            assert!(result.starts_with("Err("));
-            assert!(result.contains(message));
-            assert!(!result.contains("private backend"));
-        }
+    let plugin = runtime
+        .instance(
+            "test",
+            compiled,
+            serde_json::json!({}),
+            Arc::new(FailingState),
+        )
+        .unwrap();
+    for operation in [0, 1, 2] {
+        let result = state_probe(&runtime, &plugin, "key", operation, "value").await;
+        assert!(result.starts_with("Err("));
+        assert!(result.contains("storage unavailable"));
+        assert!(!result.contains("private backend"));
     }
 }
 
@@ -575,10 +569,7 @@ async fn declared_bodies_preserve_absence_and_empty_content() {
 #[tokio::test]
 async fn runaway_plugin_yields_to_other_calls_and_is_trapped_by_fuel() {
     // Guest computation is bounded independently of the HTTP timeout.
-    let (runtime, compiled) = compile(FetchPolicy {
-        timeout_ms: 100,
-        ..FetchPolicy::default()
-    });
+    let (runtime, compiled) = compile(FetchPolicy { timeout_ms: 100 });
     let plugin = runtime
         .instance("spin", compiled, serde_json::json!({}), state())
         .unwrap();

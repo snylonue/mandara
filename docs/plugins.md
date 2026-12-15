@@ -3,7 +3,7 @@
 Mandara's wasm plugin system lets users provide custom book and metadata
 sources. Plugins run as **WebAssembly components** inside the host sandbox
 (wasmtime): network access is available only through the host's
-`http.fetch` import, with timeout/size caps. Host imports also provide
+`http.fetch` import, with a per-request timeout. Host imports also provide
 instance-scoped persistent state and content-addressed image storage.
 No WASI, no filesystem, no ambient network.
 
@@ -50,7 +50,7 @@ corresponding state entry to refresh an image whose upstream bytes changed.
 The Rust host separates four lifetimes:
 
 - `PluginRuntime` owns one shared Wasmtime engine/linker, an asynchronous HTTP
-  client and its limits, and the shared image store.
+  client and its timeout policy, and the shared image store.
 - `CompiledPlugin` contains only a file identity and compiled component.
   `PluginRuntime::load_dir` scans files and `compile` compiles their bytes;
   neither executes guest exports.
@@ -58,8 +58,8 @@ The Rust host separates four lifetimes:
   and its state store, but does not retain the executor or host services.
   The server restores these objects at startup and publishes new instances
   only after inserting their registration.
-- `CallContext` holds a per-call resource table, log identity, shared HTTP and
-  image services, and per-call image accounting. Only business calls put the
+- `CallContext` holds a per-call resource table, log identity, and shared HTTP
+  and image services. Only business calls put the
   instance's state-store handle into the table. The guest borrows that handle
   for one call; dropping the call store releases it, not the persisted values.
 
@@ -108,12 +108,10 @@ still-running calls cannot recreate state for a deleted instance.
   `get` followed by `set` is **not** an atomic read/modify/write operation.
 - No TTL, revisions, CAS, or automatic invalidation. Plugins choose their
   own keys and serialization and explicitly overwrite/delete stale data.
-- Keys are arbitrary strings, including empty strings. The server's SQLite
-  `StateStore` limits values to 256 KiB, and each instance to 4096 keys and
-  16 MiB of key + value bytes. Storage implementations enforce their own
-  quotas; the Wasm host does not impose a value size limit.
-  A failed or over-quota write preserves the previous value.
-- Validation, quota, and storage errors are `Err(string)`, not guest traps.
+- Keys are arbitrary strings, including empty strings. The server imposes no
+  per-value or per-instance storage quota. A failed write preserves the
+  previous value.
+- Storage errors are `Err(string)`, not guest traps.
 
 Rust guest example (pass `state` from a business export to the helper):
 
@@ -350,10 +348,8 @@ attach a JSON object with catalog-style fields to every `book-entry`
   merge per-key on top of what the source produced; refresh replaces it
   wholesale.
 
-Host caps: `search-books` limit ≤ 50 / offset ≤ 10 000 (400 beyond);
-10 000 content options or series members and 100 000 chapter declarations per response;
-chapter content ≤ 2 MiB per call; book files ≤ 256 MiB (the http size cap
-usually applies first). Guest computation is bounded by 1 billion Wasmtime
+The search API accepts `limit` 1–50 and `offset` 0–10 000 (400 otherwise).
+Guest computation is bounded by 1 billion Wasmtime
 fuel units per call; a runaway guest traps when its fuel is exhausted. Host
 I/O does not consume fuel, and calls have **no aggregate wall-clock
 deadline**. `MANDARA_PLUGIN_FETCH_TIMEOUT_MS` (default 30 s) caps each
@@ -411,8 +407,7 @@ interface store {
 }
 ```
 
-Caps: 20 MiB per image, 96 MiB per call; exceeding them traps. A failed
-download should fall back to the remote URL (degraded rendering, retried
+A failed download should fall back to the remote URL (degraded rendering, retried
 on the next rebuild) — see the wenku8 plugin.
 
 The host records intrinsic dimensions (PNG/GIF/JPEG/WebP headers) as image
@@ -435,8 +430,8 @@ return before fetching the next image or returning the chapter.
 provides plain network access — any host, http or https; the plugin
 decides what a status means (4xx/5xx are plain `response`s, not errors):
 
-- **Redirects**: at most 5 hops, curl-style method downgrade on 301–303;
-  exceeding the cap is a `redirect-limit` error (not the last response).
+- **Redirects**: followed within the request deadline, without a hop count
+  limit. Method downgrade on 301–303 follows curl conventions.
 - **Timeout**: overall deadline = `min(requested,
   MANDARA_PLUGIN_FETCH_TIMEOUT_MS)` (default 30 s), including redirects and
   reading the response body.
@@ -444,9 +439,8 @@ decides what a status means (4xx/5xx are plain `response`s, not errors):
   (`ALL_PROXY` / `HTTPS_PROXY` / `HTTP_PROXY`, lowercase variants too);
   hosts in `NO_PROXY` connect directly. Useful where the server has no
   direct internet route.
-- **Size**: response bodies are capped
-  (`MANDARA_PLUGIN_FETCH_MAX_BYTES`, default 64 MiB); oversized
-  responses abort with `size-limit` and no partial data.
+- **Size**: the host buffers the full response in memory without a byte cap.
+  `size-limit` and `redirect-limit` remain in WIT for compatibility only.
 - **No ambient credentials**: the host does not attach its own cookies or
   origin credentials. Plugin-supplied `Host`, `Content-Length`,
   `Transfer-Encoding`, and `Connection` headers are ignored. `Authorization`
@@ -454,7 +448,7 @@ decides what a status means (4xx/5xx are plain `response`s, not errors):
   credentials, query strings, and fragments.
 
 Error handling (docs §4.3): `fetch-error` distinguishes **permanent**
-(`invalid-url`, `denied`, `redirect-limit`, `size-limit` — don't retry)
+(`invalid-url`, `denied` — don't retry)
 from **transient** (`timeout`, `transport` — retry once or twice, or
 return `none`/empty and let the user retrigger via refresh /
 materialize). A typical guest request:

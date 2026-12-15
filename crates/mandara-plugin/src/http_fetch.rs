@@ -1,9 +1,8 @@
 //! Outbound HTTP for plugins.
 //!
-//! The shared async client honors proxy environment variables and follows at
-//! most five redirects. A per-request deadline covers redirects and the body;
-//! the body is streamed into a size-capped buffer. HTTP error statuses are
-//! returned unchanged. Logs omit URL credentials, query strings and fragments.
+//! The shared async client honors proxy environment variables. One deadline
+//! covers all redirects and the full response body. Logs omit URL credentials,
+//! query strings and fragments.
 
 use std::time::Duration;
 
@@ -11,46 +10,28 @@ use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{Client, Method, Url};
 use tracing::{info, warn};
 
-/// Maximum number of redirect hops per `fetch` call.
-pub const MAX_REDIRECTS: u32 = 5;
-
-/// Operational caps for plugin `fetch` calls (timeout/size only).
+/// Timeout policy for plugin `fetch` calls.
 #[derive(Debug, Clone, Copy)]
 pub struct FetchPolicy {
     /// Hard overall timeout per `fetch` call (ms). The plugin's requested
     /// timeout is clamped to this.
     pub timeout_ms: u64,
-    /// Response body size cap (bytes). Oversized responses are aborted
-    /// with `FetchError::SizeLimit` — no partial data is returned.
-    pub max_bytes: u64,
 }
 
 impl Default for FetchPolicy {
     fn default() -> Self {
-        FetchPolicy {
-            timeout_ms: 30_000,
-            max_bytes: 64 * 1024 * 1024,
-        }
+        Self { timeout_ms: 30_000 }
     }
 }
 
 impl FetchPolicy {
-    /// Read the caps from the standard environment variables:
-    ///
-    /// - `MANDARA_PLUGIN_FETCH_TIMEOUT_MS` — hard timeout cap
-    ///   (default 30 000).
-    /// - `MANDARA_PLUGIN_FETCH_MAX_BYTES` — response size cap
-    ///   (default 64 MiB, aligned with `MANDARA_MAX_UPLOAD_MB`).
+    /// Read the per-request deadline from the environment.
     pub fn from_env() -> Self {
-        let parse = |name: &str, default: u64| -> u64 {
-            std::env::var(name)
+        Self {
+            timeout_ms: std::env::var("MANDARA_PLUGIN_FETCH_TIMEOUT_MS")
                 .ok()
                 .and_then(|v| v.trim().parse().ok())
-                .unwrap_or(default)
-        };
-        FetchPolicy {
-            timeout_ms: parse("MANDARA_PLUGIN_FETCH_TIMEOUT_MS", 30_000),
-            max_bytes: parse("MANDARA_PLUGIN_FETCH_MAX_BYTES", 64 * 1024 * 1024),
+                .unwrap_or_else(|| Self::default().timeout_ms),
         }
     }
 }
@@ -88,15 +69,9 @@ pub enum FetchError {
     /// kept for WIT compat.
     #[error("request denied: {0}")]
     Denied(String),
-    /// Permanent: too many redirect hops.
-    #[error("redirect limit exceeded: {0}")]
-    RedirectLimit(u32),
     /// Transient: the call exceeded its (capped) timeout.
     #[error("request timed out after {0} ms")]
     Timeout(u64),
-    /// Permanent: response exceeded the size cap.
-    #[error("response exceeds the {0} byte size cap")]
-    SizeLimit(u64),
     /// Transient-if-connect: DNS/TLS/connection problem.
     #[error("transport error: {0}")]
     Transport(#[source] reqwest::Error),
@@ -111,7 +86,7 @@ fn is_host_managed_header(name: &str) -> bool {
     )
 }
 
-/// Shared async client and operational limits for the `http.fetch` import.
+/// Shared async client for the `http.fetch` import.
 #[derive(Clone)]
 pub struct HttpFetcher {
     client: Client,
@@ -121,7 +96,10 @@ pub struct HttpFetcher {
 impl HttpFetcher {
     pub fn new(policy: FetchPolicy) -> Result<Self, reqwest::Error> {
         let client = Client::builder()
-            .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS as usize))
+            // Replace reqwest's default hop limit; the request deadline still applies.
+            .redirect(reqwest::redirect::Policy::custom(|attempt| {
+                attempt.follow()
+            }))
             .build()?;
         Ok(Self { client, policy })
     }
@@ -184,19 +162,13 @@ impl HttpFetcher {
         let transport_error = |e: reqwest::Error| {
             if e.is_timeout() {
                 FetchError::Timeout(timeout_ms)
-            } else if e.is_redirect() {
-                FetchError::RedirectLimit(MAX_REDIRECTS)
             } else {
                 FetchError::Transport(e.without_url())
             }
         };
         let mut response = request.send().await.map_err(transport_error)?;
-        let max_bytes = self.policy.max_bytes;
         let mut body = Vec::new();
         while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
-            if chunk.len() as u64 > max_bytes.saturating_sub(body.len() as u64) {
-                return Err(FetchError::SizeLimit(max_bytes));
-            }
             body.extend_from_slice(&chunk);
         }
         Ok(FetchResponse {

@@ -638,7 +638,7 @@ fn store_image_figure(config: &[ConfigValue], state: &State, url: &str) -> Optio
         &format!("/api/images/{id}"),
         imagesize::blob_size(&body).ok(),
     );
-    // Cache only successfully stored images; quota/backend errors are non-fatal.
+    // Cache only successfully stored images; cache write errors are non-fatal.
     if state.set(&key, html.as_bytes()).is_err() {
         mandara::plugin::store::log("Wenku8 image cache write failed");
     }

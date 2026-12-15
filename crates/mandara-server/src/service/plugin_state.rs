@@ -3,8 +3,7 @@
 use std::sync::Arc;
 
 use diesel::{ExpressionMethods, OptionalExtension, QueryDsl};
-use diesel_async::{AsyncConnection, RunQueryDsl};
-use mandara_plugin::state::{MAX_STATE_BYTES, MAX_STATE_ENTRIES};
+use diesel_async::RunQueryDsl;
 use mandara_plugin::{StateStore, StateStoreError};
 
 use crate::db::DieselDb;
@@ -17,8 +16,6 @@ pub(super) struct DbPluginState {
 }
 
 impl DbPluginState {
-    const MAX_STATE_VALUE_BYTES: usize = 256 * 1024;
-
     pub(super) fn new(db: DieselDb, instance: String) -> Arc<Self> {
         Arc::new(Self { db, instance })
     }
@@ -38,11 +35,7 @@ impl DbPluginState {
         tokio::spawn(operation)
             .await
             .map_err(|error| StateStoreError::Backend(error.into()))?
-            .map_err(|error| {
-                error
-                    .downcast::<StateStoreError>()
-                    .unwrap_or_else(StateStoreError::Backend)
-            })
+            .map_err(StateStoreError::from)
     }
 }
 
@@ -62,42 +55,20 @@ impl StateStore for DbPluginState {
     }
 
     async fn set(&self, key: &str, value: &[u8]) -> Result<(), StateStoreError> {
-        if value.len() > Self::MAX_STATE_VALUE_BYTES {
-            return Err(StateStoreError::QuotaExceeded);
-        }
         let value = value.to_vec();
         self.run(key, move |db, instance, key| async move {
-            let mut conn = db.get().await?;
-            conn.transaction::<_, anyhow::Error, _>(async |conn| {
-                // Write first to acquire SQLite's writer lock before checking
-                // quotas. A rejected write rolls back, preserving the old value.
-                diesel::insert_into(plugin_state::table)
-                    .values((
-                        plugin_state::instance_id.eq(&instance),
-                        plugin_state::key.eq(&key),
-                        plugin_state::value.eq(&value),
-                    ))
-                    .on_conflict((plugin_state::instance_id, plugin_state::key))
-                    .do_update()
-                    .set(plugin_state::value.eq(&value))
-                    .execute(&mut *conn)
-                    .await?;
-                let (count, bytes): (i64, i64) = plugin_state::table
-                    .filter(plugin_state::instance_id.eq(&instance))
-                    .select((
-                        diesel::dsl::count_star(),
-                        diesel::dsl::sql::<diesel::sql_types::BigInt>(
-                            "coalesce(sum(length(CAST(key AS BLOB)) + length(value)), 0)",
-                        ),
-                    ))
-                    .first(conn)
-                    .await?;
-                if count > MAX_STATE_ENTRIES as i64 || bytes > MAX_STATE_BYTES as i64 {
-                    return Err(StateStoreError::QuotaExceeded.into());
-                }
-                Ok(())
-            })
-            .await
+            diesel::insert_into(plugin_state::table)
+                .values((
+                    plugin_state::instance_id.eq(&instance),
+                    plugin_state::key.eq(&key),
+                    plugin_state::value.eq(&value),
+                ))
+                .on_conflict((plugin_state::instance_id, plugin_state::key))
+                .do_update()
+                .set(plugin_state::value.eq(diesel::upsert::excluded(plugin_state::value)))
+                .execute(&mut db.get().await?)
+                .await?;
+            Ok(())
         })
         .await
     }
@@ -163,82 +134,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn value_size_limit_is_enforced_by_sqlite_store() {
+    async fn state_accepts_large_values_and_many_entries() {
         let (_dir, db) = fixture().await;
         let state = DbPluginState::new(db.clone(), "first".into());
-        let bytes = vec![1; DbPluginState::MAX_STATE_VALUE_BYTES];
-        state.set("key", &bytes).await.unwrap();
-        let oversized = vec![2; DbPluginState::MAX_STATE_VALUE_BYTES + 1];
-        for key in ["key", "missing"] {
-            assert!(matches!(
-                state.set(key, &oversized).await,
-                Err(StateStoreError::QuotaExceeded)
-            ));
-        }
-        assert_eq!(state.get("key").await.unwrap(), Some(bytes));
-        assert_eq!(state.get("missing").await.unwrap(), None);
-        drop(db);
-    }
-
-    #[tokio::test]
-    async fn quotas_rollback_and_delete_reclaims_space() {
-        let (_dir, db) = fixture().await;
-        let first = DbPluginState::new(db.clone(), "first".into());
-        let large = vec![1; DbPluginState::MAX_STATE_VALUE_BYTES];
-        for i in 0..63 {
-            first.set(&format!("bulk:{i}"), &large).await.unwrap();
-        }
-        first.set("keep", &[7]).await.unwrap();
-        assert!(matches!(
-            first.set("keep", &large).await,
-            Err(StateStoreError::QuotaExceeded)
-        ));
-        assert_eq!(first.get("keep").await.unwrap(), Some(vec![7]));
-        assert!(matches!(
-            first.set("extra", &large).await,
-            Err(StateStoreError::QuotaExceeded)
-        ));
-        assert_eq!(first.get("extra").await.unwrap(), None);
-        assert!(first.delete("bulk:0").await.unwrap());
-        first.set("keep", &large).await.unwrap();
-        let mut conn = db.get().await.unwrap();
-        let sql: String = (0..MAX_STATE_ENTRIES)
-            .map(|i| format!("INSERT INTO plugin_state VALUES('second','key:{i}',X'');"))
-            .collect();
-        conn.batch_execute(&sql).await.unwrap();
-        drop(conn);
-        let second = DbPluginState::new(db.clone(), "second".into());
-        assert!(matches!(
-            second.set("one-too-many", &[]).await,
-            Err(StateStoreError::QuotaExceeded)
-        ));
-        assert_eq!(second.get("one-too-many").await.unwrap(), None);
-        second.set("key:0", &[2]).await.unwrap();
-        assert!(second.delete("key:1").await.unwrap());
-        second.set("one-too-many", &[]).await.unwrap();
-        drop(db);
-    }
-
-    #[tokio::test]
-    async fn concurrent_writes_do_not_overshoot_quota() {
-        let (_dir, db) = fixture().await;
-        let state = DbPluginState::new(db.clone(), "first".into());
-        let bytes = vec![0; DbPluginState::MAX_STATE_VALUE_BYTES];
-        for i in 0..62 {
-            state.set(&format!("seed:{i}"), &bytes).await.unwrap();
-        }
-        let results = tokio::join!(state.set("race:a", &bytes), state.set("race:b", &bytes));
-        let mut successes = 0;
-        for result in [results.0, results.1] {
-            match result {
-                Ok(()) => successes += 1,
-                Err(StateStoreError::QuotaExceeded) => {}
-                other => panic!("unexpected write result: {other:?}"),
-            }
-        }
-        assert_eq!(successes, 1);
-        drop(state);
-        drop(db);
+        db.get()
+            .await
+            .unwrap()
+            .batch_execute(
+                "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 4096)
+             INSERT INTO plugin_state SELECT 'first', 'key:' || i, zeroblob(4096) FROM n;",
+            )
+            .await
+            .unwrap();
+        let bytes = vec![42; 256 * 1024 + 1];
+        state.set("extra", &bytes).await.unwrap();
+        assert_eq!(state.get("extra").await.unwrap(), Some(bytes));
     }
 
     struct NoImages;
