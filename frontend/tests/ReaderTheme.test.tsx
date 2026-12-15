@@ -24,6 +24,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// Switch reading palettes in both formats under both app themes and check the actual foreground and background.
 it.each(["light", "dark"].flatMap((appTheme) =>
   ["text", "epub"].map((format) => ({ appTheme, format })),
 ))("keeps $format reading backgrounds consistent and independent from the $appTheme app theme", async ({ appTheme, format }) => {

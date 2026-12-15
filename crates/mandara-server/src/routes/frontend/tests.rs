@@ -95,10 +95,9 @@ fn changed(bytes: &[u8]) -> Vec<u8> {
     other
 }
 
+/// Identical bytes share an ETag across paths and metadata changes; a one-byte edit invalidates it.
 #[tokio::test]
 async fn validator_binds_selected_bytes() {
-    // Entity-tags are opaque. Equal bytes must have equal tags across locations
-    // and metadata; a one-byte edit must not validate against the old bytes.
     for bytes in payloads() {
         let other = changed(&bytes);
         let dir = tempdir("mandara-frontend-identity-");
@@ -157,6 +156,8 @@ async fn validator_binds_selected_bytes() {
     }
 }
 
+/// Check conditional request precedence and the status, headers
+/// and body sent for each validator outcome.
 #[tokio::test]
 async fn conditional_responses_follow_the_decision_table() {
     for bytes in payloads() {
@@ -254,6 +255,7 @@ async fn conditional_responses_follow_the_decision_table() {
     }
 }
 
+/// Building a new snapshot must not change the bytes or validators served by an earlier router.
 #[tokio::test]
 async fn snapshots_do_not_share_mutable_state() {
     // Two generations must retain their own representation, even before their
@@ -284,6 +286,7 @@ async fn snapshots_do_not_share_mutable_state() {
     }
 }
 
+/// An asset error cannot become a successful cache validation against the application shell.
 #[tokio::test]
 async fn errors_are_not_validated_as_the_fallback_document() {
     let index = b"entry document, not the missing resource";
@@ -313,6 +316,7 @@ async fn errors_are_not_validated_as_the_fallback_document() {
     assert!(!missing.headers.contains_key(header::ETAG));
 }
 
+/// Path normalization must not allow requests to reach files outside the served tree.
 #[tokio::test]
 async fn paths_cannot_escape_the_served_namespace() {
     let parent = tempdir("mandara-frontend-paths-");
@@ -339,6 +343,7 @@ async fn paths_cannot_escape_the_served_namespace() {
     }
 }
 
+/// Symlinks must not expose content outside the configured frontend namespace.
 #[cfg(unix)]
 #[tokio::test]
 async fn symlinks_preserve_the_namespace_boundary() {
@@ -386,6 +391,7 @@ async fn symlinks_preserve_the_namespace_boundary() {
     }
 }
 
+/// A Range header must not turn a snapshot response into a partial representation.
 #[tokio::test]
 async fn range_requests_never_return_partial_representations() {
     let bytes: Vec<u8> = (0..=255).collect();

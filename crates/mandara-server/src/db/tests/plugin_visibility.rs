@@ -3,6 +3,8 @@ use diesel::prelude::*;
 
 use crate::schema::{book_files, chapters, sessions, shares};
 
+/// The historical visibility upgrade makes plugin files public
+/// without changing uploads or losing shares.
 #[test]
 fn migration_publicizes_only_plugin_content_and_preserves_dependents() {
     let conn = &mut SqliteConnection::establish(":memory:").unwrap();

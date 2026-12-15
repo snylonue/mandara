@@ -8,6 +8,7 @@ import type { PluginInstance, PluginInstanceInUse } from "../src/types";
 
 vi.mock(import("../src/api"), async (original) => ({ ...await original(), api: vi.fn() }));
 
+// A plugin can be in use solely through book metadata, even when it supplies no editions.
 it("reports metadata references when deletion is blocked without any files", async () => {
   const user = userEvent.setup();
   const instance: PluginInstance = {
@@ -34,6 +35,7 @@ it("reports metadata references when deletion is blocked without any files", asy
   }
 });
 
+// An unreadable plugin must not look like a successfully inspected instance with no operations.
 it("distinguishes a failed metadata read from a loaded instance without capabilities", async () => {
   const loaded: PluginInstance = {
     id: "empty",
@@ -71,6 +73,7 @@ it("distinguishes a failed metadata read from a loaded instance without capabili
   expect(within(failedCard).getByRole("button", { name: "删除" })).toBeTruthy();
 });
 
+// When two instances share a visible name, only the UUID identifies the intended rename target.
 it("registers by display name and renames only the selected duplicate by UUID", async () => {
   const user = userEvent.setup();
   const instance: PluginInstance = {

@@ -20,6 +20,7 @@ beforeEach(() => {
 });
 afterEach(() => { root.remove(); style.remove(); });
 
+// The dynamic viewport constrains the root and every flex ancestor so the shelf cannot force overflow.
 it("bounds the whole reading shell instead of inheriting the shelf 100vh minimum", () => {
   for (const element of [document.documentElement, document.body, root]) {
     const css = getComputedStyle(element);
@@ -34,6 +35,7 @@ it("bounds the whole reading shell instead of inheriting the shelf 100vh minimum
   expect(getComputedStyle(root.querySelector(".reader-viewport")!).overflow).toBe("hidden");
 });
 
+// Only the text viewport scrolls while reading; leaving the reader releases the page-level scroll lock.
 it("leaves one text scroll container and restores normal page scrolling outside the reader", () => {
   const viewport = root.querySelector(".reader-viewport")!;
   viewport.classList.remove("reader-viewport-document");

@@ -17,6 +17,7 @@ impl ImageStore for NoImages {
     }
 }
 
+/// Requests within one chapter export reuse the login token written by the first request.
 #[tokio::test]
 #[ignore = "requires built Novelia component"]
 async fn compiled_guest_reads_state_between_requests_in_one_export() {
@@ -107,6 +108,8 @@ impl StateStore for UnavailableState {
     }
 }
 
+/// Cached authentication avoids extra logins and a rejected
+/// token cannot cause an unbounded refresh loop.
 #[tokio::test]
 #[ignore = "requires built Novelia component"]
 async fn compiled_guest_caches_auth_and_bounds_refreshes() {

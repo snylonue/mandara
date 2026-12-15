@@ -12,6 +12,8 @@ diesel::table! {
     }
 }
 
+/// Replacing instance names with UUIDs keeps metadata, content
+/// and state attached to the right sources.
 #[test]
 fn upgrade_preserves_independent_sources_state_and_local_uploads() {
     let conn = &mut SqliteConnection::establish(":memory:").unwrap();

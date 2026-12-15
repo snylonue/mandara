@@ -73,6 +73,7 @@ function reader(url = "/read/book") {
 }
 const shown = () => JSON.parse(screen.getByTestId("position").textContent!);
 
+// The initial session becomes an account-wide choice that survives leaving and reopening the reader.
 it("automatically selects the first session and persists a global selection across visits", async () => {
   const first = reader();
   await waitFor(() => expect(shown()).toEqual(position(4, 0.4)));
@@ -83,16 +84,15 @@ it("automatically selects the first session and persists a global selection acro
   await waitFor(() => expect(shown()).toEqual(position(2, 0.2)));
 });
 
-it("adopts explicit context links and falls back from a deleted saved context", async () => {
+// A session selected by URL replaces an obsolete stored preference for subsequent visits.
+it("persists the session from an explicit context link", async () => {
   localStorage.setItem(sessionStorageKey("u"), "deleted");
-  const view = reader("/read/book?session=phone");
+  reader("/read/book?session=phone");
   await waitFor(() => expect(shown()).toEqual(position(2, 0.2)));
   expect(localStorage.getItem(sessionStorageKey("u"))).toBe("phone");
-  view.unmount(); localStorage.setItem(sessionStorageKey("u"), "deleted"); reader();
-  await waitFor(() => expect(shown()).toEqual(position(4, 0.4)));
-  expect(localStorage.getItem(sessionStorageKey("u"))).toBe("default");
 });
 
+// When the saved ID disappears, list order takes precedence over any special-looking session label.
 it("falls back to the first session without treating a default label specially", async () => {
   available = [contexts[1], contexts[0]];
   localStorage.setItem(sessionStorageKey("u"), "deleted"); reader();
@@ -100,6 +100,7 @@ it("falls back to the first session without treating a default label specially",
   expect(localStorage.getItem(sessionStorageKey("u"))).toBe("phone");
 });
 
+// An empty session list stays empty until the user explicitly creates a replacement.
 it("allows creating a session after all sessions were deleted without recreating one automatically", async () => {
   available = []; saved = [];
   localStorage.setItem(sessionStorageKey("u"), "deleted");
@@ -115,6 +116,7 @@ it("allows creating a session after all sessions were deleted without recreating
   expect(localStorage.getItem(sessionStorageKey("u"))).toBe("new");
 });
 
+// A new global reading context starts without a progress entry for the current book.
 it("creates an empty global context without creating a per-book session", async () => {
   reader(); await screen.findByTestId("position");
   vi.spyOn(window, "prompt").mockReturnValueOnce("平板");
@@ -125,6 +127,7 @@ it("creates an empty global context without creating a per-book session", async 
   expect(events).toEqual([]);
 });
 
+// A chapter override from the old URL cannot override the newly selected context's position.
 it("clears an explicit chapter override when switching contexts", async () => {
   reader("/read/book?chapter=8");
   await waitFor(() => expect(shown()).toEqual(position(8, 0)));
@@ -132,6 +135,7 @@ it("clears an explicit chapter override when switching contexts", async () => {
   await waitFor(() => expect(shown()).toEqual(position(2, 0.2)));
 });
 
+// Reloading possible sync sources must not navigate away from the current position.
 it("refreshes sync sources without moving the current reading position", async () => {
   saved = [progress("default", position(4, 0.4))]; reader();
   await screen.findByTestId("position");
@@ -148,6 +152,7 @@ it("refreshes sync sources without moving the current reading position", async (
   expect(shown()).toEqual(position(4, 0.4));
 });
 
+// The empty sync state should explain the absence of peers while keeping the selector accessible.
 it("explains when no other sessions exist without disabling the source selector", async () => {
   available = [contexts[0]]; saved = [saved[0]]; reader();
   await screen.findByTestId("position");
@@ -160,6 +165,7 @@ it("explains when no other sessions exist without disabling the source selector"
   expect(events).toEqual([]);
 });
 
+// Fresh sync candidates must not be filtered out by an older global session list.
 it("includes a newly available source even if the global session list is stale", async () => {
   available = [contexts[0]]; saved = [saved[0]]; reader();
   await screen.findByTestId("position");
@@ -172,6 +178,7 @@ it("includes a newly available source even if the global session list is stale",
   expect(events).toEqual(["sync"]);
 });
 
+// A context with no saved progress starts at the beginning even when a sibling has progress.
 it("starts an untouched context at zero without borrowing another context's progress", async () => {
   saved = [progress("default", position(4, 0.4))];
   localStorage.setItem(sessionStorageKey("u"), "phone"); reader();
@@ -179,6 +186,7 @@ it("starts an untouched context at zero without borrowing another context's prog
   expect(events).toEqual([]);
 });
 
+// Finish local writes before copying another context's chapter and precise in-chapter fraction.
 it("flushes pending writes before sync and restores the copied chapter and fraction", async () => {
   reader(); await screen.findByTestId("position");
   fireEvent.click(screen.getByText("滚动"));
@@ -194,6 +202,7 @@ it("flushes pending writes before sync and restores the copied chapter and fract
   expect(saved.find(p => p.session_id === "phone")!.position).toEqual(position(2, 0.2));
 });
 
+// Cancellation sends no sync request, and a failed copy leaves the last flushed position usable.
 it("does not sync when cancelled and keeps the flushed position if syncing fails", async () => {
   reader(); await screen.findByTestId("position");
   fireEvent.change(screen.getByLabelText("选择同步来源"), { target: { value: "phone" } });
@@ -205,6 +214,7 @@ it("does not sync when cancelled and keeps the flushed position if syncing fails
   expect(events).toEqual(["save-start-default", "save-end-default", "sync"]);
 });
 
+// Returning to a context must wait for its pending save instead of restoring an older position.
 it("waits for pending saves before switching back to a context", async () => {
   reader(); await screen.findByTestId("position");
   fireEvent.click(screen.getByText("滚动"));
@@ -214,6 +224,7 @@ it("waits for pending saves before switching back to a context", async () => {
   await waitFor(() => expect(shown()).toEqual(position(7, 0.7)));
 });
 
+// Shelf indicators reflect the active context rather than the furthest position on any device.
 it("shows shelf progress only from the selected context", async () => {
   function Shelf() {
     const rows = useSelectedProgress();
@@ -225,6 +236,7 @@ it("shows shelf progress only from the selected context", async () => {
   await waitFor(() => expect(JSON.parse(screen.getByTestId("progress").textContent!)).toEqual([saved[1]]));
 });
 
+// Account changes isolate stored preferences and invalidate pending results for the previous account.
 it("isolates selection by account and ignores a late session list from the previous account", async () => {
   localStorage.setItem(sessionStorageKey("u"), "phone");
   let release!: (value: unknown) => void;

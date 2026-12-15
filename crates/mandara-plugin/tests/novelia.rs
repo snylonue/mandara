@@ -21,6 +21,7 @@ impl ImageStore for Images {
     }
 }
 
+/// Run the compiled guest against mock responses for web chapters and downloadable Wenku editions.
 #[tokio::test]
 #[ignore = "requires scripts/build-plugins.sh novelia"]
 async fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
@@ -413,6 +414,8 @@ async fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
     assert!(!recorded[before].1.iter().any(|(k, _)| k == "authorization"));
 }
 
+/// Exercise live chapter retrieval and check that a specific
+/// Wenku volume ID resolves to a download.
 #[tokio::test]
 #[ignore = "calls live Novelia endpoints and downloads an EPUB"]
 async fn live_guest_reads_chapters_and_volume_id_content() {

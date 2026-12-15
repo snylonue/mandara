@@ -25,6 +25,7 @@ afterEach(() => {
   delete (HTMLElement.prototype as Partial<HTMLElement>).scrollIntoView;
 });
 
+// Multiple scrolls can share one visual update, but no scheduled snapshot may outlive a reset.
 it("coalesces visual updates and cancels stale snapshots on reset or disposal", () => {
   vi.useFakeTimers();
   const store = createReaderProgress(0);
@@ -52,11 +53,12 @@ it("coalesces visual updates and cancels stale snapshots on reset or disposal", 
 
 async function reader(epub: boolean, onProgress = vi.fn(), readOnly = false) {
   const chapters = [{ idx: 0, title: "第一章", linear: true }, { idx: 1, title: "第二章", linear: true }];
-  const view = render(<Reader title="测试书籍" chapters={chapters}
+  // Flush the chapter load and its scroll-listener effect before dispatching the first scroll.
+  const view = await act(async () => render(<Reader title="测试书籍" chapters={chapters}
     toc={chapters.map(chapter => ({ ...chapter, children: [], frag: null }))}
     loadChapter={async idx => ({ idx, title: chapters[idx].title, content: epub ? "<!doctype html><html><body>正文</body></html>" : "<p>纯文本正文</p>" })}
-    onProgress={onProgress} readOnly={readOnly} />);
-  await screen.findByText(epub ? "模拟 EPUB 正文" : "纯文本正文");
+    onProgress={onProgress} readOnly={readOnly} />));
+  screen.getByText(epub ? "模拟 EPUB 正文" : "纯文本正文");
   const viewport = view.container.querySelector<HTMLElement>(".reader-viewport")!;
   Object.defineProperties(viewport, { scrollHeight: { value: 2000 }, clientHeight: { value: 1000 } });
   function scroll(fraction: number) {
@@ -66,6 +68,7 @@ async function reader(epub: boolean, onProgress = vi.fn(), readOnly = false) {
   return { ...view, scroll };
 }
 
+// The progress bar may round or lag; the debounced save must use the latest precise scroll fraction.
 it.each([false, true])("throttles visual progress but saves the exact latest fraction for EPUB=%s", async epub => {
   const onProgress = vi.fn();
   const view = await reader(epub, onProgress);
@@ -88,6 +91,7 @@ it.each([false, true])("throttles visual progress but saves the exact latest fra
   expect(onProgress).toHaveBeenCalledTimes(1);
 });
 
+// Leaving either reader flushes one outstanding save even when the last position is exactly zero.
 it.each([false, true])("flushes pending positions once, including zero, on EPUB=%s unmount", async epub => {
   const onProgress = vi.fn();
   const view = await reader(epub, onProgress);
@@ -100,6 +104,7 @@ it.each([false, true])("flushes pending positions once, including zero, on EPUB=
   expect(onProgress).toHaveBeenCalledTimes(1);
 });
 
+// Navigation must persist the old chapter's position before initializing the new chapter's progress.
 it("flushes the previous chapter before resetting navigation progress", async () => {
   const onProgress = vi.fn();
   const view = await reader(false, onProgress);
@@ -112,6 +117,7 @@ it("flushes the previous chapter before resetting navigation progress", async ()
   expect(onProgress).toHaveBeenCalledTimes(2);
 });
 
+// Replacing the save callback must not discard a scroll already scheduled for display.
 it("keeps visual updates pending when persistence callbacks change", async () => {
   const previous = vi.fn();
   const next = vi.fn();
@@ -132,6 +138,7 @@ it("keeps visual updates pending when persistence callbacks change", async () =>
   expect(next).toHaveBeenCalledTimes(1);
 });
 
+// Restarting the current chapter invalidates a scroll event waiting to be flushed.
 it("does not let a pending scroll overwrite a same-chapter restart", async () => {
   const onProgress = vi.fn();
   const view = await reader(false, onProgress);
@@ -144,6 +151,7 @@ it("does not let a pending scroll overwrite a same-chapter restart", async () =>
   expect(view.container.querySelector(".reader-topbar-progress")!.textContent).toBe("0%");
 });
 
+// Read-only readers still show visible progress in both formats without invoking the save callback.
 it.each([false, true])("updates read-only EPUB=%s progress without persistence", async epub => {
   const onProgress = vi.fn();
   const view = await reader(epub, onProgress, true);

@@ -8,6 +8,7 @@ function chapter() {
 }
 afterEach(() => { document.querySelectorAll("iframe").forEach(node => node.remove()); vi.restoreAllMocks(); });
 
+// Keep surrounding nodes for CSS matching while recording the selected passage without editing the reader.
 it("retains the complete selector context and does not mutate the reader", () => {
   const doc = chapter();
   doc.head.innerHTML = '<style id="book-style" media="(min-width: 350px)">p{color:red}</style>';
@@ -28,6 +29,7 @@ it("retains the complete selector context and does not mutate the reader", () =>
   expect(restored.head.textContent).toContain("20.25px");
 });
 
+// Removing an unsafe sibling changes child indices but must not change which text the endpoints select.
 it("remaps element offsets after sanitizing unsafe siblings", () => {
   const doc = chapter();
   doc.body.innerHTML = '<p><span>前文</span><script>unsafe()</script><strong>选中</strong><iframe></iframe><span>后文</span></p>';
@@ -42,6 +44,7 @@ it("remaps element offsets after sanitizing unsafe siblings", () => {
   expect(doc.querySelector("script")).not.toBeNull();
 });
 
+// The restored range depends on both window and element scroll offsets, not scrollbar gutter width.
 it("restores nested scroll positions and the original window scroll independently of viewport gutters", () => {
   const doc = chapter();
   doc.body.innerHTML = '<article><div id="scroller"><p>选段</p></div></article>';
@@ -59,6 +62,7 @@ it("restores nested scroll positions and the original window scroll independentl
   expect(scroll).toHaveBeenCalledWith(3, 950);
 });
 
+// Disabled styles must stay inactive and adopted rules must still affect the reconstructed document.
 it("preserves disabled and adopted stylesheet state", () => {
   const doc = chapter();
   doc.head.innerHTML = '<style id="disabled">p{color:red}</style>';
@@ -73,6 +77,7 @@ it("preserves disabled and adopted stylesheet state", () => {
   expect(restored.head.textContent).toContain("20.25px");
 });
 
+// Invalid node paths or coincident endpoints must fail rather than export an unintended passage.
 it("rejects stale or collapsed endpoint descriptors instead of capturing a different passage", () => {
   const doc = chapter(); doc.body.innerHTML = "<p>选段</p>";
   const range = doc.createRange(); range.selectNodeContents(doc.body);

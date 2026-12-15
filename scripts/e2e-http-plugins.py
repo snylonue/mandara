@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Exercise real HTTP plugins against isolated upstream and host servers."""
+"""Exercise real HTTP plugins against isolated upstream and host servers.
+
+Verify that catalog lookups, chapter retries and whole-file downloads keep
+metadata and editions independent when adding content to existing books.
+"""
 import argparse
 import json
 import os

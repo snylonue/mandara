@@ -35,6 +35,7 @@ fn series() -> SeriesEntry {
     }
 }
 
+/// Mixed search hits retain catalog order and duplicates, and even an empty page retains the total.
 #[test]
 fn search_boundary_returns_the_final_read_model_in_catalog_order() {
     let result = SearchResponse::try_from(mandara_plugin::SearchResult {
@@ -66,6 +67,7 @@ fn search_boundary_returns_the_final_read_model_in_catalog_order() {
     assert!(empty.items.is_empty());
 }
 
+/// Reject malformed book and series entries before attaching any local library identifiers.
 #[test]
 fn search_boundary_rejects_invalid_entries_before_library_annotation() {
     let mut empty_book = book();

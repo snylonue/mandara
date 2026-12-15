@@ -48,6 +48,7 @@ async function pickMetadata(instance = source) {
   return user;
 }
 
+// Reuse the confirmed source selection on submit and keep each edition's settings with that edition.
 it("adds confirmed source content without searching a second time and keeps per-version settings", async () => {
   dialog();
   const user = await pickMetadata();
@@ -72,6 +73,7 @@ it("adds confirmed source content without searching a second time and keeps per-
   expect(vi.mocked(api).mock.calls.filter(([path]) => path.includes("/lookup?"))).toHaveLength(1);
 });
 
+// Removing an optional edition must leave the metadata selection usable for another choice.
 it("keeps source content optional and allows removing and reselecting it", async () => {
   dialog();
   const user = await pickMetadata();
@@ -86,6 +88,7 @@ it("keeps source content optional and allows removing and reselecting it", async
   expect(submitted[0].has("plugin_source")).toBe(false);
 });
 
+// A metadata-only provider must not trigger content discovery or block a metadata-only submission.
 it("does not offer content from metadata-only sources", async () => {
   dialog();
   const user = await pickMetadata(metadataOnly);
@@ -96,6 +99,7 @@ it("does not offer content from metadata-only sources", async () => {
   expect(submitted[0].get("meta_plugin_source")).toBe(metadataOnly.id);
 });
 
+// One upload supplies the book and its edition without sending manual or plugin metadata fields.
 it("uses a local file as both metadata and content without manual entry", async () => {
   dialog();
   const file = new File(["第一章\n正文"], "示例小说.txt", { type: "text/plain" });
@@ -108,6 +112,7 @@ it("uses a local file as both metadata and content without manual entry", async 
   expect(submitted[0].has("visibility")).toBe(false);
 });
 
+// Changing the metadata file must not leave the automatically paired edition pointing at the old file.
 it("replaces automatically selected local content when choosing a different local source", async () => {
   dialog();
   const original = new File(["原正文"], "原书.txt");
@@ -121,6 +126,7 @@ it("replaces automatically selected local content when choosing a different loca
   expect(submitted[0].get("file")).toBe(replacement);
 });
 
+// An earlier edition selection must not override the file chosen to supply metadata.
 it("creates from the selected metadata file even when another version was picked earlier", async () => {
   dialog();
   const user = await pickMetadata();
@@ -138,6 +144,7 @@ it("creates from the selected metadata file even when another version was picked
   expect(submitted[1].get("plugin_book_id")).toBe("3617:content1");
 });
 
+// Switching plugins invalidates the prior selection even if the next provider accepts similar IDs.
 it("invalidates the selected metadata when switching plugin sources", async () => {
   dialog();
   const user = await pickMetadata();
@@ -150,6 +157,7 @@ it("invalidates the selected metadata when switching plugin sources", async () =
   expect(submitted).toHaveLength(0);
 });
 
+// A failed content lookup must not prevent the user from saving just the confirmed book entry.
 it("allows metadata-only submission when a content candidate is unavailable", async () => {
   const implementation = vi.mocked(api).getMockImplementation()!;
   vi.mocked(api).mockImplementation((path, init) => path.includes("/content?")
@@ -163,6 +171,7 @@ it("allows metadata-only submission when a content candidate is unavailable", as
   expect(submitted[0].get("metadata_only")).toBe("true");
 });
 
+// A failed preview can be retried with a corrected content identity without starting over.
 it("can select a different content ID and retry after a transient error", async () => {
   const implementation = vi.mocked(api).getMockImplementation()!;
   let fail = true;
@@ -189,6 +198,7 @@ it("can select a different content ID and retry after a transient error", async 
   expect(submitted[0].get("plugin_book_id")).toBe("3617:content1");
 });
 
+// The metadata provider stays fixed when the user adds both uploaded and remote editions.
 it("attaches local and source content to the same selected plugin metadata", async () => {
   dialog();
   const user = await pickMetadata();
@@ -206,6 +216,7 @@ it("attaches local and source content to the same selected plugin metadata", asy
   expect(submitted[1].has("meta_plugin_book_id")).toBe(false);
 });
 
+// A manual entry needs no edition, but the draft still needs its local metadata source.
 it("allows manual metadata-only creation and rejects removal of the local metadata source", async () => {
   dialog();
   const user = userEvent.setup();
@@ -223,6 +234,7 @@ it("allows manual metadata-only creation and rejects removal of the local metada
   expect(submitted[0].get("metadata_only")).toBe("true");
 });
 
+// A listed Novelia upload carries the identity required for submission without manual ID construction.
 it("acquires a listed Novelia file without asking for a constructed content ID", async () => {
   const novelia: LoadedPluginInstance = { ...source, id: "novelia", metadata: { ...source.metadata, name: "Novelia", capabilities: ["lookup", "content", "book-file", "content-list"] } };
   const selectedId = "wenku-volume:series:opaque-upload-filename";
@@ -248,6 +260,7 @@ it("acquires a listed Novelia file without asking for a constructed content ID",
   expect(submitted[0].has("meta_plugin_book_id")).toBe(false);
 });
 
+// A late response for a previous book must not attach its content to the current draft.
 it("discards an in-flight preview after the metadata selection changes", async () => {
   let resolveOld!: (value: unknown) => void;
   vi.mocked(api).mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }));
@@ -261,6 +274,7 @@ it("discards an in-flight preview after the metadata selection changes", async (
   expect(picked.mock.calls[0][0].item.id).toBe("3617:content1");
 });
 
+// Once confirmed, the dialog shows the chosen book and editions rather than stale search results.
 it("replaces metadata results with a compact confirmation and summarizes selected content", async () => {
   dialog(); const user = await pickMetadata(metadataOnly);
   expect(screen.queryByRole("button", { name: "使用此书目信息" })).toBeNull();

@@ -1,4 +1,5 @@
-// Offline pixel regression; no application server or database is accessed.
+// Compare exported pixels with native horizontal and vertical text to catch shifted, clipped
+// or accidentally included glyphs. No application server or database is accessed.
 // npm install --prefix target/screenshot-audit/browser playwright
 // PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs CHROMIUM_BIN=... node scripts/test-reader-screenshot.mjs
 import assert from "node:assert/strict";

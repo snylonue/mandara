@@ -35,6 +35,7 @@ function page() {
   </MemoryRouter></ToastProvider>);
 }
 
+// Metadata refresh targets the book itself and must work before its first edition is attached.
 it("refreshes plugin metadata even when the book has no files", async () => {
   page();
   fireEvent.click(await screen.findByRole("button", { name: "从插件源更新书目信息" }));
@@ -42,6 +43,7 @@ it("refreshes plugin metadata even when the book has no files", async () => {
   expect(api).toHaveBeenCalledWith("/books/book/refresh", { method: "POST" });
 });
 
+// Plugin content permits a rebuild but does not imply the plugin owns the book description.
 it("offers only file rebuild for manually entered metadata with plugin content", async () => {
   detail = {
     ...entry, book: { ...entry.book, has_metadata_source: false },
@@ -56,6 +58,7 @@ it("offers only file rebuild for manually entered metadata with plugin content",
   expect(api).toHaveBeenCalledWith("/files/file/rebuild", { method: "POST" });
 });
 
+// A successful replacement switches the displayed fallback to the newly persisted cover.
 it("uploads a file and reloads the stored cover from its fallback", async () => {
   const { container } = page();
   const button = await screen.findByRole("button", { name: "上传封面" });
@@ -77,6 +80,7 @@ it("uploads a file and reloads the stored cover from its fallback", async () => 
   expect((request?.body as FormData).get("file")).toBe(file);
 });
 
+// A rejected upload must not discard the cover the reader could already see.
 it("keeps the old cover when the upload fails", async () => {
   const { container } = page();
   await screen.findByRole("button", { name: "上传封面" });

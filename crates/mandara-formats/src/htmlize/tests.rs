@@ -1,41 +1,38 @@
 use super::*;
 
+/// Escape literal markup, keep single line breaks and
+/// collapse blank runs into one paragraph boundary.
 #[test]
-fn text_paragraphs_are_wrapped_and_escaped() {
-    let html = text_to_html("第一段。<>&\n\n第二段。");
-    assert_eq!(html, "<p>第一段。&lt;&gt;&amp;</p>\n<p>第二段。</p>\n");
+fn text_escapes_markup_and_distinguishes_line_and_paragraph_breaks() {
+    let html = text_to_html("第一段。<>&\n续行。\n\n\n\n第二段。");
+    assert_eq!(
+        html,
+        "<p>第一段。&lt;&gt;&amp;<br/>续行。</p>\n<p>第二段。</p>\n"
+    );
 }
 
-#[test]
-fn single_newlines_become_breaks() {
-    let html = text_to_html("对话一。\n对话二。");
-    assert_eq!(html, "<p>对话一。<br/>对话二。</p>\n");
-}
-
-#[test]
-fn blank_runs_collapse() {
-    let html = text_to_html("甲。\n\n\n\n\n乙。");
-    assert_eq!(html, "<p>甲。</p>\n<p>乙。</p>\n");
-}
-
+/// Empty or whitespace-only text must not produce an empty paragraph.
 #[test]
 fn empty_text_stays_empty() {
     assert_eq!(text_to_html(""), "");
     assert_eq!(text_to_html("\n \n"), "");
 }
 
+/// Only an explicit HTML format may interpret tags; unknown plugin formats use the plain text path.
 #[test]
-fn text_format_goes_through_the_text_converter() {
-    assert_eq!(
-        plugin_to_html("text", "a < b\n\nc"),
-        text_to_html("a < b\n\nc")
-    );
+fn text_and_unknown_formats_treat_markup_as_prose() {
+    for format in ["text", "markdown"] {
+        assert_eq!(
+            plugin_to_html(format, "<b>正文</b>\n\n下一段"),
+            "<p>&lt;b&gt;正文&lt;/b&gt;</p>\n<p>下一段</p>\n",
+            "format: {format}"
+        );
+    }
 }
 
+/// Safe paragraphs and figures survive sanitization, with images serialized as HTML void elements.
 #[test]
-fn html_format_is_sanitized() {
-    // Safe structure survives (self-closing `<img/>` is re-serialized in
-    // HTML5 void form).
+fn html_format_preserves_safe_figure_markup() {
     let html = "<p>第一段。</p>\n<figure><img src=\"/api/images/abc\"/></figure>\n";
     assert_eq!(
         plugin_to_html("html", html),
@@ -43,6 +40,7 @@ fn html_format_is_sanitized() {
     );
 }
 
+/// Keep image dimensions for layout but discard executable attributes on the same element.
 #[test]
 fn html_format_preserves_plugin_image_dimensions() {
     let html = plugin_to_html(
@@ -54,10 +52,9 @@ fn html_format_preserves_plugin_image_dimensions() {
     assert!(!html.contains("onerror"));
 }
 
+/// Remove active subtrees, forms and inline styling without losing adjacent prose.
 #[test]
 fn html_format_strips_script_and_handlers() {
-    // A broken or malicious plugin cannot inject scripts, event
-    // handlers, styles or foreign-content markup into the reader.
     let html = concat!(
         "<p>正文</p>",
         "<script>alert(1)</script>",
@@ -70,10 +67,9 @@ fn html_format_strips_script_and_handlers() {
     assert_eq!(out, "<p>正文</p><p>干净</p>");
 }
 
+/// Keep text inside unknown elements and strip script URLs without breaking anchors or HTTPS links.
 #[test]
 fn html_format_unwraps_unknown_tags_and_filters_hrefs() {
-    // Unknown tags lose their markup but keep their text; `href`s
-    // must be in-page anchors / http(s) / mailto.
     let html = concat!(
         "<p>a <custom>文字</custom></p>",
         "<a href=\"javascript:alert(1)\">坏</a> ",
@@ -85,9 +81,4 @@ fn html_format_unwraps_unknown_tags_and_filters_hrefs() {
         out,
         "<p>a 文字</p><a>坏</a> <a href=\"https://example.com\">好</a> <a href=\"#sec1\">锚</a>"
     );
-}
-
-#[test]
-fn unknown_format_falls_back_to_text() {
-    assert_eq!(plugin_to_html("markdown", "a < b"), text_to_html("a < b"));
 }

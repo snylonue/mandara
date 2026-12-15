@@ -1,4 +1,6 @@
 use super::*;
+
+/// Resolve relative ZIP paths and decode fragments separately, keeping queries out of filenames.
 #[test]
 fn resolves_url_components_without_mixing_zip_paths_and_fragments() {
     let r = resolve(
@@ -27,6 +29,8 @@ fn resolves_url_components_without_mixing_zip_paths_and_fragments() {
         Some("a#b")
     );
 }
+
+/// Reject absolute URLs, active schemes and encoded path hazards even on the synthetic EPUB origin.
 #[test]
 fn rejects_non_container_references() {
     for href in [

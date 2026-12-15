@@ -18,6 +18,7 @@ const options: PluginContentOption[] = [
 ];
 beforeEach(() => { vi.clearAllMocks(); vi.mocked(api).mockResolvedValue(options); });
 
+// A book-level reference lists uploads; the chosen row returns its provider ID rather than its label.
 it("lists filenames from only a book reference and returns the exact selected identity", async () => {
   const onPick = vi.fn();
   const user = userEvent.setup();
@@ -35,6 +36,7 @@ it("lists filenames from only a book reference and returns the exact selected id
   expect(vi.mocked(api).mock.calls[0][0]).toContain("/content-options?q=");
 });
 
+// Changing the query while a request is pending prevents the old file list from being selected.
 it("ignores stale results after editing the book reference", async () => {
   let finish!: (value: PluginContentOption[]) => void;
   vi.mocked(api).mockReturnValueOnce(new Promise((resolve) => { finish = resolve; }));
@@ -48,6 +50,7 @@ it("ignores stale results after editing the book reference", async () => {
   expect((screen.getByRole("button", { name: "列出文件" }) as HTMLButtonElement).disabled).toBe(false);
 });
 
+// An empty result is not a transport error; only a failed lookup needs a retry path.
 it("distinguishes an empty book from lookup failure and permits retry", async () => {
   vi.mocked(api).mockRejectedValueOnce(new ApiError(404, "missing")).mockResolvedValueOnce([]);
   const user = userEvent.setup();
@@ -60,6 +63,7 @@ it("distinguishes an empty book from lookup failure and permits retry", async ()
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+// The content pane must ask for available files rather than treating a metadata hit as an edition.
 it("uses content discovery instead of metadata lookup in the content pane", async () => {
   const user = userEvent.setup();
   const onPick = vi.fn();
@@ -74,6 +78,7 @@ it("uses content discovery instead of metadata lookup in the content pane", asyn
   expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ item: expect.objectContaining({ id: options[0].id, title: options[0].title }) }));
 });
 
+// Removing an in-flight provider must release the parent's busy state without awaiting the response.
 it("clears its busy state when a pending source is unmounted", async () => {
   vi.mocked(api).mockReturnValue(new Promise(() => {}));
   const onLoadingChange = vi.fn();
@@ -83,6 +88,7 @@ it("clears its busy state when a pending source is unmounted", async () => {
   expect(onLoadingChange).toHaveBeenLastCalledWith(false);
 });
 
+// Match by the displayed filenames while keeping provider identifiers out of the volume labels.
 it("matches listed files to local volumes without exposing internal IDs", async () => {
   vi.mocked(api).mockImplementation(async (path) => {
     if (path.includes("/content-options?")) return options;
@@ -105,6 +111,7 @@ it("matches listed files to local volumes without exposing internal IDs", async 
   expect(screen.queryByText("内容 ID")).toBeNull();
 });
 
+// Series matching should list every eligible upload without acquiring a new catalog entry.
 it("offers all available files for explicit series matching without metadata import", async () => {
   const user = userEvent.setup();
   const onPick = vi.fn();
@@ -117,6 +124,7 @@ it("offers all available files for explicit series matching without metadata imp
   expect(api).toHaveBeenCalledOnce();
 });
 
+// For missing, forbidden and upstream failures, show the server message and repeat the original query.
 it.each([404, 403, 502])("preserves API details for HTTP %s and retries the same reference", async (status) => {
   const message = "插件返回的具体错误";
   vi.mocked(api).mockRejectedValueOnce(new ApiError(status, message)).mockResolvedValueOnce(options);
@@ -133,6 +141,7 @@ it.each([404, 403, 502])("preserves API details for HTTP %s and retries the same
   ]);
 });
 
+// Only the selected provider can advertise special link formats beyond a plain book identifier.
 it("uses provider hints without promising universal link or web-ID support", () => {
   const view = render(<ContentFilePicker instance={source} onPick={vi.fn()} />);
   expect(screen.queryByText(/web:来源:书号/)).toBeNull();

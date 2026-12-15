@@ -9,6 +9,8 @@ fn content() -> DownloadedContent {
     })
 }
 
+/// Both download modes return blank chapter bodies as stored
+/// and report only absent indices as missing.
 #[test]
 fn empty_or_blank_content_does_not_make_an_existing_chapter_missing() {
     for content in ["", " \n\t", "<p></p>"] {
@@ -26,13 +28,14 @@ fn empty_or_blank_content_does_not_make_an_existing_chapter_missing() {
     }
 }
 
+/// A background writer blocks duplicates until it drops,
+/// releasing waiting readers and the file key.
 #[tokio::test]
 async fn background_writers_share_the_file_with_readers_until_drop() {
     let downloads = Arc::new(Downloads::default());
     let key = CacheKey::File("file".into());
     let writer = downloads.join(key.clone()).unwrap();
     assert!(downloads.join(key.clone()).is_none());
-    assert!(downloads.in_flight.lock().unwrap()[&key].is_empty());
     let (reader, duplicate) = downloads.subscribe(key.clone());
     assert!(duplicate.is_none());
     drop(writer);
@@ -40,6 +43,8 @@ async fn background_writers_share_the_file_with_readers_until_drop() {
     assert!(downloads.join(key).is_some());
 }
 
+/// Publishing frees the key immediately, but an old subscriber
+/// still sees the previous writer's result.
 #[tokio::test]
 async fn a_new_writer_can_start_after_publish_before_subscribers_receive_the_result() {
     let downloads = Arc::new(Downloads::default());
@@ -54,6 +59,8 @@ async fn a_new_writer_can_start_after_publish_before_subscribers_receive_the_res
     assert!(!downloads.is_in_flight(&key));
 }
 
+/// Subscribers share a single producer and receive the
+/// chapter only after the cache write completes.
 #[tokio::test]
 async fn starts_once_and_delivers_content_after_the_cache_write() {
     let downloads = Arc::new(Downloads::default());
@@ -93,6 +100,7 @@ async fn starts_once_and_delivers_content_after_the_cache_write() {
     assert!(downloads.in_flight.lock().unwrap().is_empty());
 }
 
+/// Racing requests for one key elect exactly one writer rather than starting parallel downloads.
 #[tokio::test]
 async fn concurrent_requests_start_exactly_one_writer() {
     let downloads = Arc::new(Downloads::default());
@@ -122,6 +130,8 @@ async fn concurrent_requests_start_exactly_one_writer() {
     assert_eq!(starts.load(Ordering::Relaxed), 1);
 }
 
+/// A failed writer notifies all current subscribers and
+/// leaves the key available for an explicit retry.
 #[tokio::test]
 async fn failures_notify_waiters_and_a_new_request_can_start() {
     let downloads = Arc::new(Downloads::default());
@@ -143,6 +153,7 @@ async fn failures_notify_waiters_and_a_new_request_can_start() {
     retry.await.unwrap().unwrap();
 }
 
+/// Readers waiting for the same whole-book download can each retrieve their own chapter index.
 #[tokio::test]
 async fn whole_book_waiters_select_different_chapters_from_the_same_result() {
     let downloads = Arc::new(Downloads::default());

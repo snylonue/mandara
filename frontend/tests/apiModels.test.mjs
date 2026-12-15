@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import ts from "typescript";
 
+// Compile valid and deliberately invalid uses so both widening and narrowing the API contract fail.
 test("API models share canonical schemas and distinguish metadata from summaries", () => {
   const file = fileURLToPath(new URL("api-model-contract.ts", import.meta.url));
   const source = `

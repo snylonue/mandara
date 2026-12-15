@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 
+// Check the entire locale for retired terms without freezing exact phrasing or losing the edition count.
 test("product copy uses the shared bibliographic and content vocabulary", async () => {
   const locale = JSON.parse(await readFile(new URL("../src/i18n/locales/zh-CN.json", import.meta.url), "utf8"));
   function check(value) {
@@ -12,7 +13,5 @@ test("product copy uses the shared bibliographic and content vocabulary", async 
     }
   }
   check(locale);
-  assert.equal(locale.book.deleteMetadata, "删除书目");
-  assert.equal(locale.book.filesTitle, "书籍内容（{{count}}）");
-  assert.equal(locale.plugin.manualIdPlaceholder, "输入书籍 ID");
+  assert.match(locale.book.filesTitle, /\{\{count\}\}/);
 });

@@ -36,6 +36,7 @@ fn book(id: &str) -> CatalogEntry {
     })
 }
 
+/// Metadata-only acquisition returns a book entry without fabricating an edition.
 #[tokio::test]
 async fn metadata_only_acquisition_returns_one_book_without_a_file() {
     let (resources, _, _dir) = download_fixture().await;
@@ -65,6 +66,7 @@ async fn metadata_only_acquisition_returns_one_book_without_a_file() {
     assert!(entry.files.is_empty());
 }
 
+/// Batched series lookup keeps positions for missing IDs and repeated requests in input order.
 #[tokio::test]
 async fn series_by_ids_preserves_order_duplicates_and_missing_ids_across_batches() {
     let (resources, _, _dir) = download_fixture().await;
@@ -108,6 +110,7 @@ async fn series_by_ids_preserves_order_duplicates_and_missing_ids_across_batches
     assert_eq!(queries.as_ref().load(Ordering::SeqCst), 0);
 }
 
+/// File groups follow the requested book order even when duplicate IDs span a batch boundary.
 #[tokio::test]
 async fn files_of_books_preserves_order_and_duplicates_across_batches() {
     let (resources, _, _dir) = download_fixture().await;
@@ -186,6 +189,7 @@ async fn files_of_books_preserves_order_and_duplicates_across_batches() {
     assert_eq!(queries.as_ref().load(Ordering::SeqCst), 0);
 }
 
+/// Different book queries produce consistent entries and reuse already resolved series metadata.
 #[tokio::test]
 async fn book_entries_share_one_read_model_and_reuse_the_resolved_series() {
     let (resources, file, _dir) = download_fixture().await;
@@ -234,6 +238,8 @@ async fn book_entries_share_one_read_model_and_reuse_the_resolved_series() {
     );
 }
 
+/// Book, series and file streams stay aligned across batch
+/// boundaries and surface later query failures.
 #[tokio::test]
 async fn list_books_aligns_streams_across_batches_and_propagates_errors() {
     let (resources, _, _dir) = download_fixture().await;
@@ -320,6 +326,7 @@ async fn list_books_aligns_streams_across_batches_and_propagates_errors() {
     assert!(library.list_books(Some("批次"), None).await.is_err());
 }
 
+/// A source filter selects matching books, not a subset of the editions attached to each match.
 #[tokio::test]
 async fn source_filter_selects_books_but_returns_all_their_editions() {
     let (resources, _, _dir) = download_fixture().await;
@@ -371,6 +378,8 @@ async fn source_filter_selects_books_but_returns_all_their_editions() {
     assert_eq!(entries[1].book.id, "local-only");
 }
 
+/// Series batches are fetched on demand, so a later database
+/// error appears only as that batch is read.
 #[tokio::test]
 async fn series_stream_queries_on_demand_and_reports_later_batch_errors() {
     let (resources, _, _dir) = download_fixture().await;
@@ -419,6 +428,7 @@ async fn series_stream_queries_on_demand_and_reports_later_batch_errors() {
     }
 }
 
+/// Consuming the first group of files must not issue queries for batches the caller may never read.
 #[tokio::test]
 async fn file_stream_does_not_prefetch_later_batches() {
     let (resources, _, _dir) = download_fixture().await;
@@ -441,6 +451,7 @@ async fn file_stream_does_not_prefetch_later_batches() {
     assert_eq!(consumed.as_ref().load(Ordering::SeqCst), QUERY_BATCH_SIZE);
 }
 
+/// Batched library matches annotate mixed catalog hits without changing result order.
 #[tokio::test]
 async fn search_annotations_batch_matches_and_preserve_mixed_result_order() {
     let (resources, _, _dir) = download_fixture().await;
@@ -565,6 +576,8 @@ async fn search_annotations_batch_matches_and_preserve_mixed_result_order() {
     assert_eq!(queries.as_ref().load(Ordering::SeqCst), 0);
 }
 
+/// Reading image-heavy cached HTML neither rewrites plugin
+/// markup nor queries individual image records.
 #[tokio::test]
 async fn cached_chapters_preserve_plugin_html_without_image_lookups() {
     let (resources, file, _dir) = download_fixture().await;
@@ -630,6 +643,7 @@ async fn cached_chapters_preserve_plugin_html_without_image_lookups() {
     }
 }
 
+/// Disabled instances remain visible alongside active ones in their original creation order.
 #[tokio::test]
 async fn plugin_instances_keep_creation_order_and_include_disabled() {
     let (resources, _, _dir) = download_fixture().await;

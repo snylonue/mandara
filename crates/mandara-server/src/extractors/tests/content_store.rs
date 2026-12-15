@@ -1,6 +1,7 @@
 use super::*;
 use crate::service::library::{AcquireContent, AcquireMetadata, MetadataOverrides};
 
+/// Identical uploads share the original bytes, but deleting one edition leaves the other usable.
 #[tokio::test]
 async fn identical_uploads_share_storage_but_delete_independently() {
     let f = Fixture::new().await;

@@ -30,6 +30,7 @@ function dialog(initialFileId: string | undefined = "local") {
 const submit = () => screen.getByRole("button", { name: "生成分享链接" });
 const check = (label: string) => screen.getByRole("checkbox", { name: new RegExp(label) }) as HTMLInputElement;
 
+// The membership payload must reflect the checked editions, not all available files.
 it("lets the user choose multiple content versions and sends only checked IDs", async () => {
   dialog();
   expect(check("精校版").checked).toBe(true);
@@ -43,6 +44,7 @@ it("lets the user choose multiple content versions and sends only checked IDs", 
   });
 });
 
+// The default must belong to the selection, and no default is valid when all files are unchecked.
 it("disables empty selection and changes the default file when its checkbox is cleared", async () => {
   dialog();
   fireEvent.click(check("精校版"));
@@ -53,6 +55,7 @@ it("disables empty selection and changes the default file when its checkbox is c
   expect(api).toHaveBeenCalledWith("/files/online/shares", { method: "POST", body: JSON.stringify({ kind: "book", file_ids: ["online"] }) });
 });
 
+// Preparing a draft alone must never publish a link.
 it("does not create a share when the draft is cancelled", () => {
   dialog();
   fireEvent.click(screen.getByRole("button", { name: "取消" }));
@@ -60,6 +63,7 @@ it("does not create a share when the draft is cancelled", () => {
   expect(api).not.toHaveBeenCalled();
 });
 
+// A failed creation keeps the chosen editions available for an explicit second attempt.
 it("keeps selected content after an error and permits a deliberate retry", async () => {
   vi.mocked(api).mockRejectedValueOnce(new Error("分享失败")).mockResolvedValueOnce(info);
   dialog();
@@ -72,6 +76,7 @@ it("keeps selected content after an error and permits a deliberate retry", async
   expect(api).toHaveBeenCalledTimes(2);
 });
 
+// A pending creation owns the dialog until completion, but cannot update a page the user has left.
 it("prevents duplicate submission and closing while busy, and ignores results after navigation", async () => {
   let finish!: (result: ShareInfo) => void;
   vi.mocked(api).mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
@@ -98,6 +103,7 @@ function page(detail: BookEntry = entry) {
   return render(<MemoryRouter initialEntries={["/books/book"]}><Routes><Route path="/books/:id" element={<BookDetailPage />} /></Routes></MemoryRouter>);
 }
 
+// Starting at the book level offers all editions and sends the selected subset in one request.
 it("offers every edition in the book hero and shares only selected files", async () => {
   const { container } = page();
   await screen.findByRole("heading", { name: "测试书籍" });
@@ -114,6 +120,7 @@ it("offers every edition in the book hero and shares only selected files", async
   expect(sent).toEqual([["/files/local/shares", { method: "POST", body: JSON.stringify({ kind: "book", file_ids: ["local", "online"] }) }]]);
 });
 
+// Starting from an edition card preselects that edition even when it is not first in the list.
 it("starts per-source sharing with that version selected instead of the first file", async () => {
   page();
   const title = await screen.findByText("网络版");
@@ -122,6 +129,7 @@ it("starts per-source sharing with that version selected instead of the first fi
   expect(check("精校版").checked).toBe(false);
 });
 
+// Neither existing editions nor the attachment form may offer obsolete per-file visibility controls.
 it("omits privacy controls for uploaded and plugin editions", async () => {
   page({ ...entry, files: [files[0], { ...files[1], format: "epub", content_mode: "file" }] });
   const plugin = (await screen.findByText("网络版")).closest(".file-card")! as HTMLElement;

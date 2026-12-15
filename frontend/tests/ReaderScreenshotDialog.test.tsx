@@ -11,6 +11,8 @@ const excerpt: ReaderExcerpt = {
   text: "只截取这句话。", title: "测试书名", chapter: "第二章", chapterIdx: 1,
   style: { background: "#fff", foreground: "#111", muted: "#666", accent: "#369", fontFamily: "serif" },
 };
+
+// Translate a rasterization deadline into the failed stage and an explanation rather than an internal code.
 it("shows the timed-out stage without exposing an untranslated timeout code", async () => {
   renderer.mockRejectedValueOnce(new ScreenshotStepError("rasterize", "screenshot-timeout"));
   render(<ReaderScreenshotDialog excerpt={excerpt} onClose={vi.fn()} />);
@@ -21,6 +23,7 @@ it("shows the timed-out stage without exposing an untranslated timeout code", as
   expect(alert.textContent).not.toContain("screenshot-timeout");
 });
 
+// Keep the browser's image error until regeneration succeeds, then remove the old diagnostic.
 it("shows the actual failure stage and clears diagnostics after a successful retry", async () => {
   renderer.mockRejectedValueOnce(new ScreenshotStepError("loadImages", "The source image cannot be decoded."));
   render(<ReaderScreenshotDialog excerpt={excerpt} onClose={vi.fn()} />);
@@ -50,6 +53,7 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+// Disabling attribution removes its fields from the render input without changing the selected text.
 it("renders only the excerpt and independently omits optional metadata", async () => {
   render(<ReaderScreenshotDialog excerpt={excerpt} onClose={vi.fn()} />);
   await screen.findByAltText("所选文字截图预览");
@@ -60,6 +64,7 @@ it("renders only the excerpt and independently omits optional metadata", async (
   expect((screen.getByLabelText("分享链接") as HTMLInputElement).disabled).toBe(true);
 });
 
+// Toggling a title must not replace the captured EPUB document or reset its selection endpoints.
 it("preserves the EPUB snapshot when metadata options change", async () => {
   const document = '<!doctype html><html><head><style>p{color:red}</style></head><body><p>正文</p></body></html>';
   const capture = { root: [1], start: { path: [1, 0], offset: 0 }, end: { path: [1, 0], offset: 1 }, scroll: [], windowScroll: { x: 0, y: 900 } };
@@ -70,6 +75,7 @@ it("preserves the EPUB snapshot when metadata options change", async () => {
   await waitFor(() => expect(renderer.mock.lastCall?.[0]).toMatchObject({ title: undefined, document, capture }));
 });
 
+// Adding a link is an explicit publishing action; later preview changes reuse the confirmed share.
 it("requires explicit confirmation to create a share and reuses its link", async () => {
   const create = vi.fn().mockResolvedValue("https://example.com/share/token/read?file_id=version");
   render(<ReaderScreenshotDialog excerpt={excerpt} createShareLink={create} onClose={vi.fn()} />);
@@ -87,6 +93,7 @@ it("requires explicit confirmation to create a share and reuses its link", async
   expect(create).toHaveBeenCalledTimes(1);
 });
 
+// An existing public link already identifies the edition and needs no new share request.
 it("reuses a public share without a write request and preserves the selected version", async () => {
   render(<ReaderScreenshotDialog excerpt={excerpt} shareLink="/share/public/read?file_id=two&chapter=0" onClose={vi.fn()} />);
   fireEvent.click(screen.getByLabelText("分享链接"));
@@ -95,6 +102,7 @@ it("reuses a public share without a write request and preserves the selected ver
   expect(screen.queryByRole("button", { name: "确认并生成分享链接" })).toBeNull();
 });
 
+// A denied share request should leave a usable local image export without a link.
 it("keeps saving without a link available after share permission errors", async () => {
   const create = vi.fn().mockRejectedValue(new Error("无权分享"));
   render(<ReaderScreenshotDialog excerpt={excerpt} createShareLink={create} onClose={vi.fn()} />);
@@ -106,6 +114,7 @@ it("keeps saving without a link available after share permission errors", async 
   expect((screen.getByRole("button", { name: "保存 PNG" }) as HTMLButtonElement).disabled).toBe(false);
 });
 
+// Offer a downloadable PNG even when writing the generated image to the clipboard fails.
 it("copies the generated PNG, handles rejection, and offers a PNG download", async () => {
   const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
   render(<ReaderScreenshotDialog excerpt={excerpt} onClose={vi.fn()} />);
@@ -122,6 +131,7 @@ it("copies the generated PNG, handles rejection, and offers a PNG download", asy
   expect(anchor.download).toBe("阅读摘录.png");
 });
 
+// An insecure page can still download the preview without trying a secure-context clipboard API.
 it("supports saving on insecure HTTP without attempting clipboard access", async () => {
   vi.stubGlobal("isSecureContext", false);
   render(<ReaderScreenshotDialog excerpt={excerpt} onClose={vi.fn()} />);
@@ -132,6 +142,7 @@ it("supports saving on insecure HTTP without attempting clipboard access", async
   expect(write).not.toHaveBeenCalled();
 });
 
+// Late renders must not replace a newer preview, and obsolete blob URLs must be released.
 it("ignores stale renders and revokes object URLs on changes and unmount", async () => {
   let finish!: (blob: Blob) => void;
   renderer.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
@@ -147,6 +158,7 @@ it("ignores stale renders and revokes object URLs on changes and unmount", async
   expect(revokeObjectURL).toHaveBeenCalledTimes(2);
 });
 
+// After a failed rerender, show a localized error rather than letting the user export an outdated PNG.
 it("shows translated size and rendering errors without exporting stale images", async () => {
   renderer.mockRejectedValueOnce(new Error("selection-size"));
   render(<ReaderScreenshotDialog excerpt={excerpt} onClose={vi.fn()} />);
@@ -157,6 +169,7 @@ it("shows translated size and rendering errors without exporting stale images", 
   await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("截图生成失败"));
 });
 
+// A render deadline should allow another attempt with the original excerpt still selected.
 it("reports timeouts and retries without losing the selection", async () => {
   renderer.mockRejectedValueOnce(new Error("screenshot-timeout"));
   render(<ReaderScreenshotDialog excerpt={excerpt} onClose={vi.fn()} />);
@@ -168,6 +181,7 @@ it("reports timeouts and retries without losing the selection", async () => {
   expect(renderer.mock.lastCall![0].text).toBe(excerpt.text);
 });
 
+// Changing render inputs or leaving the dialog must signal cancellation to the running renderer.
 it("aborts obsolete render work when options change and when the dialog closes", async () => {
   renderer.mockImplementation(() => new Promise(() => {}));
   const { unmount } = render(<ReaderScreenshotDialog excerpt={excerpt} onClose={vi.fn()} />);

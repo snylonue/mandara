@@ -117,6 +117,7 @@ fn router() -> Box<common::HttpHandler> {
     )
 }
 
+/// Return 404 and 500 responses to the guest rather than converting them into transport failures.
 #[tokio::test]
 async fn application_level_statuses_are_not_errors() {
     let server = common::MockServer::start(router());
@@ -132,6 +133,7 @@ async fn application_level_statuses_are_not_errors() {
     assert_eq!(resp.status, 500);
 }
 
+/// A successful fetch exposes the status, content type and original body bytes together.
 #[tokio::test]
 async fn response_headers_and_body_are_returned() {
     let server = common::MockServer::start(router());
@@ -145,17 +147,19 @@ async fn response_headers_and_body_are_returned() {
     );
 }
 
+/// The upstream echo server must receive both the requested POST method and payload.
 #[tokio::test]
 async fn post_body_and_method_are_sent() {
     let server = common::MockServer::start(router());
     let resp = request("POST", &server.url("/echo"), &[], Some(b"data".to_vec()))
         .await
         .expect("POST reaches the server");
-    let echoed = String::from_utf8_lossy(&resp.body);
-    assert!(echoed.contains("\"method\": \"POST\""), "{echoed}");
-    assert!(echoed.contains("\"body\": \"data\""), "{echoed}");
+    let echoed: serde_json::Value = serde_json::from_slice(&resp.body).unwrap();
+    assert_eq!(echoed["method"], "POST");
+    assert_eq!(echoed["body"], "data");
 }
 
+/// Custom HTTP method tokens must reach the server without case normalization.
 #[tokio::test]
 async fn method_tokens_keep_their_case() {
     let server = common::MockServer::start(router());
@@ -166,6 +170,8 @@ async fn method_tokens_keep_their_case() {
     assert_eq!(echoed["method"], "Custom-Method");
 }
 
+/// Reject empty or whitespace-containing method names
+/// rather than trimming them into valid requests.
 #[tokio::test]
 async fn invalid_method_tokens_are_rejected() {
     let server = common::MockServer::start(router());
@@ -177,6 +183,7 @@ async fn invalid_method_tokens_are_rejected() {
     }
 }
 
+/// Malformed addresses and non-HTTP schemes fail with the public invalid URL error.
 #[tokio::test]
 async fn malformed_and_unsupported_urls_are_rejected() {
     for url in ["not a URL", "file:///example"] {
@@ -184,6 +191,7 @@ async fn malformed_and_unsupported_urls_are_rejected() {
     }
 }
 
+/// A slow upstream cannot keep a request alive past the host timeout cap.
 #[tokio::test]
 async fn slow_source_hits_the_timeout_cap() {
     let server = common::MockServer::start(router());
@@ -203,6 +211,7 @@ async fn slow_source_hits_the_timeout_cap() {
     assert!(matches!(err, FetchError::Timeout(300)));
 }
 
+/// Receiving response headers must not stop the requested deadline while the body is stalled.
 #[tokio::test]
 async fn requested_timeout_covers_a_stalled_response_body() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -235,6 +244,7 @@ async fn requested_timeout_covers_a_stalled_response_body() {
     assert!(matches!(err, FetchError::Timeout(300)));
 }
 
+/// A large response must arrive intact even when it exceeds the former default body limit.
 #[tokio::test]
 async fn response_body_can_exceed_the_former_default_limit() {
     let server = common::MockServer::start(router());
@@ -243,6 +253,7 @@ async fn response_body_can_exceed_the_former_default_limit() {
     assert_eq!(response.body.len(), size);
 }
 
+/// After twelve redirects the guest receives the destination body and final URL.
 #[tokio::test]
 async fn redirect_chains_are_followed_and_reported() {
     let server = common::MockServer::start(router());
@@ -253,6 +264,7 @@ async fn redirect_chains_are_followed_and_reported() {
     assert!(resp.final_url.ends_with("/hello"));
 }
 
+/// A redirect to another origin must not carry the original request's credentials.
 #[tokio::test]
 async fn cross_origin_redirects_do_not_forward_credentials() {
     let destination = common::MockServer::start(router());

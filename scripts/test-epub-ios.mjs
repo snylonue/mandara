@@ -1,3 +1,5 @@
+// Check sandboxing, writing direction and fragment navigation across mobile browser profiles.
+// Returning to a chapter resets its scroll position without overriding publisher styles.
 // Build frontend/dist first. Run with PLAYWRIGHT_MODULE and BROWSER_BIN set.
 // READER_BROWSER selects chromium (default), firefox or webkit. Every request is mocked.
 import assert from "node:assert/strict";

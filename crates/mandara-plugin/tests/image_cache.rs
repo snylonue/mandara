@@ -109,12 +109,16 @@ async fn check_cache(name: &str, id: &str) {
     assert_eq!(requests.load(Ordering::SeqCst) - before, 2);
 }
 
+/// Wenku8 reuses stored illustrations across chapters and
+/// restarts, but not across isolated instances.
 #[tokio::test]
 #[ignore = "requires built Wenku8 component"]
 async fn compiled_guest_wenku8_image_cache() {
     check_cache("wenku8", "wenku8:volume:1:1").await;
 }
 
+/// Novelia restores image URLs and dimensions from persisted
+/// state without sharing another instance's cache.
 #[tokio::test]
 #[ignore = "requires built Novelia component"]
 async fn compiled_guest_novelia_image_cache() {

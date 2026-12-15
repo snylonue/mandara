@@ -1,5 +1,6 @@
 use super::*;
 
+/// API errors must send both the expected HTTP status and the matching JSON error payload.
 #[tokio::test]
 async fn errors_keep_status_and_structured_body() {
     let cases = [
@@ -47,6 +48,7 @@ async fn errors_keep_status_and_structured_body() {
     }
 }
 
+/// Wrapping a failure preserves its diagnostic context and the message from the underlying cause.
 #[test]
 fn diagnostic_errors_keep_their_original_cause() {
     let error = ApiError::internal(anyhow::anyhow!("root cause").context("cache write"));

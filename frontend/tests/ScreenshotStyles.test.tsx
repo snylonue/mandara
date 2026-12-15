@@ -1,6 +1,7 @@
 import { expect, it } from "vitest";
 import { screenshotSelectors } from "../src/screenshotStyles";
 
+// Split only at top-level commas, not inside quoted attributes, escapes or nested selector functions.
 it.each([
   ["p, span", ["p", "span"]],
   ['[data-value="a,b"],p', ['[data-value="a,b"]', "p"]],

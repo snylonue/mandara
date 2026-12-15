@@ -3,6 +3,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
 
+// Follow static imports in the production bundle: visiting a reader route should not load PNG export.
 test("keeps reader and screenshot code behind their production loading boundaries", async () => {
   const result = await build({
     root: fileURLToPath(new URL("../", import.meta.url)),

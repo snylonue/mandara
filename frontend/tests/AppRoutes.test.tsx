@@ -52,6 +52,7 @@ beforeEach(() => {
   state.loads = [];
 });
 
+// Check module loads as authentication resolves and navigation changes, not just the final page text.
 it("waits for authentication and loads only the visited page modules", async () => {
   state.resolved = false;
   const view = render(<MemoryRouter initialEntries={["/read/book"]}><App /></MemoryRouter>);
@@ -68,6 +69,7 @@ it("waits for authentication and loads only the visited page modules", async () 
   expect(view.container.querySelector(".app-reader")).toBeNull();
 });
 
+// An anonymous deep link to a protected page should load the login route instead of private content.
 it("redirects anonymous protected routes to the lazy login page", async () => {
   state.user = null;
   render(<MemoryRouter initialEntries={["/read/book"]}><App /></MemoryRouter>);
@@ -76,6 +78,7 @@ it("redirects anonymous protected routes to the lazy login page", async () => {
   expect(screen.queryByText("阅读器页面")).toBeNull();
 });
 
+// An unresolved account lookup must not delay a public share link.
 it("loads the public shared reader without waiting for authentication", async () => {
   state.user = null;
   state.resolved = false;
@@ -85,6 +88,7 @@ it("loads the public shared reader without waiting for authentication", async ()
   expect(view.container.querySelector(".app-reader")).not.toBeNull();
 });
 
+// Opening each URL directly must render its own lazy page, including routes with path parameters.
 it.each([
   ["/register", "注册页面"], ["/book/book", "书籍详情页面"],
   ["/series/series", "系列页面"], ["/plugins", "插件页面"],

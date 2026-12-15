@@ -1,4 +1,6 @@
 use super::*;
+
+/// Only distinct book subjects linked to the series become volumes; exclude the series itself.
 #[test]
 fn discovers_real_member_subjects_without_inventing_volumes() {
     let links = serde_json::from_value(serde_json::json!([

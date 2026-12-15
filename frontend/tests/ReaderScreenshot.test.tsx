@@ -31,6 +31,7 @@ function select(root: Node, start = 0, end = root.textContent!.length) {
   fireEvent(doc, new Event("selectionchange"));
 }
 
+// Wrapping must preserve every grapheme, including emoji sequences, CJK text and empty lines.
 it("wraps CJK, blank lines and emoji without splitting graphemes or losing text", () => {
   const lines = wrapScreenshotText("甲乙丙\n\n👩‍💻丁", 2, s => Array.from(new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(s)).length);
   expect(lines).toEqual(["甲乙", "丙", "", "👩‍💻丁"]);
@@ -38,6 +39,7 @@ it("wraps CJK, blank lines and emoji without splitting graphemes or losing text"
   expect(wrapScreenshotText(link, 20, s => s.length).join("")).toBe(link);
 });
 
+// A collapsed selection or a range crossing the chapter boundary must yield no exportable excerpt.
 it("only extracts a nonempty range wholly within chapter content", () => {
   const root = document.createElement("div");
   root.innerHTML = "<p>第一段</p><p>第二段</p>";
@@ -54,6 +56,7 @@ it("only extracts a nonempty range wholly within chapter content", () => {
   } finally { root.remove(); outside.remove(); }
 });
 
+// Check plain PNG output with and without attribution and reject both excessive text and excessive height.
 it("renders opaque PNG text with optional metadata and rejects excessive height or length", async () => {
   const blob = await renderReaderScreenshot({ text: "选择的正文", style });
   expect(blob.type).toBe("image/png");
@@ -67,6 +70,7 @@ it("renders opaque PNG text with optional metadata and rejects excessive height 
   await expect(renderReaderScreenshot({ text: "行\n".repeat(400), style })).rejects.toThrow("selection-size");
 });
 
+// The passage starts at the top inset and a small attribution line goes underneath on the scaled canvas.
 it("puts compact attribution below the passage and scales the final PNG without a decorative header", async () => {
   const passage = document.createElement("canvas");
   passage.width = 772;
@@ -86,6 +90,7 @@ it("puts compact attribution below the passage and scales the final PNG without 
   } finally { drawn.mockReset(); }
 });
 
+// Delay text measurement until fonts for every selected character have finished loading.
 it("loads all selected font subsets before measuring and drawing a screenshot", async () => {
   let complete!: () => void;
   const pending = new Promise<FontFace[]>(resolve => { complete = () => resolve([]); });
@@ -113,6 +118,7 @@ it("loads all selected font subsets before measuring and drawing a screenshot", 
   }
 });
 
+// A TXT selection exports only the highlighted prose and expires when the chapter changes.
 it("captures just selected TXT text and clears stale selections after chapter navigation", async () => {
   const passage = document.createElement("canvas");
   passage.width = 772; passage.height = 400;
@@ -138,6 +144,7 @@ it("captures just selected TXT text and clears stale selections after chapter na
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
+// Preserve an EPUB excerpt's appearance without applying publication styles to the surrounding reader.
 it("captures styled EPUB markup without injecting publisher CSS into the app", async () => {
   const passage = document.createElement("canvas");
   passage.width = 772;
@@ -168,6 +175,7 @@ it("captures styled EPUB markup without injecting publisher CSS into the app", a
   expect(document.head.textContent).not.toContain("writing-mode:vertical-rl;color:red");
 });
 
+// Reconstruct TXT paragraphs with the live column width, typography and reading palette.
 it("captures TXT paragraph structure, typography, theme tokens, and the actual column width", () => {
   const root = document.createElement("div");
   root.className = "epub-content";
@@ -191,6 +199,7 @@ it("captures TXT paragraph structure, typography, theme tokens, and the actual c
   root.remove();
 });
 
+// The EPUB rasterizer and final compositor must agree on the viewport the reader selected from.
 it("uses the source viewport when rasterizing and composing a selected EPUB passage", async () => {
   const passage = document.createElement("canvas");
   passage.width = 780; passage.height = 1000;
@@ -204,6 +213,7 @@ it("uses the source viewport when rasterizing and composing a selected EPUB pass
   expect([output.width, output.height]).toEqual([844, 1064]);
 });
 
+// Stalled font loading and PNG encoding each need a deadline so the preview can recover.
 it("times out browser font loading and PNG encoding instead of leaving the preview pending", async () => {
   vi.useFakeTimers();
   const descriptor = Object.getOwnPropertyDescriptor(document, "fonts");
@@ -226,6 +236,7 @@ it("times out browser font loading and PNG encoding instead of leaving the previ
   }
 });
 
+// Use the cropped passage's CSS dimensions even when bitmap limits force a fractional scale.
 it("composes a cropped, budget-scaled passage using its CSS size, not rounded device-pixel ratios", async () => {
   const passage = document.createElement("canvas"); passage.width = 1059; passage.height = 15098;
   passage.style.width = "772px"; passage.style.height = "11000px";

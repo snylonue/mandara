@@ -1,3 +1,5 @@
+// Check EPUB isolation, illustration fitting, vertical scrolling and navigation through footnotes.
+// Optional corpus snapshots also exercise image loading in every chapter.
 // Offline browser regression: intercept every request, never mutate a live DB.
 // npm install --prefix target/epub-audit/browser playwright
 // PLAYWRIGHT_MODULE=/absolute/path/to/playwright/index.mjs CHROMIUM_BIN=... node scripts/test-epub-reader.mjs [exported-book.json ...]

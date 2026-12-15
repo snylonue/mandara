@@ -151,6 +151,7 @@ async fn cached_count(library: &Library<'_>, file: &FileMeta) -> i64 {
         .unwrap()
 }
 
+/// A content-only provider can attach an edition without supplying or replacing book metadata.
 #[tokio::test]
 async fn content_attachment_does_not_require_book_metadata_from_its_provider() {
     use diesel_async::SimpleAsyncConnection as _;
@@ -201,6 +202,7 @@ async fn content_attachment_does_not_require_book_metadata_from_its_provider() {
     library.delete_file(&fixture.id).await.unwrap();
 }
 
+/// Honor the supplied file's download mode rather than reloading metadata or guessing a fallback.
 #[tokio::test]
 async fn downloads_use_the_supplied_content_form_without_reloading_metadata() {
     let (resources, mut file, _dir) = download_fixture().await;
@@ -225,6 +227,8 @@ async fn downloads_use_the_supplied_content_form_without_reloading_metadata() {
     library.delete_file(&file.id).await.unwrap();
 }
 
+/// A missing upload chapter joins pending file work and
+/// can be recovered from the retained original.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn uploaded_files_use_the_same_content_loading_path() {
     let (resources, fixture, _dir) = download_fixture().await;
@@ -312,6 +316,7 @@ async fn uploaded_files_use_the_same_content_loading_path() {
     library.delete_file(&fixture.id).await.unwrap();
 }
 
+/// Import must distinguish missing chapter bodies from explicitly supplied empty or populated ones.
 #[tokio::test]
 async fn declared_bodies_preserve_presence_through_ingestion() {
     let (resources, file, _dir) = download_fixture().await;
@@ -427,6 +432,8 @@ async fn declared_bodies_preserve_presence_through_ingestion() {
     library.delete_file(&file.id).await.unwrap();
 }
 
+/// Cached blank chapters remain readable; only SQL NULL
+/// represents a body that still needs fetching.
 #[tokio::test]
 async fn empty_cached_bodies_are_distinct_from_null_placeholders() {
     let (resources, file, _dir) = download_fixture().await;
@@ -479,6 +486,7 @@ async fn empty_cached_bodies_are_distinct_from_null_placeholders() {
     assert_eq!(cached_count(&library, &file).await, 2);
 }
 
+/// Refreshing metadata and rebuilding content update different parts of the same library entry.
 #[tokio::test]
 async fn metadata_refresh_and_content_rebuild_are_independent() {
     use diesel_async::SimpleAsyncConnection as _;
@@ -545,6 +553,7 @@ async fn metadata_refresh_and_content_rebuild_are_independent() {
     assert!(library.cached_chapter(&file.id, 2).await.unwrap().is_none());
 }
 
+/// After a directory shrinks, restart only sessions whose saved chapter is now out of bounds.
 #[tokio::test]
 async fn shrinking_a_directory_resets_only_progress_past_its_last_chapter() {
     use diesel_async::SimpleAsyncConnection as _;
@@ -601,6 +610,7 @@ async fn shrinking_a_directory_resets_only_progress_past_its_last_chapter() {
     );
 }
 
+/// A rebuild encountering a pending file retry reuses that work without blocking on completion.
 #[tokio::test]
 async fn rebuild_joins_a_pending_file_retry_without_waiting_for_its_result() {
     let (resources, mut file, _dir) = download_fixture().await;
@@ -625,6 +635,7 @@ async fn rebuild_joins_a_pending_file_retry_without_waiting_for_its_result() {
     assert_eq!(reader.await.unwrap().unwrap_err(), DownloadError::NotFound);
 }
 
+/// Concurrent rebuilds share both the queued chapter directory and the corresponding download.
 #[tokio::test]
 async fn overlapping_rebuilds_reuse_the_queued_directory_and_download() {
     let (resources, file, _dir) = download_fixture().await;
@@ -653,6 +664,7 @@ async fn overlapping_rebuilds_reuse_the_queued_directory_and_download() {
     assert_eq!(cached_count(&library, &file).await, 2);
 }
 
+/// A missing body late in a rebuild must not expose a mixture of old and replacement chapters.
 #[tokio::test]
 async fn missing_late_body_does_not_publish_a_partial_rebuild() {
     let (resources, file, _dir) = download_fixture().await;
@@ -694,6 +706,7 @@ async fn missing_late_body_does_not_publish_a_partial_rebuild() {
     }
 }
 
+/// Pending work must not block cache hits or stop unrelated chapter requests from progressing.
 #[tokio::test]
 async fn cached_reads_bypass_inflight_fetches_and_other_chapters_can_load() {
     let (resources, file, _dir) = download_fixture().await;
@@ -748,6 +761,7 @@ async fn cached_reads_bypass_inflight_fetches_and_other_chapters_can_load() {
     assert!(library.get_file(&file.id).await.unwrap().is_none());
 }
 
+/// Background fetching reuses existing bodies without confusing independently addressed content.
 #[tokio::test]
 async fn background_downloads_reuse_cache_and_keep_content_items_independent() {
     let (resources, first, _dir) = download_fixture().await;
@@ -823,6 +837,7 @@ async fn background_downloads_reuse_cache_and_keep_content_items_independent() {
     );
 }
 
+/// A guest result arriving after instance removal cannot create a dangling source reference.
 #[tokio::test]
 async fn completed_guest_calls_cannot_create_references_after_unregistration() {
     let (resources, file, _dir) = download_fixture().await;
@@ -871,6 +886,7 @@ async fn completed_guest_calls_cannot_create_references_after_unregistration() {
     assert_eq!(references, (false, false));
 }
 
+/// Group books by both instance and opaque series ID so similarly named series stay distinct.
 #[tokio::test]
 async fn explicit_series_groups_books_by_instance_and_opaque_series_id() {
     let (resources, _dir) = plugin_fixture().await;
@@ -941,6 +957,8 @@ async fn explicit_series_groups_books_by_instance_and_opaque_series_id() {
     assert_eq!(count, 0);
 }
 
+/// Legacy chapters stay linear after migration, and new
+/// auxiliary chapters retain their exclusion flag.
 #[tokio::test]
 async fn chapter_linear_migration_preserves_legacy_rows_and_auxiliary_flags() {
     use diesel_async::SimpleAsyncConnection as _;
@@ -980,6 +998,8 @@ async fn chapter_linear_migration_preserves_legacy_rows_and_auxiliary_flags() {
     drop(db);
 }
 
+/// Ingestion stores extracted illustration bytes and replaces
+/// chapter placeholders with stored image URLs.
 #[tokio::test]
 async fn ingest_stores_images_and_rewrites_placeholders() {
     let dir = tempdir("mandara-ingest-test-");

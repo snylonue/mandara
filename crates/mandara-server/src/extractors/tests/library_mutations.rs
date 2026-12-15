@@ -1,5 +1,6 @@
 use super::*;
 
+/// A failed rebuild must leave the previous readable chapter available.
 #[tokio::test]
 async fn failed_rebuild_keeps_the_last_readable_chapter() {
     let f = Fixture::new().await;
@@ -22,6 +23,7 @@ async fn failed_rebuild_keeps_the_last_readable_chapter() {
     assert_eq!(response_json(after).await, chapter);
 }
 
+/// If a reparse fails partway through, none of its replacement chapters become visible.
 #[tokio::test]
 async fn failed_reparse_rolls_back_all_chapter_replacements() {
     use crate::schema::chapters;
@@ -63,6 +65,7 @@ async fn failed_reparse_rolls_back_all_chapter_replacements() {
     assert_eq!(snapshot().await, before);
 }
 
+/// A late failure preserves saved progress and cannot undo an earlier file's successful reparse.
 #[tokio::test]
 async fn late_reparse_failure_preserves_progress_and_previous_file_commit() {
     use crate::schema::{book_files, sessions};
@@ -124,6 +127,7 @@ async fn late_reparse_failure_preserves_progress_and_previous_file_commit() {
     assert_eq!(progress, (1, 0.5));
 }
 
+/// A deletion racing with an attachment cannot silently cascade over the newly attached edition.
 #[tokio::test]
 async fn deleting_a_book_cannot_cascade_over_a_concurrent_attachment() {
     use diesel::connection::{InstrumentationEvent, SimpleConnection as _};
@@ -176,6 +180,7 @@ async fn deleting_a_book_cannot_cascade_over_a_concurrent_attachment() {
     assert_eq!(response_json(response).await["files"], json!(["attached"]));
 }
 
+/// An attachment that loses the race with deletion must fail instead of creating an orphaned file.
 #[tokio::test]
 async fn attachment_cannot_commit_after_book_deletion() {
     use diesel::connection::SimpleConnection as _;
@@ -235,6 +240,7 @@ async fn patch_error(response: Response, status: StatusCode) -> String {
     message.to_owned()
 }
 
+/// An explicit null removes series membership, but zero cannot identify a volume in a series.
 #[tokio::test]
 async fn explicit_null_unassigns_a_book_and_zero_is_not_a_valid_volume() {
     let f = book_in_series().await;
@@ -252,6 +258,7 @@ async fn explicit_null_unassigns_a_book_and_zero_is_not_a_valid_volume() {
     assert_eq!(persisted.volume_no, 0);
 }
 
+/// A title edit preserves the volume number; explicit null requests automatic numbering.
 #[tokio::test]
 async fn omitted_and_null_volume_numbers_have_distinct_patch_semantics() {
     let f = book_in_series().await;
@@ -273,6 +280,8 @@ async fn omitted_and_null_volume_numbers_have_distinct_patch_semantics() {
     }
 }
 
+/// Invalid JSON, media type and request size return distinct
+/// errors without committing book changes.
 #[tokio::test]
 async fn book_patch_json_rejections_preserve_status_and_leave_the_book_unchanged() {
     let f = book_in_series().await;
@@ -302,6 +311,7 @@ async fn book_patch_json_rejections_preserve_status_and_leave_the_book_unchanged
     assert_eq!(book.volume_no, 2);
 }
 
+/// An invalid ISBN rejects the entire edit, including otherwise valid title and volume changes.
 #[tokio::test]
 async fn invalid_metadata_patch_does_not_commit_a_volume_change() {
     let f = book_in_series().await;
@@ -322,6 +332,8 @@ async fn invalid_metadata_patch_does_not_commit_a_volume_change() {
     assert_eq!(json!(book), json!(before));
 }
 
+/// A volume conflict or late database error rolls back the
+/// same fields that a valid mixed patch commits.
 #[tokio::test]
 async fn mixed_book_patch_commits_only_after_all_fields_succeed() {
     let f = book_in_series().await;

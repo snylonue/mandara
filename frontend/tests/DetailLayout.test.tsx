@@ -22,6 +22,7 @@ beforeEach(() => {
 
 afterEach(() => { root.remove(); style.remove(); });
 
+// Both collapsed and expanded descriptions must wrap to the same column width as the title.
 it("uses the available column width for natural title and description wrapping", () => {
   expect(getComputedStyle(root.querySelector("h1")!).textWrap).toBe("wrap");
   const description = root.querySelector(".detail-desc")!;
@@ -33,6 +34,7 @@ it("uses the available column width for natural title and description wrapping",
   }
 });
 
+// Text inside a tag may shrink and wrap without shrinking its icon.
 it("allows long detail tags to wrap within their container", () => {
   for (const tag of root.querySelectorAll(".detail-info .tag")) {
     const computed = getComputedStyle(tag);
@@ -44,6 +46,7 @@ it("allows long detail tags to wrap within their container", () => {
   expect(getComputedStyle(root.querySelector("svg")!).flexShrink).toBe("0");
 });
 
+// Allow unbroken detail text to split without relaxing the no-wrap policy elsewhere.
 it("permits emergency breaks in detail text without changing other tags", () => {
   const info = getComputedStyle(root.querySelector(".detail-info")!);
   expect(info.overflowWrap).toBe("anywhere");

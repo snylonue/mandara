@@ -6,6 +6,8 @@ mod plugin_instance_names;
 mod plugin_visibility;
 mod source_foreign_keys;
 
+/// Migrating chapter bodies preserves dependent rows and
+/// distinguishes remote gaps from stored blanks.
 #[tokio::test]
 async fn nullable_content_migration_preserves_rows_and_cache_presence() {
     use diesel::{ExpressionMethods as _, QueryDsl as _};
@@ -111,6 +113,7 @@ async fn nullable_content_migration_preserves_rows_and_cache_presence() {
     drop(pool);
 }
 
+/// Splitting content identity from metadata keeps legacy records and their associations readable.
 #[tokio::test]
 async fn independent_content_migration_preserves_legacy_records() {
     use diesel::ExpressionMethods as _;
@@ -190,38 +193,15 @@ async fn independent_content_migration_preserves_legacy_records() {
     drop(pool);
 }
 
+/// Two simultaneous pool checkouts must both see WAL mode and enforce foreign keys.
 #[tokio::test]
-async fn diesel_pool_applies_pragmas_and_runs_queries() {
+async fn diesel_pool_enables_wal_and_foreign_keys_on_each_connection() {
+    use diesel_async::RunQueryDsl as _;
     let dir = tempdir("mandara-diesel-test-");
-    let db = dir.path().join("t.db");
-
-    // Create the schema through the Diesel connection (raw batch —
-    // the migrations runner owns the real schema; this is a test).
-    {
-        use diesel_async::SimpleAsyncConnection as _;
-        let pool0 = connect_diesel(&dir.path().join("t.db")).unwrap();
-        let mut c = pool0.get().await.unwrap();
-        c.batch_execute(
-            "CREATE TABLE users (id TEXT PRIMARY KEY NOT NULL, username TEXT NOT NULL UNIQUE, \
-                 password_hash TEXT NOT NULL DEFAULT '', role TEXT NOT NULL DEFAULT 'user');",
-        )
-        .await
-        .unwrap();
-    }
-
-    let pool = connect_diesel(&db).unwrap();
-    {
-        let mut conn = pool.get().await.unwrap();
-        use diesel::QueryDsl as _;
-        use diesel_async::RunQueryDsl as _;
-        let count: i64 = crate::schema::users::table
-            .select(diesel::dsl::count_star())
-            .first(&mut conn)
-            .await
-            .unwrap();
-        assert_eq!(count, 0);
-
-        // The custom setup ran the PRAGMAs on this pooled connection.
+    let pool = connect_diesel(&dir.path().join("t.db")).unwrap();
+    let first = pool.get().await.unwrap();
+    let second = pool.get().await.unwrap();
+    for mut conn in [first, second] {
         let mode: String = diesel::dsl::sql::<diesel::sql_types::Text>(
             "SELECT journal_mode FROM pragma_journal_mode()",
         )

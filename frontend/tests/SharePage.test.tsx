@@ -45,21 +45,8 @@ function sharePage(path = "/share/test") {
   const router = createMemoryRouter([{ path: "*", element: <App /> }], { initialEntries: [path] });
   return { ...render(<RouterProvider router={router} />), router };
 }
-function expectNoFooter() {
-  expect(screen.queryByText(/分享自 Mandara/)).toBeNull();
-  expect(screen.queryByRole("link", { name: "自己部署一个 Mandara" })).toBeNull();
-}
 
-it("does not show the promotional footer on the overview or in the reader", async () => {
-  sharePage();
-  fireEvent.click(await screen.findByRole("link", { name: "开始阅读" }));
-  await screen.findByText("序章正文");
-  expectNoFooter();
-  fireEvent.click(screen.getByRole("link", { name: "返回书籍详情" }));
-  await screen.findByRole("heading", { name: "测试书籍" });
-  expectNoFooter();
-});
-
+// Opening a token loads the overview and directory only; a chapter link must not prefetch prose.
 it("opens an anonymous book overview without fetching chapter content", async () => {
   const { container } = sharePage();
   await screen.findByRole("heading", { name: "测试书籍" });
@@ -74,6 +61,7 @@ it("opens an anonymous book overview without fetching chapter content", async ()
   expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(["/shares/test", "/shares/test/book"]);
 });
 
+// Anonymous chapter navigation and return to the book must not require credentials or save positions.
 it("reads the whole shared book and returns to its overview without authentication or progress writes", async () => {
   const { container } = sharePage();
   fireEvent.click(await screen.findByRole("link", { name: "开始阅读" }));
@@ -89,6 +77,7 @@ it("reads the whole shared book and returns to its overview without authenticati
   expect(vi.mocked(api).mock.calls.every(([path, init]) => path.startsWith("/shares/test") && !init?.method)).toBe(true);
 });
 
+// Selecting a TOC entry creates a history entry so browser Back returns to the overview.
 it("opens a selected chapter from the overview and supports browser back", async () => {
   const { router } = sharePage();
   fireEvent.click(await screen.findByRole("link", { name: "第一章" }));
@@ -99,18 +88,21 @@ it("opens a selected chapter from the overview and supports browser back", async
   expect(screen.queryByText("第一章正文")).toBeNull();
 });
 
+// A direct reading URL must reconstruct the chapter without relying on prior overview state.
 it("supports refreshing a shared reading URL", async () => {
   sharePage("/share/test/read?chapter=1");
   await screen.findByText("第一章正文");
   expect(screen.getByRole("link", { name: "返回书籍详情" }).getAttribute("href")).toBe("/share/test");
 });
 
+// Negative, out-of-bounds and non-integer parameters must not become chapter requests at those indices.
 it.each(["-1", "999", "NaN", "0.5"])("ignores an invalid chapter query %s", async (chapter) => {
   sharePage(`/share/test/read?chapter=${chapter}`);
   await screen.findByText("序章正文");
   expect(api).toHaveBeenCalledWith("/shares/test/chapters/0");
 });
 
+// A session link offers the saved position without forcing the visitor to resume there.
 it("keeps session shares on the overview and lets visitors choose the shared progress or the beginning", async () => {
   sharedView = { ...view, kind: "session", session: {
     id: "session", label: "手机", owner_username: "读者",
@@ -128,6 +120,7 @@ it("keeps session shares on the overview and lets visitors choose the shared pro
   await screen.findByText("序章正文");
 });
 
+// An empty directory must not cause an implicit request for chapter zero.
 it("handles books without chapters without requesting nonexistent content", async () => {
   sharedBook = { ...book, chapters: [] };
   sharePage();
@@ -136,6 +129,7 @@ it("handles books without chapters without requesting nonexistent content", asyn
   expect(vi.mocked(api).mock.calls).toHaveLength(2);
 });
 
+// An unusable token shows an error rather than exposing any reader controls or content.
 it("reports invalid or expired links instead of entering the reader", async () => {
   vi.mocked(api).mockRejectedValue(new Error("链接已过期"));
   sharePage();
@@ -143,6 +137,7 @@ it("reports invalid or expired links instead of entering the reader", async () =
   expect(screen.queryByRole("link", { name: "开始阅读" })).toBeNull();
 });
 
+// Late details from a previously visited token cannot replace the active share.
 it("discards requests from an old token when another share is opened", async () => {
   let resolve!: (value: ShareBookResponse) => void;
   const pending = new Promise<ShareBookResponse>((done) => { resolve = done; });
@@ -158,6 +153,7 @@ it("discards requests from an old token when another share is opened", async () 
   expect(screen.getByRole("link", { name: "开始阅读" }).getAttribute("href")).toBe("/share/test/read?chapter=0");
 });
 
+// A shared book displays the stored cover and can fall back to its remote image on failure.
 it("uses the normal detail hero with stored cover and remote fallback", async () => {
   const { container } = sharePage();
   await screen.findByRole("heading", { name: "测试书籍" });
@@ -183,6 +179,7 @@ function multipleSources() {
   });
 }
 
+// Each selected edition has its own chapter directory and illustrations behind the same token.
 it("shows all shared sources and isolates chapters and illustrations when switching versions", async () => {
   multipleSources();
   const { router } = sharePage();
@@ -203,6 +200,7 @@ it("shows all shared sources and isolates chapters and illustrations when switch
   expect(vi.mocked(api).mock.calls.every(([, init]) => !init?.method)).toBe(true);
 });
 
+// Reloading a non-default edition must retain both the file and the requested chapter.
 it("supports reloading a deep reading URL for a non-default source", async () => {
   multipleSources();
   sharePage("/share/test/read?file_id=source-file&chapter=1");
@@ -211,6 +209,7 @@ it("supports reloading a deep reading URL for a non-default source", async () =>
   expect(screen.getByRole("link", { name: "返回书籍详情" }).getAttribute("href")).toBe("/share/test?file_id=source-file");
 });
 
+// A forged file query must not trigger a lookup for an edition excluded from the share.
 it("does not request an unselected source from a manipulated URL", async () => {
   sharePage("/share/test/read?file_id=private-file");
   await screen.findByRole("alert");
@@ -218,6 +217,7 @@ it("does not request an unselected source from a manipulated URL", async () => {
   expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(["/shares/test"]);
 });
 
+// Directory responses received after an edition change must not overwrite the new TOC.
 it("discards a pending directory after changing content sources", async () => {
   multipleSources();
   const fallback = vi.mocked(api).getMockImplementation()!;
@@ -233,6 +233,7 @@ it("discards a pending directory after changing content sources", async () => {
   expect(screen.getByRole("link", { name: "第一章" })).toBeTruthy();
 });
 
+// Both implicit and explicit file selection require a user action before a missing body is repaired.
 it.each(["", "?file_id=source-file"])("downloads a missing shared chapter only on explicit retry for source %s", async (query) => {
   multipleSources();
   const fallback = vi.mocked(api).getMockImplementation()!;
@@ -261,6 +262,7 @@ it.each(["", "?file_id=source-file"])("downloads a missing shared chapter only o
   expect(vi.mocked(api).mock.calls.every(([path]) => path.startsWith("/shares/test"))).toBe(true);
 });
 
+// A failed repair stays actionable without silently issuing a second download.
 it("keeps a failed share download retryable without retrying automatically", async () => {
   const fallback = vi.mocked(api).getMockImplementation()!;
   let attempts = 0;
@@ -285,6 +287,7 @@ it("keeps a failed share download retryable without retrying automatically", asy
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+// A completed repair cannot replace the chapter now being read from another edition.
 it("discards a pending share repair after switching content sources", async () => {
   multipleSources();
   const fallback = vi.mocked(api).getMockImplementation()!;

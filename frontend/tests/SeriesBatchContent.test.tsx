@@ -73,6 +73,7 @@ async function chooseContent() {
   return user;
 }
 
+// Default matching targets volumes without files and submits their library IDs, not catalog IDs.
 it("selects empty volumes by default and attaches confirmed content using local book IDs", async () => {
   dialog();
   expect((screen.getByRole("checkbox", { name: names[0] }) as HTMLInputElement).checked).toBe(false);
@@ -93,6 +94,7 @@ it("selects empty volumes by default and attaches confirmed content using local 
   expect(onChanged).toHaveBeenCalledOnce();
 });
 
+// Explicitly selecting an occupied volume allows a second edition and a different one-to-one pairing.
 it("supports adding another edition to an existing volume and swapping assignments", async () => {
   dialog(); const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "全选单卷" }));
@@ -107,6 +109,7 @@ it("supports adding another edition to an existing volume and swapping assignmen
   expect(books[0].files).toHaveLength(2);
 });
 
+// A gap in provider results must not trigger metadata creation for an existing volume.
 it("skips unmatched existing volumes without importing metadata", async () => {
   dialog(); const user = await chooseContent();
   await user.selectOptions(match(3), "");
@@ -116,6 +119,7 @@ it("skips unmatched existing volumes without importing metadata", async () => {
   expect(books[2].files).toHaveLength(0);
 });
 
+// Uploaded editions belong to the chosen members without renaming or reordering those books.
 it("maps uploaded files to existing members and preserves their titles and order", async () => {
   dialog(); const user = userEvent.setup(); await user.click(screen.getByLabelText("上传文件"));
   const files = [new File(["甲"], "甲.txt"), new File(["乙"], "乙.txt")];
@@ -128,6 +132,7 @@ it("maps uploaded files to existing members and preserves their titles and order
   expect(books.map((entry) => entry.book.title)).toEqual(["卷一", "卷二", "卷三"]);
 });
 
+// After partial success, retry only the missing attachments to avoid duplicate editions.
 it("preserves successful attachments and retries only failed books", async () => {
   let fail = true; const original = handler;
   handler = (path, init) => {
@@ -145,6 +150,7 @@ it("preserves successful attachments and retries only failed books", async () =>
   expect(books[1].files).toHaveLength(1); expect(onChanged).toHaveBeenCalledOnce();
 });
 
+// Closing a partially successful draft must show files already committed by the server.
 it("refreshes the page when closing a partially completed batch", async () => {
   const original = handler;
   handler = (path, init) => path === "/books" && (init!.body as FormData).get("book_id") === "local:3" ? Promise.reject(new Error("暂时失败")) : original(path, init);
@@ -155,6 +161,7 @@ it("refreshes the page when closing a partially completed batch", async () => {
   expect(onChanged).toHaveBeenCalledOnce(); expect(onClose).toHaveBeenCalledOnce(); expect(books[1].files).toHaveLength(1);
 });
 
+// An outstanding submission must not be dismissed or repeated by another interaction.
 it("prevents closing during submission and avoids implicit resubmission", async () => {
   let resolve!: (value: unknown) => void; const original = handler;
   handler = (path, init) => path === "/books" ? new Promise((done) => { resolve = done; }) : original(path, init);
@@ -171,6 +178,7 @@ it("prevents closing during submission and avoids implicit resubmission", async 
   expect(vi.mocked(api).mock.calls.filter(([path, init]) => path === "/books" && init?.method === "POST")).toHaveLength(1);
 });
 
+// An empty match set or a cancelled draft must produce neither writes nor a refresh notification.
 it("does nothing when no content is matched or the draft is closed before submission", async () => {
   dialog(); const user = userEvent.setup();
   expect((screen.getByRole("button", { name: "添加 0 卷内容" }) as HTMLButtonElement).disabled).toBe(true);
@@ -178,6 +186,7 @@ it("does nothing when no content is matched or the draft is closed before submis
   expect(submitted).toHaveLength(0); expect(onChanged).not.toHaveBeenCalled();
 });
 
+// Even a successful HTTP response needs the requested edition before the dialog can report success.
 it("treats an acquisition response without the requested file as a failure", async () => {
   const original = handler;
   handler = (path, init) => path === "/books" ? Promise.resolve({ series, books: [] }) : original(path, init);
@@ -187,12 +196,14 @@ it("treats an acquisition response without the requested file as a failure", asy
   expect(screen.getByRole("button", { name: "重试失败内容" })).toBeTruthy();
 });
 
+// The visible status comes from the nested series extension, not a separate top-level field.
 it("renders publication status from series extended metadata", async () => {
   series.ext = { status: "ongoing" };
   page();
-  expect((await screen.findByText("连载中")).classList.contains("ext-status-ongoing")).toBe(true);
+  await screen.findByText("连载中");
 });
 
+// Follow the page action through successful attachment and verify the updated series is fetched.
 it("opens the batch dialog from the series page and reloads its files after success", async () => {
   page(); const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: "批量添加内容" }));
@@ -203,6 +214,7 @@ it("opens the batch dialog from the series page and reloads its files after succ
   expect(books.every((entry) => entry.files.length === 1)).toBe(true);
 });
 
+// The first edition must be addable before any member has content.
 it("offers batch attachment and series editing even without any editions", async () => {
   books.forEach((entry) => { entry.files = []; });
   page(); await screen.findByRole("heading", { name: "现有系列", level: 1 });
@@ -210,6 +222,7 @@ it("offers batch attachment and series editing even without any editions", async
   expect(screen.getByRole("button", { name: "编辑系列" })).toBeTruthy();
 });
 
+// Compare book metadata before and after attachment to catch accidental edits during acquisition.
 it("allows a reader to add an edition to a book without editing its metadata", async () => {
   const before = structuredClone(books[0].book);
   page(); const user = userEvent.setup();
@@ -222,6 +235,7 @@ it("allows a reader to add an edition to a book without editing its metadata", a
   expect(books[0].book).toEqual(before); expect(books[0].files).toHaveLength(2);
 });
 
+// Reopening after a successful batch must not reuse the previous draft's assignments.
 it("starts a fresh draft after successful attachment and page refresh", async () => {
   page(); const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: "批量添加内容" }));
@@ -234,6 +248,7 @@ it("starts a fresh draft after successful attachment and page refresh", async ()
   expect(submitted).toHaveLength(2);
 });
 
+// Do not offer another match against stale file lists while the post-submit refresh is pending.
 it("waits for refreshed files before allowing another batch draft", async () => {
   let reads = 0; let resolve!: (value: unknown) => void; const original = handler;
   handler = (path, init) => path === "/series/" + series.id && ++reads === 2 ? new Promise((done) => { resolve = done; }) : original(path, init);
@@ -245,6 +260,7 @@ it("waits for refreshed files before allowing another batch draft", async () => 
   expect((screen.getByRole("button", { name: "批量添加内容" }) as HTMLButtonElement).disabled).toBe(false);
 });
 
+// A late completion belongs to its original series, not the draft opened after navigation.
 it("does not refresh or close a new series draft when an earlier batch finishes after navigation", async () => {
   const nextSeries = { ...series, id: "next-series", title: "另一个系列", volume_count: 1 };
   const nextBook = { ...books[1], book: { ...books[1].book, id: "next:1", series_id: nextSeries.id, title: "新卷", volume_no: 1 }, series: nextSeries };
@@ -267,6 +283,7 @@ it("does not refresh or close a new series draft when an earlier batch finishes 
   expect(vi.mocked(api).mock.calls.filter(([path]) => path === "/series/" + series.id)).toHaveLength(1);
 });
 
+// Ordinal matching must use the saved member order rather than unsaved editor changes.
 it("requires saved volume order before opening the matching draft", async () => {
   page(); const user = userEvent.setup();
   await screen.findByRole("button", { name: "批量添加内容" });

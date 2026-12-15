@@ -10,6 +10,8 @@ async fn json_request(f: &Fixture, method: &str, uri: &str, token: &str, body: V
     response_json(response).await
 }
 
+/// A global reading context holds separate file positions,
+/// and synchronization copies only one of them.
 #[tokio::test]
 async fn global_sessions_keep_file_progress_independent_and_sync_exactly_one_file() {
     let f = Fixture::new().await;
@@ -176,6 +178,7 @@ async fn global_sessions_keep_file_progress_independent_and_sync_exactly_one_fil
     );
 }
 
+/// Shared access to a file does not authorize reading or modifying another account's sessions.
 #[tokio::test]
 async fn shared_files_do_not_grant_access_to_another_users_sessions() {
     let f = Fixture::new().await;
@@ -308,6 +311,7 @@ async fn shared_files_do_not_grant_access_to_another_users_sessions() {
     );
 }
 
+/// Registration creates one removable context; listing sessions or logging in cannot resurrect it.
 #[tokio::test]
 async fn account_creation_creates_one_ordinary_session_without_recreating_deleted_sessions() {
     let f = Fixture::new().await;
@@ -358,6 +362,8 @@ async fn account_creation_creates_one_ordinary_session_without_recreating_delete
     assert_eq!(remaining, json!([created]));
 }
 
+/// Migrating per-file sessions groups matching legacy labels
+/// while preserving progress and share links.
 #[tokio::test]
 async fn migration_groups_legacy_labels_without_losing_progress_or_shares() {
     use diesel::connection::SimpleConnection as _;

@@ -52,6 +52,7 @@ fn connection() -> SqliteConnection {
     conn
 }
 
+/// Use the instance name as a fallback only for plugin editions with no explicit label.
 #[test]
 fn only_unlabelled_plugin_files_use_the_instance_name() {
     let conn = &mut connection();
@@ -83,6 +84,7 @@ fn only_unlabelled_plugin_files_use_the_instance_name() {
     }
 }
 
+/// Reading stored columns through Diesel produces typed domain fields, not raw database strings.
 #[test]
 fn reads_domain_values_without_field_adapters() {
     use crate::schema::{book_files, books, chapters, shares, users};
@@ -144,6 +146,8 @@ fn reads_domain_values_without_field_adapters() {
     assert!(share.expires_at.is_none());
 }
 
+/// Typed domain values work as both write parameters and
+/// query filters without losing their meaning.
 #[test]
 fn writes_and_filters_with_domain_values() {
     use crate::schema::{book_files, books, series, shares, users};
@@ -231,6 +235,7 @@ fn writes_and_filters_with_domain_values() {
     }
 }
 
+/// Timestamp fields retain their values on readback, and clearing an expiry persists SQL NULL.
 #[test]
 fn native_timestamps_round_trip_and_nullable_expiry_clears() {
     use crate::schema::{shares, users};
@@ -277,6 +282,7 @@ fn native_timestamps_round_trip_and_nullable_expiry_clears() {
     );
 }
 
+/// Corrupt structured data, dates and enum labels must fail row decoding rather than get defaults.
 #[test]
 fn rejects_invalid_json_timestamps_and_enum_values() {
     use crate::schema::{book_files, books, series, shares, users};
@@ -339,6 +345,7 @@ fn rejects_invalid_json_timestamps_and_enum_values() {
     }
 }
 
+/// Renaming the extended metadata column preserves existing values across the migration.
 #[test]
 fn metadata_column_rename_preserves_values() {
     use crate::schema::{books, series};
@@ -364,6 +371,7 @@ fn metadata_column_rename_preserves_values() {
     assert_eq!(series.extra()["future"]["nested"], true);
 }
 
+/// Out-of-range database integers must fail decoding instead of wrapping into valid domain values.
 #[test]
 fn orm_rejects_invalid_integer_ranges() {
     use crate::schema::{book_files, books, chapters};
@@ -434,6 +442,7 @@ fn orm_rejects_invalid_integer_ranges() {
     }
 }
 
+/// Stored position tags distinguish fractions from offsets and reject unknown representations.
 #[test]
 fn position_discriminator_round_trips_and_rejects_unknown_values() {
     use crate::schema::sessions;
@@ -466,6 +475,7 @@ fn position_discriminator_round_trips_and_rejects_unknown_values() {
     ));
 }
 
+/// Reject negative or overflowing chapter indices and character offsets when loading a session.
 #[test]
 fn orm_rejects_invalid_progress_integers() {
     use crate::schema::sessions;
@@ -489,6 +499,7 @@ fn orm_rejects_invalid_progress_integers() {
     }
 }
 
+/// Even a decodable row cannot become reading progress without a context and a fraction in range.
 #[test]
 fn progress_conversion_validates_context_and_fraction() {
     use crate::schema::sessions;
@@ -507,6 +518,7 @@ fn progress_conversion_validates_context_and_fraction() {
     }
 }
 
+/// Updating and reading unsigned fields preserves both zero and the maximum representable value.
 #[test]
 fn unsigned_boundaries_round_trip_through_orm() {
     use crate::schema::{book_files, books, chapters, sessions};
@@ -578,6 +590,7 @@ fn unsigned_boundaries_round_trip_through_orm() {
     }
 }
 
+/// Insert models bind unsigned boundary values directly and store the intended integer values.
 #[test]
 fn inserts_serialize_unsigned_boundaries_without_call_site_conversions() {
     use crate::schema::{book_files, books, chapters, images, sessions};

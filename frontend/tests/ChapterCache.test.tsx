@@ -4,6 +4,7 @@ import type { Chapter } from "../src/types";
 
 const chapter = (idx: number, content = "正文"): Chapter => ({ idx, title: "章节", content });
 
+// Revisiting a chapter updates its eviction priority even if it was loaded first.
 it("evicts the least recently used chapter when the entry budget is reached", async () => {
   const cache = new ChapterCache({ maxEntries: 2 });
   const load = vi.fn(async idx => chapter(idx));
@@ -18,6 +19,7 @@ it("evicts the least recently used chapter when the entry budget is reached", as
   expect(load).toHaveBeenCalledTimes(3);
 });
 
+// Account for titles and body text in bytes so a few large chapters can hit the limit early.
 it("bounds retained UTF-16 text and title bytes independently of the chapter count", async () => {
   const cache = new ChapterCache({ maxEntries: 10, maxTextBytes: 20 });
   const load = async (idx: number) => chapter(idx);
@@ -33,6 +35,7 @@ it("bounds retained UTF-16 text and title bytes independently of the chapter cou
   expect(cache.get(3)?.idx).toBe(3);
 });
 
+// A single chapter larger than the budget is readable without flushing the existing cache.
 it("displays oversized chapters without retaining them or evicting useful neighbors", async () => {
   const cache = new ChapterCache({ maxTextBytes: 20 });
   await cache.load(0, async idx => chapter(idx));
@@ -42,6 +45,7 @@ it("displays oversized chapters without retaining them or evicting useful neighb
   expect(cache.get(0)?.idx).toBe(0);
 });
 
+// Two visits before resolution must share one loader invocation and its eventual result.
 it("shares an in-flight request across repeated visits to a chapter", async () => {
   const cache = new ChapterCache();
   let finish!: (chapter: Chapter) => void;
@@ -56,6 +60,7 @@ it("shares an in-flight request across repeated visits to a chapter", async () =
   expect(cache.get(0)?.idx).toBe(0);
 });
 
+// Neither an immediate throw nor a rejected promise may leave a permanently failed cache entry.
 it.each([false, true])("releases failed requests so explicit retries work after synchronous=%s failures", async synchronous => {
   const cache = new ChapterCache();
   const failure = new Error("章节尚未缓存");
@@ -70,6 +75,7 @@ it.each([false, true])("releases failed requests so explicit retries work after 
   expect(retry).toHaveBeenCalledTimes(1);
 });
 
+// The same chapter index in another reader or source must not return the previous book's prose.
 it("keeps separate readers and content sources isolated", async () => {
   const first = new ChapterCache();
   const second = new ChapterCache();

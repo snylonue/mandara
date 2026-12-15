@@ -39,6 +39,8 @@ fn metadata(
         .unwrap()
 }
 
+/// Migrated original-file metadata survives edits, and
+/// deleting the file still cascades to chapters.
 #[test]
 fn migration_preserves_metadata_and_foreign_key_dependents() {
     let conn = &mut connection();
@@ -58,6 +60,8 @@ fn migration_preserves_metadata_and_foreign_key_dependents() {
     assert_eq!(chapters::table.count().get_result::<i64>(conn).unwrap(), 0);
 }
 
+/// Inserts and updates accept a complete original-file record
+/// or none, never a partially populated one.
 #[test]
 fn inserts_and_updates_allow_only_complete_or_absent_originals() {
     let conn = &mut connection();
@@ -125,6 +129,7 @@ fn inserts_and_updates_allow_only_complete_or_absent_originals() {
         .unwrap();
 }
 
+/// An existing partial original aborts the migration without silently repairing or deleting data.
 #[test]
 fn migration_rejects_partial_existing_rows_without_rewriting_them() {
     for mask in 1_u8..7 {

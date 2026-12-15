@@ -1,5 +1,6 @@
 use super::*;
 
+/// Concurrent writes of identical bytes yield the same digest and one complete object on disk.
 #[tokio::test]
 async fn concurrent_puts_publish_a_single_complete_object() {
     let dir = crate::test_support::tempdir("mandara-objects-");

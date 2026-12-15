@@ -36,6 +36,7 @@ function load(content: string, onImageOpen = vi.fn()) {
   return { ...view, frame, doc };
 }
 
+// Contradictory user agents and feature probes exercise the sandbox exception while CSP still blocks scripts.
 it.each([
   ["supported", true, "unknown browser"],
   ["unsupported", false, "Mozilla/5.0 AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15"],
@@ -51,6 +52,7 @@ it.each([
   expect(frame.srcdoc).toMatch(/^<!doctype html><meta http-equiv="Content-Security-Policy"/i);
 });
 
+// Without a CSS feature probe, even a Safari user agent must keep the stricter frame sandbox.
 it.each([
   ["CSS", undefined],
   ["CSS.supports", {}],
@@ -62,6 +64,7 @@ it.each([
   expect(doc.querySelector('meta[http-equiv="Content-Security-Policy"]')!.getAttribute("content")).toContain("script-src 'none'");
 });
 
+// Both writing axes use the document scrollbar instead of changing the reader's outer layout.
 it.each(["horizontal-tb", "vertical-rl"])("uses a thin document scrollbar for %s reading", (mode) => {
   const content = `<!doctype html><html><body style="writing-mode:${mode}"><p>测试正文</p></body></html>`;
   const { doc, rerender } = load(content);
@@ -74,6 +77,7 @@ it.each(["horizontal-tb", "vertical-rl"])("uses a thin document scrollbar for %s
   expect(scrollbarWidth()).toBe("thin");
 });
 
+// Japanese language metadata must not exclude the Chinese glyph subsets or replace publisher styles.
 it("provides Chinese serif subsets inside Japanese-language publications without rewriting their styles", () => {
   const text = "看着路边陈旧的扬声器里轰鸣播放着音乐的样子，拉奇皱起了眉头。";
   const publisher = "p{font-weight:400}.original{opacity:0.4}";
@@ -110,6 +114,7 @@ it("provides Chinese serif subsets inside Japanese-language publications without
   expect(doc.head.querySelectorAll("style")[1].textContent).toBe(publisher);
 });
 
+// A frame becomes ready only after its fonts resolve, and an unmounted frame must stay silent.
 it.each([false, true])("waits for frame fonts and ignores stale readiness after unmount=%s", async (unmountEarly) => {
   const view = load("<!doctype html><html><body><p>测试正文</p></body></html>");
   // Let the native initial about:blank load finish before simulating another.
@@ -125,6 +130,7 @@ it.each([false, true])("waits for frame fonts and ignores stale readiness after 
   expect(props.onReady).toHaveBeenCalledTimes(unmountEarly ? 0 : 1);
 });
 
+// An active range stores endpoints until capture; clearing the range or reloading invalidates them.
 it("retains only selection endpoints until capture and clears them on deselection or reload", () => {
   const content = "<!doctype html><html><body><p>选中的正文</p></body></html>";
   const { doc, frame, rerender } = load(content);
@@ -161,6 +167,7 @@ function glyphRule(doc: Document) {
     (rule as CSSStyleRule).selectorText === ":where(img).gaiji") as CSSStyleRule | undefined;
 }
 
+// Inline character images should follow the surrounding type size in either writing direction.
 it.each(["horizontal-tb", "vertical-rl"])("provides text-sized inline gaiji defaults in %s documents", (mode) => {
   const content = `<!doctype html><html data-epub-layout="reflowable"><head><style></style></head>
     <body style="writing-mode:${mode}"><p>正文<img class="gaiji" alt="〓" width="72" height="80" src="/api/images/glyph">正文</p>
@@ -182,6 +189,7 @@ it.each(["horizontal-tb", "vertical-rl"])("provides text-sized inline gaiji defa
   expect(doc.head.querySelectorAll("style")).toHaveLength(2);
 });
 
+// Broad publisher image rules must not turn inline replacement characters into full illustrations.
 it.each(["horizontal-tb", "vertical-rl"])("keeps gaiji text-sized despite generic image rules in %s documents", (mode) => {
   const publisher = "img{max-width:100%;height:auto}";
   const content = `<!doctype html><html><head><style>${publisher}</style></head>
@@ -202,6 +210,7 @@ it.each(["horizontal-tb", "vertical-rl"])("keeps gaiji text-sized despite generi
   expect(doc.head.querySelectorAll("style")[1].textContent).toBe(publisher);
 });
 
+// Changing reader settings must not accumulate new structural styles or duplicate font definitions.
 it("reuses structural defaults and font rules across typography and theme changes", () => {
   const content = '<!doctype html><html><body><p>正文<img src="/api/images/illustration"></p></body></html>';
   const { doc, frame, rerender } = load(content);
@@ -228,6 +237,7 @@ it("reuses structural defaults and font rules across typography and theme change
   } finally { clone.mockRestore(); scan.mockRestore(); }
 });
 
+// Explicit glyph selectors take precedence over reader defaults without adding attributes to the book.
 it.each([".gaiji", "img.gaiji", ":where(img).gaiji"])("preserves publisher glyph styling with %s without rewriting markup", (selector) => {
   const publisher = selector + "{height:2em;vertical-align:middle}img{height:auto}";
   const { doc } = load(`<!doctype html><html><head><style>${publisher}</style></head>
@@ -241,6 +251,7 @@ it.each([".gaiji", "img.gaiji", ":where(img).gaiji"])("preserves publisher glyph
   expect(inline.getAttribute("style")).toBe("height:3em");
 });
 
+// Theme updates should use stable palette values without overriding publisher-defined effects.
 it("updates frame theme defaults without sampling animated colors or changing publisher effects", () => {
   const publisher = ".narration{color:#FFFFFF;text-shadow:0 0 0.3em #FF2D95}";
   const content = `<!doctype html><html><head><style>${publisher}</style></head>
@@ -265,6 +276,7 @@ it("updates frame theme defaults without sampling animated colors or changing pu
   }
 });
 
+// Fit a single image and its wrappers to the viewport without styling nested SVGs as separate pages.
 it.each([
   '<img class="cover" width="1200" height="1800" src="/api/images/cover">',
   '<svg viewBox="0 0 1200 1800"><title>彩页</title><image width="1200" height="1800" href="/api/images/cover" /></svg>',
@@ -297,6 +309,7 @@ it.each([
   expect(doc.head.querySelectorAll("style")).toHaveLength(2);
 });
 
+// Captions, tables, character images and multiple illustrations must not activate single-page fitting.
 it.each([
   '<p>正文</p><img src="/api/images/illustration">',
   '<img src="/api/images/one"><img src="/api/images/two">',
@@ -310,6 +323,7 @@ it.each([
   expect(doc.head.querySelector("style")!.textContent).not.toContain("overflow: hidden");
 });
 
+// A pre-paginated cover keeps its declared viewport even when it is the only image on the page.
 it("preserves fixed-layout illustration scaling", () => {
   const { doc } = load(`<!doctype html><html data-epub-layout="pre-paginated"><head><meta name="viewport" content="width=600,height=800"></head><body><img width="600" height="800" src="/api/images/cover"></body></html>`);
   expect(doc.documentElement.hasAttribute("data-mandara-image-only")).toBe(false);
@@ -317,6 +331,7 @@ it("preserves fixed-layout illustration scaling", () => {
   expect(doc.documentElement.style.height).toBe("800px");
 });
 
+// Fixed-layout character images retain publisher dimensions rather than reflowable font-relative sizing.
 it("does not add glyph sizing defaults to fixed-layout publications", () => {
   const { doc } = load(`<!doctype html><html data-epub-layout="pre-paginated"><head>
     <meta name="viewport" content="width=600,height=800"></head><body>
@@ -324,6 +339,7 @@ it("does not add glyph sizing defaults to fixed-layout publications", () => {
   expect(glyphRule(doc)).toBeUndefined();
 });
 
+// Only a click opens the original image; touch and context-menu events leave the publication intact.
 it.each([
   '<img src="/api/images/illustration" alt="插图">',
   '<svg><title>插图</title><image href="/api/images/illustration" /></svg>',
@@ -341,6 +357,7 @@ it.each([
   expect(doc.body.innerHTML).toBe(original);
 });
 
+// Image preview must defer to links, modifier keys and active text selection.
 it("preserves link navigation, modified clicks and text selection around illustrations", () => {
   const onImageOpen = vi.fn();
   const { doc } = load('<!doctype html><html><body><p>正文</p><img src="/api/images/illustration"><a href="epub:chapter/2"><img src="/api/images/linked"></a></body></html>', onImageOpen);

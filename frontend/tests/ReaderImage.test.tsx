@@ -26,6 +26,7 @@ beforeEach(() => {
 });
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
+// HTML images and both SVG link syntaxes resolve to the original illustration without DOM annotations.
 it.each([
   '<img src="/api/images/illustration" alt="彩色插图">',
   '<svg><title>彩色插图</title><image href="/api/images/illustration" /></svg>',
@@ -38,6 +39,7 @@ it.each([
   expect(root.innerHTML).not.toContain("data-mandara");
 });
 
+// Do not open glyphs, linked images, ambiguous SVGs or URLs outside the supported image policy.
 it.each([
   '<img class="gaiji" src="/api/images/glyph">',
   '<a href="epub:chapter/2"><img src="/api/images/illustration"></a>',
@@ -54,6 +56,7 @@ it.each([
   expect(readerImageAt(root.querySelector("img,svg")!)).toBeNull();
 });
 
+// The preview should use embedded image data or the responsive candidate actually shown to the reader.
 it("accepts embedded image data and the displayed responsive image", () => {
   const img = document.createElement("img");
   img.src = "data:image/png;base64,cG5n";
@@ -62,6 +65,7 @@ it("accepts embedded image data and the displayed responsive image", () => {
   expect(readerImageAt(img)?.src).toBe(image.src);
 });
 
+// An ordinary image outside the EPUB frame keeps the browser's native long-press menu available.
 it("shows a native image outside the frame without swallowing long-press events", () => {
   render(<ReaderImageDialog image={image} onClose={vi.fn()} />);
   const preview = screen.getByRole("img", { name: image.alt });
@@ -75,6 +79,7 @@ it("shows a native image outside the frame without swallowing long-press events"
   expect(original.getAttribute("target")).toBe("_blank");
 });
 
+// Prepare the original file before the click so native sharing runs during the user gesture.
 it("shares only the prepared original file synchronously from the button click", async () => {
   render(<ReaderImageDialog image={image} onClose={vi.fn()} />);
   const button = screen.getByRole("button", { name: "系统分享" }) as HTMLButtonElement;
@@ -93,6 +98,7 @@ it("shares only the prepared original file synchronously from the button click",
   await waitFor(() => expect(button.disabled).toBe(false));
 });
 
+// On insecure origins the image stays usable without a speculative file download for sharing.
 it("keeps the original available on HTTP without fetching for unsupported sharing", () => {
   vi.stubGlobal("isSecureContext", false);
   render(<ReaderImageDialog image={image} onClose={vi.fn()} />);
@@ -102,6 +108,7 @@ it("keeps the original available on HTTP without fetching for unsupported sharin
   expect(fetchImage).not.toHaveBeenCalled();
 });
 
+// If sharing is unavailable or preparation fails, native image interaction must still work.
 it.each(["missing", "file-unsupported", "fetch-failed"])("preserves long-press fallback when sharing is %s", async failure => {
   if (failure === "missing") Object.defineProperty(navigator, "canShare", { configurable: true, value: undefined });
   if (failure === "file-unsupported") canShare.mockReturnValue(false);
@@ -115,6 +122,7 @@ it.each(["missing", "file-unsupported", "fetch-failed"])("preserves long-press f
   expect(share).not.toHaveBeenCalled();
 });
 
+// Cancelling a native sheet is silent; a real error should be visible and recoverable.
 it("ignores cancellation but reports share failure and allows retry", async () => {
   share.mockRejectedValueOnce(new DOMException("cancelled", "AbortError"));
   render(<ReaderImageDialog image={image} onClose={vi.fn()} />);
@@ -130,6 +138,7 @@ it("ignores cancellation but reports share failure and allows retry", async () =
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
 });
 
+// While a native share is pending, repeated actions cannot submit twice or close the viewer.
 it("does not dismiss or submit again while the native share sheet is open", async () => {
   let finish!: () => void;
   share.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
@@ -147,6 +156,7 @@ it("does not dismiss or submit again while the native share sheet is open", asyn
   expect(close).toHaveBeenCalledTimes(1);
 });
 
+// Closing during file preparation must cancel the pending download.
 it("aborts pending file preparation when the viewer closes", async () => {
   let resolve!: (response: unknown) => void;
   fetchImage.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
@@ -158,6 +168,7 @@ it("aborts pending file preparation when the viewer closes", async () => {
   expect(canShare).not.toHaveBeenCalled();
 });
 
+// Opening an illustration from either document mode must leave the reader on its current chapter.
 it.each([false, true])("opens illustrations from the reader with isolated EPUB=%s without changing the chapter", async isolated => {
   const markup = '<p>正文</p><img src="/api/images/illustration" alt="彩色插图">';
   const content = isolated ? '<!doctype html><html><body>' + markup + '</body></html>' : markup;

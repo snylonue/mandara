@@ -1,5 +1,6 @@
 use super::*;
 
+/// Volume assignments enforce unsigned bounds, including when automatic numbering would exceed u32.
 #[tokio::test]
 async fn volume_writes_require_unsigned_integers_and_reject_auto_number_overflow() {
     let fixture = Fixture::new().await;

@@ -40,6 +40,7 @@ async fn assert_cover(fixture: &Fixture, expected: &[u8]) {
     );
 }
 
+/// A signed-in reader can add a cover and replace it with a different stored image.
 #[tokio::test]
 async fn authenticated_readers_can_upload_or_replace_a_cover() {
     let fixture = Fixture::new().await;
@@ -97,6 +98,7 @@ async fn authenticated_readers_can_upload_or_replace_a_cover() {
     );
 }
 
+/// Unauthorized cover uploads and metadata patches are rejected without polling the request stream.
 #[tokio::test]
 async fn book_mutations_reject_before_reading_the_body() {
     async fn unexpected_body() -> Result<axum::body::Bytes, std::io::Error> {
@@ -122,6 +124,7 @@ async fn book_mutations_reject_before_reading_the_body() {
     }
 }
 
+/// File signatures identify supported cover types without requiring a full image decode.
 #[tokio::test]
 async fn recognizes_all_supported_cover_formats_without_decoding() {
     let fixture = Fixture::new().await;
@@ -150,6 +153,7 @@ async fn recognizes_all_supported_cover_formats_without_decoding() {
     }
 }
 
+/// A rejected replacement must leave the previously stored cover available.
 #[tokio::test]
 async fn invalid_upload_leaves_existing_cover_unchanged() {
     let fixture = Fixture::new().await;
@@ -178,6 +182,8 @@ async fn invalid_upload_leaves_existing_cover_unchanged() {
     assert_cover(&fixture, GIF).await;
 }
 
+/// Cover uploads obey the configured server request limit
+/// rather than an extra image-specific ceiling.
 #[tokio::test]
 async fn only_the_server_request_limit_applies_to_cover_size() {
     let fixture = Fixture::new().await;

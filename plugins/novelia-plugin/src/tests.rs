@@ -11,6 +11,7 @@ fn settings(translation: u32) -> Settings {
     }
 }
 
+/// Book-level IDs and links resolve without an upload filename, but incomplete references fail.
 #[test]
 fn book_references_do_not_require_upload_filenames() {
     for raw in [
@@ -41,6 +42,7 @@ fn book_references_do_not_require_upload_filenames() {
     }
 }
 
+/// List each upload separately and distinguish unavailable translations from selectable content.
 #[test]
 fn content_choices_preserve_every_upload_and_mark_unavailable_translations() {
     let novel: WenkuNovel = serde_json::from_value(json!({"volumeJp": [
@@ -67,6 +69,8 @@ fn content_choices_preserve_every_upload_and_mark_unavailable_translations() {
     );
 }
 
+/// Changing credentials or endpoints isolates cached tokens;
+/// changing translation preference does not.
 #[test]
 fn token_scope_tracks_credentials_and_endpoints_but_not_translation() {
     let original = settings(0);
@@ -91,6 +95,7 @@ fn token_scope_tracks_credentials_and_endpoints_but_not_translation() {
     assert_ne!(first.auth_scope(), second.auth_scope());
 }
 
+/// Opaque IDs encode their components reversibly and reject malformed component boundaries.
 #[test]
 fn opaque_ids_roundtrip_and_reject_malformed_components() {
     assert_eq!(
@@ -118,6 +123,7 @@ fn opaque_ids_roundtrip_and_reject_malformed_components() {
     }
 }
 
+/// Escape path segments and preserve separate translation query values when building request URLs.
 #[test]
 fn url_segments_and_repeated_translation_queries_are_encoded() {
     let s = settings(0);
@@ -145,6 +151,7 @@ fn url_segments_and_repeated_translation_queries_are_encoded() {
     assert!(file_url(&settings(4), "123", &volume).is_none());
 }
 
+/// Offsets spanning multiple pages return the requested slice and account for a short final page.
 #[test]
 fn pagination_handles_offsets_crossing_pages_and_last_page_totals() {
     let mut calls = vec![];
@@ -204,6 +211,7 @@ fn pagination_handles_offsets_crossing_pages_and_last_page_totals() {
     );
 }
 
+/// Web catalog headings do not count as readable chapters in metadata or the TOC.
 #[test]
 fn web_metadata_and_toc_ignore_heading_rows() {
     let novel: WebNovel = serde_json::from_value(json!({
@@ -222,6 +230,7 @@ fn web_metadata_and_toc_ignore_heading_rows() {
     );
 }
 
+/// Skip partial translations without treating a genuinely empty chapter as missing.
 #[test]
 fn translation_selection_ignores_incomplete_arrays_and_keeps_empty_chapters() {
     let mut chapter: WebChapter = serde_json::from_value(json!({
@@ -252,6 +261,7 @@ fn translation_selection_ignores_incomplete_arrays_and_keeps_empty_chapters() {
     );
 }
 
+/// Escape translated prose while preserving the original paragraph's illustration markup.
 #[test]
 fn html_escapes_prose_and_preserves_images_from_original_paragraphs() {
     let original = vec![
@@ -272,6 +282,8 @@ fn html_escapes_prose_and_preserves_images_from_original_paragraphs() {
     assert!(html.ends_with("<p></p>"));
 }
 
+/// Exact upstream filenames identify volumes across
+/// reordering; a renamed upload gets a new identity.
 #[test]
 fn wenku_uses_exact_upstream_volume_ids_without_metadata_or_asins() {
     let mut novel: WenkuNovel = serde_json::from_value(json!({"volumeJp": [
@@ -293,6 +305,7 @@ fn wenku_uses_exact_upstream_volume_ids_without_metadata_or_asins() {
     assert!(novel.upload("第 一 卷.txt").is_none());
 }
 
+/// Every upload in the recorded response is individually addressable through its encoded volume ID.
 #[test]
 fn recorded_wenku_snapshot_addresses_each_upload_by_volume_id() {
     let novel: WenkuNovel = serde_json::from_str(include_str!(
@@ -309,6 +322,8 @@ fn recorded_wenku_snapshot_addresses_each_upload_by_volume_id() {
     }
 }
 
+/// Missing settings use defaults without trimming explicit
+/// credentials or resetting the translation choice.
 #[test]
 fn configuration_preserves_supplied_text_and_defaults_only_when_missing() {
     let defaults = Settings::from_values(&[]);
@@ -327,6 +342,7 @@ fn configuration_preserves_supplied_text_and_defaults_only_when_missing() {
     assert_eq!(configured.translation, 2);
 }
 
+/// Explicitly empty API and authentication endpoints are distinct from omitted configuration.
 #[test]
 fn empty_configured_urls_are_not_replaced_with_defaults() {
     let s = Settings::from_values(&[
@@ -341,6 +357,8 @@ fn empty_configured_urls_are_not_replaced_with_defaults() {
     assert!(s.auth_base.is_empty());
 }
 
+/// URL construction preserves the configured scheme and
+/// authority rather than imposing a plugin policy.
 #[test]
 fn endpoints_use_configured_addresses_without_plugin_policy_checks() {
     let url = endpoint(

@@ -48,6 +48,7 @@ async fn post_multipart(
         .unwrap()
 }
 
+/// Browsing the example source does not populate the shared library until a reader acquires a book.
 #[tokio::test]
 async fn hello_is_imported_only_when_acquired() {
     let f = Fixture::with_plugin_file(Some("hello.wasm")).await;
@@ -118,6 +119,7 @@ async fn hello_is_imported_only_when_acquired() {
     assert_eq!(stored.label, "新名称");
 }
 
+/// An empty library still has a permanent local source that cannot be managed as a plugin.
 #[tokio::test]
 async fn local_is_permanent_and_not_a_plugin_even_in_an_empty_library() {
     let f = Fixture::new().await;
@@ -167,6 +169,8 @@ async fn local_is_permanent_and_not_a_plugin_even_in_an_empty_library() {
     );
 }
 
+/// Attaching plugin content alone does not give a manually
+/// described book a metadata refresh source.
 #[tokio::test]
 async fn refresh_requires_a_metadata_source_not_a_plugin_file() {
     let f = Fixture::with_plugin(true).await;
@@ -194,6 +198,8 @@ async fn refresh_requires_a_metadata_source_not_a_plugin_file() {
     }
 }
 
+/// References to either metadata or file content independently
+/// prevent deletion of the source instance.
 #[tokio::test]
 async fn deletion_protects_independent_plugin_metadata_and_content_sources() {
     let f = Fixture::with_plugin(true).await;
@@ -258,6 +264,7 @@ async fn deletion_protects_independent_plugin_metadata_and_content_sources() {
     );
 }
 
+/// A failed chapter write rolls back the file and both provider associations in the acquisition.
 #[tokio::test]
 async fn a_late_chapter_failure_rolls_back_both_sources_and_the_file() {
     let f = Fixture::with_plugin(true).await;
@@ -306,6 +313,8 @@ async fn a_late_chapter_failure_rolls_back_both_sources_and_the_file() {
     f.state.plugins().unregister("fixture").await.unwrap();
 }
 
+/// Even without books, a series reference protects an
+/// unavailable plugin until the series is removed.
 #[tokio::test]
 async fn series_alone_protects_an_unloaded_plugin_until_removed() {
     let f = Fixture::new().await;
@@ -332,6 +341,7 @@ async fn series_alone_protects_an_unloaded_plugin_until_removed() {
     );
 }
 
+/// Attaching an edition rejects malformed multipart metadata and trims the supplied label.
 #[tokio::test]
 async fn file_attachment_uses_the_shared_multipart_extractor() {
     let f = Fixture::new().await;
@@ -353,6 +363,7 @@ async fn file_attachment_uses_the_shared_multipart_extractor() {
     assert_eq!(file["label"], "另一版本");
 }
 
+/// A reader other than the importer can change the label of a shared plugin edition.
 #[tokio::test]
 async fn readers_can_rename_plugin_content_added_by_another_user() {
     let f = Fixture::with_plugin(true).await;
@@ -394,6 +405,7 @@ async fn readers_can_rename_plugin_content_added_by_another_user() {
     assert_eq!(response_json(response).await["label"], "校对版");
 }
 
+/// Empty book and series entries can be organized and removed by a different signed-in reader.
 #[tokio::test]
 async fn another_reader_can_organize_and_delete_empty_library_entries() {
     let f = Fixture::new().await;
@@ -462,6 +474,7 @@ async fn another_reader_can_organize_and_delete_empty_library_entries() {
     }
 }
 
+/// An upload creates local metadata and makes the resulting book available to other accounts.
 #[tokio::test]
 async fn uploads_use_local_metadata_and_are_shared_with_other_readers() {
     let f = Fixture::with_plugin(true).await;

@@ -14,6 +14,7 @@ async fn fixture() -> (tempfile::TempDir, DieselDb) {
     (dir, db)
 }
 
+/// Binary state survives reopening storage and cannot be read through another instance's namespace.
 #[tokio::test]
 async fn state_is_binary_scoped_and_durable() {
     let (dir, db) = fixture().await;
@@ -44,6 +45,8 @@ async fn state_is_binary_scoped_and_durable() {
     drop(db);
 }
 
+/// Large values and many keys must remain retrievable rather
+/// than being silently truncated or evicted.
 #[tokio::test]
 async fn state_accepts_large_values_and_many_entries() {
     let (_dir, db) = fixture().await;
@@ -97,6 +100,7 @@ async fn service(db: &DieselDb) -> super::super::plugins::PluginRegistry {
         .unwrap()
 }
 
+/// Registration succeeds even when the database refuses placeholder names and subsequent renames.
 #[tokio::test]
 async fn registration_inserts_the_final_name_without_a_follow_up_write() {
     use crate::schema::sources;
@@ -147,6 +151,7 @@ async fn registration_inserts_the_final_name_without_a_follow_up_write() {
     );
 }
 
+/// Reading plugin metadata must not require access to an instance's stored state.
 #[tokio::test]
 async fn introspection_is_independent_of_instance_state() {
     let (_dir, db) = fixture().await;
@@ -173,6 +178,7 @@ async fn introspection_is_independent_of_instance_state() {
     assert_eq!(first.get("demo:metadata-called").await.unwrap(), None);
 }
 
+/// Service calls isolate state by instance, and removing an instance clears its persistent entries.
 #[tokio::test]
 async fn service_binds_instance_state_and_unregister_cascades() {
     let (_dir, db) = fixture().await;

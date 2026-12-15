@@ -2,6 +2,8 @@ use super::ContentPreview;
 use mandara_core::model::ContentMode;
 use mandara_core::source::{SourceDeclaredChapter, SourceDeclaredContent};
 
+/// Chapter and file previews expose only content ID, mode
+/// and count, even when the guest supplies prose.
 #[test]
 fn content_preview_excludes_bodies_and_preserves_independent_identity() {
     let preview = ContentPreview::from(SourceDeclaredContent {

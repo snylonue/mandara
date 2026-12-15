@@ -53,6 +53,7 @@ function setup({ scale = 1, dx = 0, dy = 3, mismatch = false, display = "block",
     restore: screenshotLayout(source, pairs, { x: 0, y: 0, width: 240 * scale, height: 60 * scale }, controller.signal) };
 }
 
+// Correct consistent offsets in the export clone while preserving source text, structure and inline order.
 it.each([{}, { scale: 2 }, { dx: 3, dy: 0 }, { display: "table-cell" }, { positioned: true }])("validates and aligns ordinary inline flow without any annotation markup: %j", async options => {
   const { source, clone, svg, restore } = setup(options); const before = source.outerHTML;
   const span = clone.firstElementChild!;
@@ -65,17 +66,20 @@ it.each([{}, { scale: 2 }, { dx: 3, dy: 0 }, { display: "table-cell" }, { positi
   expect(document.documentElement.children).toHaveLength(2);
 });
 
+// A matching clone should pass verification without any corrective DOM changes.
 it("does not rewrite flow that already satisfies the source contract", async () => {
   const { clone, svg, restore } = setup({ dy: 0 }); const before = clone.outerHTML;
   await restore(svg); expect(clone.outerHTML).toBe(before);
 });
 
+// Different line-by-line shifts indicate reflow, not a single translation the renderer can undo.
 it("rejects nonuniform reflow instead of silently treating it as an offset", async () => {
   const { source, svg, restore } = setup({ mismatch: true }); const before = source.outerHTML;
   await expect(restore(svg)).rejects.toThrow("capture-layout-reflow");
   expect(source.outerHTML).toBe(before); expect(document.documentElement.children).toHaveLength(2);
 });
 
+// Cancelling while fonts are pending must remove the measurement host and preserve the abort reason.
 it("cancels font readiness and always releases the closed-shadow probe", async () => {
   const { svg, restore, controller } = setup();
   Object.defineProperty(document, "fonts", { configurable: true, value: { ready: new Promise(() => {}) } });
@@ -84,6 +88,7 @@ it("cancels font readiness and always releases the closed-shadow probe", async (
   await expect(pending).rejects.toBe(reason); expect(document.documentElement.children).toHaveLength(2);
 });
 
+// Matching rectangles are insufficient if the clone would paint the text in a different color.
 it("rejects changed paint even when all geometry still agrees", async () => {
   const { clone, svg, restore } = setup({ dy: 0 });
   const original = vi.mocked(window.getComputedStyle).getMockImplementation()!;

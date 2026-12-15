@@ -68,6 +68,7 @@ async function pickContent() {
   await waitFor(() => expect((screen.getByRole("button", { name: "创建系列并添加内容" }) as HTMLButtonElement).disabled).toBe(false));
 }
 
+// Pair the two catalogs by order, but submit provider-confirmed content IDs against primary metadata.
 it("matches by returned order and submits independent confirmed content IDs with primary metadata", async () => {
   dialog(); const user = await pickMetadata(); await pickContent();
   expect((screen.getByLabelText("元数据卷一对应的内容") as HTMLSelectElement).value).toBe("wenku8:candidate:1");
@@ -84,6 +85,7 @@ it("matches by returned order and submits independent confirmed content IDs with
   expect(onSeriesCreated).toHaveBeenCalledWith(expect.objectContaining({ title: "元数据系列" }));
 });
 
+// Changing one assignment swaps its partner rather than attaching one candidate to two volumes.
 it("lets users swap matches and keeps only the selected content for each member", async () => {
   dialog(); const user = await pickMetadata(); await pickContent();
   await user.selectOptions(screen.getByLabelText("元数据卷一对应的内容"), "wenku8:candidate:2");
@@ -93,6 +95,7 @@ it("lets users swap matches and keeps only the selected content for each member"
   expect(submissions.map((form) => form.get("plugin_book_id"))).toEqual(["content:2", "content:1"]);
 });
 
+// Clearing a match should skip the attachment, not remove the selected book from the series.
 it("unmatched selected members remain metadata-only", async () => {
   dialog(); const user = await pickMetadata(); await pickContent();
   await user.selectOptions(screen.getByLabelText("元数据卷二对应的内容"), "");
@@ -101,6 +104,7 @@ it("unmatched selected members remain metadata-only", async () => {
   expect(imports[0].book_ids).toEqual(["metadata:1", "metadata:2"]); expect(submissions).toHaveLength(1);
 });
 
+// Deselecting volume one must not shift its edition onto volume two.
 it("does not shift ordinal matching when earlier metadata volumes are unchecked", async () => {
   dialog(); const user = await pickMetadata(); await pickContent();
   await user.click(screen.getByRole("checkbox", { name: "元数据卷一" }));
@@ -109,6 +113,7 @@ it("does not shift ordinal matching when earlier metadata volumes are unchecked"
   expect(imports[0].book_ids).toEqual(["metadata:2"]); expect(submissions[0].get("plugin_book_id")).toBe("content:2");
 });
 
+// An explicit empty selection creates only the series, without defaulting to every volume.
 it("allows an empty series with no implicit volume or content import", async () => {
   dialog(); const user = await pickMetadata();
   await user.click(screen.getByRole("button", { name: "取消全选" }));
@@ -117,7 +122,8 @@ it("allows an empty series with no implicit volume or content import", async () 
   expect(imports[0].book_ids).toEqual([]); expect(submissions).toHaveLength(0);
 });
 
-it("leaves missing volumes unmatched and ignores extra content", async () => {
+// A shorter content catalog leaves a visible gap and sends only the available attachment.
+it("leaves missing volumes unmatched when the provider has fewer volumes", async () => {
   contentBooks = [book("candidate:1", "正文卷甲")];
   dialog(); const user = await pickMetadata(); await pickContent();
   expect((screen.getByLabelText("元数据卷二对应的内容") as HTMLSelectElement).value).toBe("");
@@ -126,6 +132,7 @@ it("leaves missing volumes unmatched and ignores extra content", async () => {
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce()); expect(submissions).toHaveLength(1);
 });
 
+// A longer content catalog cannot expand the list of books selected from the metadata provider.
 it("does not import surplus provider volumes as metadata", async () => {
   contentBooks.push(book("candidate:3", "番外"));
   dialog(); const user = await pickMetadata(); await pickContent();
@@ -135,6 +142,7 @@ it("does not import surplus provider volumes as metadata", async () => {
   expect(submissions.map((form) => form.get("plugin_book_id"))).toEqual(["content:1", "content:2"]);
 });
 
+// Local uploads follow the user's revised volume order rather than the original picker order.
 it("allows uploading local volume files and adjusting their order", async () => {
   dialog(); const user = await pickMetadata();
   await user.click(screen.getByLabelText("上传文件"));
@@ -150,6 +158,7 @@ it("allows uploading local volume files and adjusting their order", async () => 
   expect(submissions[0].has("plugin_source")).toBe(false);
 });
 
+// Unavailable content blocks submission only while the unconfirmed candidate is still selected.
 it("blocks unconfirmed content but permits skipping an unavailable candidate", async () => {
   const original = handler;
   handler = (path, init) => path.includes("/content?") ? Promise.reject(new ApiError(404, "not found")) : original(path, init);
@@ -161,6 +170,7 @@ it("blocks unconfirmed content but permits skipping an unavailable candidate", a
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce()); expect(submissions).toHaveLength(0);
 });
 
+// Use the ID returned by content discovery, which can differ from the catalog entry's metadata ID.
 it("supports content IDs that differ from the content catalog's metadata IDs", async () => {
   dialog(); const user = await pickMetadata(); await pickContent();
   await user.click(screen.getByText("查看内容卷并修改内容 ID（2 卷）"));
@@ -173,6 +183,7 @@ it("supports content IDs that differ from the content catalog's metadata IDs", a
   expect(submissions[0].get("meta_plugin_book_id")).toBe("metadata:1");
 });
 
+// Two distinct choices that resolve to the same provider content cannot both be submitted.
 it("rejects different candidates that resolve to the same canonical content ID", async () => {
   const original = handler;
   handler = (path, init) => path.includes("/content?") ? Promise.resolve({ id: "same-text", mode: "chapters", chapter_count: 1 }) : original(path, init);
@@ -182,6 +193,7 @@ it("rejects different candidates that resolve to the same canonical content ID",
   expect(imports).toHaveLength(0);
 });
 
+// Retry failed attachments against already created books instead of importing the series a second time.
 it("keeps partial successes and retries failed content without reimporting metadata", async () => {
   const original = handler; let failed = false;
   handler = (path, init) => {
@@ -201,6 +213,7 @@ it("keeps partial successes and retries failed content without reimporting metad
   expect(submissions.map((form) => form.get("meta_plugin_book_id"))).toEqual(["metadata:1", "metadata:2"]);
 });
 
+// Late previews from a discarded provider must not repopulate the current matching draft.
 it("discards stale declaration previews when switching away from the content provider", async () => {
   let resolve!: (value: unknown) => void;
   const original = handler;
@@ -214,6 +227,7 @@ it("discards stale declaration previews when switching away from the content pro
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce()); expect(submissions).toHaveLength(0);
 });
 
+// Creation remains blocked until the provider returns the volume list used to build assignments.
 it("blocks creation while the content source's volume lookup is pending", async () => {
   let resolve!: (value: unknown) => void;
   const original = handler;
@@ -226,6 +240,7 @@ it("blocks creation while the content source's volume lookup is pending", async 
   await waitFor(() => expect((screen.getByRole("button", { name: "新建系列", exact: true }) as HTMLButtonElement).disabled).toBe(false));
 });
 
+// Clearing a provider stops the remaining preview queue as well as limiting simultaneous requests.
 it("bounds preview concurrency and drops queued requests after the source is cleared", async () => {
   contentBooks = Array.from({ length: 10 }, (_, index) => book("candidate:" + index, "正文卷" + index));
   const original = handler;
@@ -239,6 +254,7 @@ it("bounds preview concurrency and drops queued requests after the source is cle
   expect(imports).toHaveLength(0);
 });
 
+// Content requests depend on successful creation of their target metadata records.
 it("does not acquire content if importing the metadata series fails", async () => {
   const original = handler;
   handler = (path, init) => path === "/plugins/bangumi/series" ? Promise.reject(new Error("元数据导入失败")) : original(path, init);
@@ -249,6 +265,7 @@ it("does not acquire content if importing the metadata series fails", async () =
   expect((screen.getByLabelText("元数据卷一对应的内容") as HTMLSelectElement).closest("fieldset")!.disabled).toBe(false);
 });
 
+// Selecting the same series again requires fresh confirmation rather than trusting old previews.
 it("reconfirms candidates when the same content series is selected again", async () => {
   dialog(); const user = await pickMetadata(); await pickContent();
   const count = vi.mocked(api).mock.calls.filter(([path]) => path.includes("/content?")).length;
@@ -257,6 +274,7 @@ it("reconfirms candidates when the same content series is selected again", async
   await waitFor(() => expect((screen.getByRole("button", { name: "创建系列并添加内容" }) as HTMLButtonElement).disabled).toBe(false));
 });
 
+// The manual creation path remains independent of plugin content discovery.
 it("retains manual series creation without requiring a content source", async () => {
   dialog(); const user = userEvent.setup();
   await user.type(screen.getByPlaceholderText("系列名称"), "手动系列");

@@ -1,5 +1,7 @@
 use super::*;
 
+/// Explicit retry fills the requested gap, leaves neighboring
+/// chapters alone and persists the result.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chapter_retry_repairs_only_the_missing_body_and_persists_it() {
     let fixture = Fixture::with_plugin(true).await;
@@ -64,6 +66,7 @@ async fn chapter_retry_repairs_only_the_missing_body_and_persists_it() {
     }
 }
 
+/// Retry requires a signed-in reader and a chapter already present in the stored directory.
 #[tokio::test]
 async fn chapter_retry_enforces_auth_and_stored_directory_bounds() {
     let fixture = Fixture::new().await;
@@ -103,6 +106,7 @@ async fn chapter_retry_enforces_auth_and_stored_directory_bounds() {
     assert_eq!(response_json(response).await, json!({"error":"chapter"}));
 }
 
+/// Retained uploads can be reparsed, and a failed download does not block a later retry.
 #[tokio::test]
 async fn chapter_retry_uses_retained_uploads_and_can_retry_a_failed_download() {
     let fixture = Fixture::new().await;

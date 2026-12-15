@@ -156,6 +156,7 @@ async fn response_json(response: Response) -> Value {
     serde_json::from_slice(&to_bytes(response.into_body(), 1024 * 1024).await.unwrap()).unwrap()
 }
 
+/// Registration rejects an empty password but a single character works only when matched at login.
 #[tokio::test]
 async fn short_passwords_work_for_registration_and_login() {
     let f = Fixture::new().await;
@@ -171,6 +172,7 @@ async fn short_passwords_work_for_registration_and_login() {
     }
 }
 
+/// Plugin display names can change without changing the identifier used to address an instance.
 #[tokio::test]
 async fn plugin_names_are_editable_and_never_used_as_ids() {
     let f = Fixture::with_plugin_file(Some("demo#1.wasm")).await;
@@ -254,6 +256,7 @@ async fn plugin_names_are_editable_and_never_used_as_ids() {
     );
 }
 
+/// The plugin list distinguishes an unreadable component from a successful metadata lookup.
 #[tokio::test]
 async fn plugin_list_distinguishes_missing_wasm_from_loaded_metadata() {
     let fixture = Fixture::with_plugin(true).await;
@@ -287,6 +290,7 @@ async fn plugin_list_distinguishes_missing_wasm_from_loaded_metadata() {
     );
 }
 
+/// A search with no hits still returns a catalog object with a zero total and an empty item list.
 #[tokio::test]
 async fn plugin_search_returns_the_catalog_envelope_for_an_empty_result() {
     let fixture = Fixture::with_plugin(true).await;
@@ -312,6 +316,8 @@ async fn plugin_search_returns_the_catalog_envelope_for_an_empty_result() {
     );
 }
 
+/// Each volume receives its own parent series, and standalone
+/// books survive the same listing request.
 #[tokio::test]
 async fn book_list_attaches_series_without_dropping_standalone_books() {
     let fixture = Fixture::new().await;
@@ -353,6 +359,7 @@ async fn book_list_attaches_series_without_dropping_standalone_books() {
     assert!(entries.iter().all(|entry| entry["series"].is_null()));
 }
 
+/// Paginated file and series groups stay attached to the right books in both HTTP response shapes.
 #[tokio::test]
 async fn book_and_series_responses_keep_streamed_groups_aligned_across_batches() {
     let fixture = Fixture::new().await;
@@ -409,6 +416,7 @@ async fn book_and_series_responses_keep_streamed_groups_aligned_across_batches()
     }
 }
 
+/// Bearer and cookie authentication must resolve the same persisted account.
 #[tokio::test]
 async fn bearer_and_cookie_resolve_the_database_user() {
     let fixture = Fixture::new().await;
@@ -445,6 +453,7 @@ async fn bearer_and_cookie_resolve_the_database_user() {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
+/// Invalid signatures, expired tokens and tokens for removed accounts must all fail authentication.
 #[tokio::test]
 async fn invalid_expired_and_deleted_credentials_are_unauthorized() {
     let fixture = Fixture::new().await;
@@ -482,6 +491,7 @@ async fn invalid_expired_and_deleted_credentials_are_unauthorized() {
     }
 }
 
+/// Preview resolves the provider's content identity without creating a library entry.
 #[tokio::test]
 async fn content_preview_confirms_independent_ids_without_importing() {
     use diesel::QueryDsl as _;
@@ -557,6 +567,7 @@ async fn content_preview_confirms_independent_ids_without_importing() {
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 }
 
+/// Blank content identifiers and unknown provider instances fail before a preview can be returned.
 #[tokio::test]
 async fn content_preview_rejects_blank_ids_and_missing_sources() {
     let fixture = Fixture::new().await;
@@ -576,6 +587,7 @@ async fn content_preview_rejects_blank_ids_and_missing_sources() {
     }
 }
 
+/// Role changes in the database take effect even while a previously issued token remains valid.
 #[tokio::test]
 async fn admin_guard_uses_current_database_role_not_jwt_role() {
     let fixture = Fixture::new().await;
@@ -628,6 +640,7 @@ async fn admin_guard_uses_current_database_role_not_jwt_role() {
     );
 }
 
+/// Missing authentication takes precedence over malformed request data on protected endpoints.
 #[tokio::test]
 async fn protected_routes_authenticate_before_parsing_request_data() {
     let fixture = Fixture::new().await;
@@ -736,6 +749,8 @@ async fn protected_routes_authenticate_before_parsing_request_data() {
     );
 }
 
+/// Chapter listings come from storage and do not require a
+/// live provider to reconstruct the directory.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chapter_detail_endpoints_return_only_stored_directories() {
     let fixture = Fixture::with_plugin(true).await;
@@ -782,6 +797,7 @@ async fn chapter_detail_endpoints_return_only_stored_directories() {
     }
 }
 
+/// A normal chapter GET reports a missing body instead of starting a provider download.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chapter_read_endpoints_do_not_download_missing_bodies() {
     let fixture = Fixture::with_plugin(true).await;
@@ -827,6 +843,8 @@ async fn chapter_read_endpoints_do_not_download_missing_bodies() {
     ));
 }
 
+/// A successful guard leaves the request body readable, while
+/// a failed guard prevents handler execution.
 #[tokio::test]
 async fn guards_preserve_bodies_and_do_not_run_denied_handlers() {
     let fixture = Fixture::new().await;
@@ -909,6 +927,7 @@ async fn guards_preserve_bodies_and_do_not_run_denied_handlers() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
+/// Library access is shared across accounts, but that does not grant unrestricted share revocation.
 #[tokio::test]
 async fn library_is_shared_but_link_revocation_is_restricted() {
     let fixture = Fixture::new().await;

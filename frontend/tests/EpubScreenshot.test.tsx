@@ -19,6 +19,7 @@ function chapter() {
   return frame.contentDocument!;
 }
 
+// The snapshot needs the original document for layout but the export range must cover only selected text.
 it("keeps the complete publication context and records only the selected range for export", () => {
   const doc = chapter();
   doc.documentElement.lang = "zh-CN";
@@ -45,6 +46,7 @@ it("keeps the complete publication context and records only the selected range f
   expect(excerpt.document).toContain("强调");
 });
 
+// Strip executable elements, event attributes and publication policies before recreating the frame.
 it("does not copy active markup, event handlers or source document policies", () => {
   const doc = chapter();
   doc.head.innerHTML = '<base href="https://example.com"><meta http-equiv="refresh" content="0"><script>bad()</script><style>p{color:red}</style>';
@@ -58,6 +60,7 @@ it("does not copy active markup, event handlers or source document policies", ()
   expect(screenshotRange(snapshot, selectedEpubContent(doc, doc.getSelection()).capture!).toString()).toContain("正文");
 });
 
+// Do not build a document snapshot for an empty selection or one beyond the text limit.
 it("does not snapshot empty or oversized selections", () => {
   const doc = chapter();
   expect(selectedEpubContent(doc, null)).toEqual({ text: "" });
@@ -83,6 +86,7 @@ async function loadCapture(width = 772, height = 400) {
 }
 const source = '<!doctype html><html><head><style>@font-face{font-family:book;src:url(data:font/woff2;base64,AA==)} p{font-family:book;color:red}</style></head><body><p>正文</p></body></html>';
 
+// Use an isolated frame with embedded font rules and remove it when rasterization completes.
 it("rasterizes in a sandbox with embedded font CSS and removes the temporary frame", async () => {
   const canvas = document.createElement("canvas");
   vi.mocked(rasterizeScreenshot).mockResolvedValueOnce(canvas);
@@ -96,6 +100,7 @@ it("rasterizes in a sandbox with embedded font CSS and removes the temporary fra
   expect(document.head.textContent).not.toContain("font-family:book");
 });
 
+// EPUB-prefixed attributes need a valid XML namespace whether or not the source declared it.
 it.each([false, true])("serializes EPUB semantic attributes as valid XML with an existing declaration: %s", async existing => {
   const namespace = "http://www.idpf.org/2007/ops";
   const chapter = '<!doctype html><html' + (existing ? ' xmlns:epub="' + namespace + '"' : '') + '><head><style>section{color:red}</style></head><body epub:type="bodymatter"><section epub:type="chapter"><p>所选正文</p></section></body></html>';
@@ -115,6 +120,7 @@ it.each([false, true])("serializes EPUB semantic attributes as valid XML with an
   expect(await rendering).toBe(canvas);
 });
 
+// Reader-hosted font files must be permitted by the capture policy and embedded in the resulting styles.
 it("allows and embeds self-hosted reader fonts before rasterizing", async () => {
   vi.mocked(rasterizeScreenshot).mockResolvedValueOnce(document.createElement("canvas"));
   const fetchFont = vi.fn().mockResolvedValue({ ok: true, blob: async () => new Blob(["font"], { type: "font/woff2" }) });
@@ -135,6 +141,7 @@ it("allows and embeds self-hosted reader fonts before rasterizing", async () => 
   expect(options.fontEmbedCSS).not.toContain("/assets/reader.woff2");
 });
 
+// Keep a tall document's layout intact and let the rasterizer manage the output pixel budget.
 it("passes long CSS dimensions to the budgeted rasterizer without resizing layout", async () => {
   vi.mocked(rasterizeScreenshot).mockResolvedValueOnce(document.createElement("canvas"));
   const rendering = renderEpubScreenshot(source, 772, 12000);
@@ -145,6 +152,7 @@ it("passes long CSS dimensions to the budgeted rasterizer without resizing layou
   expect(options.clip).toEqual({ x: 0, y: 0, width: 772, height: 11000 });
 });
 
+// An illustration's load event must suffice even when the browser leaves SVG decoding pending.
 it("loads book illustrations without waiting for a pending SVG decode", async () => {
   const canvas = document.createElement("canvas");
   vi.mocked(rasterizeScreenshot).mockResolvedValueOnce(canvas);
@@ -159,6 +167,7 @@ it("loads book illustrations without waiting for a pending SVG decode", async ()
   expect(image.loading).toBe("eager");
 });
 
+// Resolve both SVG link syntaxes without breaking attribute selectors before computed styles are frozen.
 it.each(["href", "xlink:href", "both"])("prepares SVG %s resources without changing attribute selectors before style freezing", async attribute => {
   const attributes = attribute === "both" ? 'href="/api/images/note" xlink:href="/api/images/note"' : attribute + '="/api/images/note"';
   const picture = '<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="20" height="20"><image width="20" height="20" ' + attributes + '/><image width="20" height="20" href="/api/images/note"/></svg>';
@@ -181,6 +190,7 @@ it.each(["href", "xlink:href", "both"])("prepares SVG %s resources without chang
   expect(fetchImage).toHaveBeenCalledExactlyOnceWith(location.origin + "/api/images/note", { signal: expect.any(AbortSignal) });
 });
 
+// Reject dimensions beyond the export limit before allocating pixels or silently clipping the passage.
 it("rejects excessive dimensions without truncating or allocating a canvas", async () => {
   const rendering = renderEpubScreenshot(source, 772, 12000);
   const rejected = expect(rendering).rejects.toThrow("selection-size");
@@ -190,6 +200,7 @@ it("rejects excessive dimensions without truncating or allocating a canvas", asy
   expect(document.body.contains(frame)).toBe(false);
 });
 
+// Vertical text can extend left of the viewport; include that overflow without changing line breaks.
 it("includes leftward vertical overflow without changing the measured layout", async () => {
   vi.mocked(rasterizeScreenshot).mockResolvedValueOnce(document.createElement("canvas"));
   const rendering = renderEpubScreenshot(source, 772, 12000);
@@ -201,6 +212,7 @@ it("includes leftward vertical overflow without changing the measured layout", a
   expect(rasterizeScreenshot).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ width: 1072, clip: { x: -300, y: 0, width: 1072, height: 400 } }));
 });
 
+// A failed rasterizer must not leave a hidden capture document attached to the page.
 it("removes the temporary frame if rasterization fails", async () => {
   vi.mocked(rasterizeScreenshot).mockRejectedValueOnce(new Error("render-failed"));
   const rendering = renderEpubScreenshot(source, 772, 12000);
@@ -210,6 +222,7 @@ it("removes the temporary frame if rasterization fails", async () => {
   expect(document.body.contains(frame)).toBe(false);
 });
 
+// Embed fonts needed to position surrounding text while limiting the output mask to the selected glyph.
 it("embeds unselected context families and subsets without expanding the disclosure range", async () => {
   const doc = chapter();
   doc.head.innerHTML = '<style>@font-face{font-family:main;src:url(data:font/woff2;base64,AA==);unicode-range:U+4E2D}@font-face{font-family:main;src:url(data:font/woff2;base64,AQ==);unicode-range:U+57FA}@font-face{font-family:context;src:url(data:font/woff2;base64,Ag==);unicode-range:U+57FA}</style>';
@@ -248,6 +261,7 @@ it("embeds unselected context families and subsets without expanding the disclos
   expect(options.mask).toEqual([{ x: 0, y: 0, width: 17, height: 25 }]);
 });
 
+// Only applicable font subsets are fetched, and shared resources are deduplicated across concurrent loads.
 it("embeds only used families and Unicode subsets, with deduplicated parallel requests", async () => {
   const faces = [
     ['book', '/assets/zh.woff2', 'U+6B63,U+6587'],
@@ -289,6 +303,7 @@ it("embeds only used families and Unicode subsets, with deduplicated parallel re
   expect(embedded).not.toContain('U+0000-00FF');
 });
 
+// Recreate the original viewport height so viewport-dependent rules match what the reader saw.
 it("preserves the original reading viewport instead of using a fixed capture height", async () => {
   vi.mocked(rasterizeScreenshot).mockResolvedValueOnce(document.createElement("canvas"));
   const rendering = renderEpubScreenshot(source, 390, 12000, 740);
@@ -299,6 +314,7 @@ it("preserves the original reading viewport instead of using a fixed capture hei
   expect(rasterizeScreenshot).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ width: 390 }));
 });
 
+// A stalled rasterizer reaches its deadline and releases the temporary frame even without a result.
 it("times out stalled rasterization and removes its isolated document", async () => {
   vi.useFakeTimers();
   vi.mocked(rasterizeScreenshot).mockImplementationOnce(() => new Promise(() => {}));
@@ -313,6 +329,7 @@ it("times out stalled rasterization and removes its isolated document", async ()
   expect(vi.getTimerCount()).toBe(0);
 });
 
+// Cancelling an unfinished frame load should reject immediately rather than wait for the timeout.
 it("cancels pending frame loads without waiting for the timeout", async () => {
   const controller = new AbortController();
   const rendering = renderEpubScreenshot(source, 772, 12000, 600, controller.signal);
@@ -324,6 +341,7 @@ it("cancels pending frame loads without waiting for the timeout", async () => {
   expect(rasterizeScreenshot).not.toHaveBeenCalled();
 });
 
+// Fonts used by generated content must be ready before measurement even if absent from ordinary text.
 it("preloads generated-content fonts, not just the normal text face, before measurement", async () => {
   const computed = window.getComputedStyle.bind(window);
   vi.stubGlobal("getComputedStyle", (node: Element, pseudo?: string) => pseudo === "::before"
@@ -339,6 +357,7 @@ it("preloads generated-content fonts, not just the normal text face, before meas
   expect(load).toHaveBeenCalledWith("700 24px ornament", expect.stringContaining("〔注〕"));
 });
 
+// Inactive conditional rules must not introduce unused fallback font files into the export.
 it.each(["media", "supports"])("does not embed inactive %s font rules from a fallback family", async kind => {
   const conditional = kind === "media" ? "@media (min-width:10000px)" : "@supports (display:unsupported-value)";
   const html = '<html><head><style>' + conditional + '{@font-face{font-family:inactive;src:url(/missing-font.woff2)}}@font-face{font-family:book;src:url(data:font/woff2;base64,AA==)}p{font-family:inactive,book}</style></head><body><p>正文</p></body></html>';
@@ -352,6 +371,7 @@ it.each(["media", "supports"])("does not embed inactive %s font rules from a fal
   expect(css).toContain("font-family: book"); expect(css).not.toContain("inactive");
 });
 
+// A browser-loaded face used only by generated glyphs still belongs in the embedded subset list.
 it("embeds a native loaded subset used by generated content even without its glyph in textContent", async () => {
   const html = '<html><head><style>@font-face{font-family:book;src:url(data:font/woff2;base64,AA==);unicode-range:U+4E2D}@font-face{font-family:book;src:url(data:font/woff2;base64,AQ==);unicode-range:U+03B1}p{font-family:book}</style></head><body><p>中</p></body></html>';
   vi.mocked(rasterizeScreenshot).mockResolvedValue(document.createElement("canvas"));

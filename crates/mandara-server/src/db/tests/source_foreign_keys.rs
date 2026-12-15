@@ -72,6 +72,7 @@ fn only_backup(dir: &Path) -> std::path::PathBuf {
     backups.into_iter().next().unwrap()
 }
 
+/// The source migration preserves linked library records and avoids duplicate backups on restart.
 #[tokio::test]
 async fn upgrade_preserves_the_library_graph_and_backs_up_only_once() {
     let dir = tempdir("mandara-sources-");
@@ -106,6 +107,7 @@ async fn upgrade_preserves_the_library_graph_and_backs_up_only_once() {
         .unwrap();
 }
 
+/// Report all orphaned source IDs before changing the legacy schema or its contents.
 #[tokio::test]
 async fn orphans_report_all_affected_ids_and_leave_0029_untouched() {
     let dir = tempdir("mandara-source-orphans-");
@@ -149,6 +151,8 @@ async fn orphans_report_all_affected_ids_and_leave_0029_untouched() {
     assert!(backup.exists());
 }
 
+/// A trigger that silently drops copied chapters must cause
+/// the entire table replacement to roll back.
 #[tokio::test]
 async fn silent_loss_during_copy_rolls_back_table_replacement() {
     let dir = tempdir("mandara-source-rollback-");
@@ -167,6 +171,8 @@ async fn silent_loss_during_copy_rolls_back_table_replacement() {
     assert_graph(&mut conn).await;
 }
 
+/// Racing source deletion and reference creation cannot leave
+/// dangling links regardless of commit order.
 #[tokio::test]
 async fn independent_writers_cannot_orphan_references_in_either_commit_order() {
     use diesel_async::SimpleAsyncConnection as _;

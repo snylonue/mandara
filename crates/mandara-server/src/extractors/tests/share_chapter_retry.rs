@@ -22,6 +22,8 @@ async fn shared_fixture() -> Fixture {
     f
 }
 
+/// An anonymous reader can repair the selected shared chapter
+/// without downloading other missing bodies.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn share_retries_recover_only_the_selected_missing_body_without_login() {
     let f = shared_fixture().await;
@@ -76,6 +78,8 @@ async fn share_retries_recover_only_the_selected_missing_body_without_login() {
     }
 }
 
+/// Even corrupt membership data cannot grant retries outside
+/// the shared book, directory or token lifetime.
 #[tokio::test]
 async fn share_retries_enforce_membership_directory_and_token_lifetime() {
     let f = shared_fixture().await;
@@ -130,6 +134,7 @@ async fn share_retries_enforce_membership_directory_and_token_lifetime() {
     );
 }
 
+/// Shared repair can reparse an upload and remains retryable after a failed download.
 #[tokio::test]
 async fn share_retries_reparse_retained_uploads_and_allow_retry_after_failure() {
     let f = Fixture::new().await;

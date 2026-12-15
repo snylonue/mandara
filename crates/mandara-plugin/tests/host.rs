@@ -52,6 +52,7 @@ async fn state_probe(
         .content
 }
 
+/// Fresh guest calls see prior state from the same instance, never another instance's entries.
 #[tokio::test]
 async fn borrowed_state_survives_fresh_guest_calls_and_is_scoped() {
     let (runtime, compiled) = compile(FetchPolicy::default());
@@ -119,6 +120,7 @@ async fn borrowed_state_survives_fresh_guest_calls_and_is_scoped() {
     );
 }
 
+/// The storage backend, not the host bridge, decides which keys and values are acceptable.
 #[tokio::test]
 async fn borrowed_state_delegates_key_and_value_policy() {
     let (runtime, compiled) = compile(FetchPolicy::default());
@@ -164,6 +166,7 @@ impl mandara_plugin::StateStore for FailingState {
     }
 }
 
+/// A storage failure must not disclose backend diagnostics to the guest.
 #[tokio::test]
 async fn state_backend_errors_are_redacted() {
     let (runtime, compiled) = compile(FetchPolicy::default());
@@ -222,6 +225,7 @@ fn load() -> (Arc<PluginRuntime>, PluginInstance) {
     (runtime, instance)
 }
 
+/// Sharing compiled code must not mix the state and configuration snapshots bound to each instance.
 #[tokio::test]
 async fn runtime_shares_code_and_binds_storage_to_configuration_snapshots() {
     let (runtime, compiled) = compile(FetchPolicy::default());
@@ -308,6 +312,7 @@ async fn runtime_shares_code_and_binds_storage_to_configuration_snapshots() {
     );
 }
 
+/// Keeping an instance alive must not keep the runtime or shared services alive after shutdown.
 #[tokio::test]
 async fn instances_do_not_retain_the_executor_or_shared_host_services() {
     let images = Arc::new(TestImages::default());
@@ -327,6 +332,8 @@ async fn instances_do_not_retain_the_executor_or_shared_host_services() {
     assert!(instance.same_registration(&updated));
 }
 
+/// Explicit options affect book and chapter exports without
+/// changing the original instance's defaults.
 #[tokio::test]
 async fn business_exports_receive_explicit_configuration_parameters() {
     let (runtime, instance) = load();
@@ -358,6 +365,8 @@ async fn business_exports_receive_explicit_configuration_parameters() {
     assert!(!default_chapter.title.ends_with("（变体）"));
 }
 
+/// Before registration, inspect source capabilities and the
+/// ordered schema, including types and defaults.
 #[tokio::test]
 async fn metadata_exports_run_before_registration_without_state_or_configuration() {
     let (runtime, compiled) = compile(FetchPolicy::default());
@@ -367,13 +376,7 @@ async fn metadata_exports_run_before_registration_without_state_or_configuration
         runtime.capabilities(&compiled).await.unwrap(),
         [Capability::Search, Capability::Lookup, Capability::Content]
     );
-    assert_eq!(runtime.config_schema(&compiled).await.unwrap().len(), 5);
-}
-
-#[tokio::test]
-async fn config_schema_roundtrip() {
-    let (runtime, plugin) = compile(FetchPolicy::default());
-    let fields = runtime.config_schema(&plugin).await.unwrap();
+    let fields = runtime.config_schema(&compiled).await.unwrap();
     let keys: Vec<&str> = fields.iter().map(|f| f.key.as_str()).collect();
     assert_eq!(keys, vec!["site-name", "mode", "verbose", "spin", "tags"]);
     let site = &fields[0];
@@ -385,6 +388,7 @@ async fn config_schema_roundtrip() {
     assert!(matches!(fields[4].kind, ConfigKind::ListOfString));
 }
 
+/// Validate required fields, options and unknown keys, then supply typed values in schema order.
 #[tokio::test]
 async fn config_validation_accepts_defaults_and_rejects_bad_values() {
     let (runtime, plugin) = compile(FetchPolicy::default());
@@ -466,8 +470,10 @@ async fn config_validation_accepts_defaults_and_rejects_bad_values() {
     assert!(matches!(&values[4], ConfigValue::StringList(l) if l == &["a".to_string()]));
 }
 
+/// Configured search pages lead to matching metadata and
+/// chapter content through distinct identifiers.
 #[tokio::test]
-async fn config_is_injected_into_calls() {
+async fn configured_search_results_resolve_to_books_and_chapters() {
     let (runtime, plugin) = load();
     let fields = runtime.config_schema(plugin.compiled()).await.unwrap();
     let config = validate_config(
@@ -507,22 +513,12 @@ async fn config_is_injected_into_calls() {
             .all(|chapter| chapter.content.is_none())
     );
 
-    // Chapters serve the injected site name and mode variant.
     let ch = runtime
         .get_chapter(&plugin, "hello-content-1", 0)
         .await
         .unwrap()
         .expect("chapter");
     assert!(ch.content.contains("测试站点"));
-    let alt = plugin.with_config(
-        validate_config(&fields, &serde_json::json!({ "site-name": "x", "mode": 1 })).unwrap(),
-    );
-    let ch = runtime
-        .get_chapter(&alt, "hello-content-1", 0)
-        .await
-        .unwrap()
-        .expect("chapter");
-    assert!(ch.title.contains("变体"));
 
     // Unknown book -> None.
     assert!(
@@ -539,6 +535,7 @@ async fn config_is_injected_into_calls() {
     assert_eq!(result.items.len(), 0);
 }
 
+/// Across the guest boundary, an explicitly empty chapter remains distinct from an absent body.
 #[tokio::test]
 async fn declared_bodies_preserve_absence_and_empty_content() {
     let (runtime, plugin) = load();
@@ -566,6 +563,7 @@ async fn declared_bodies_preserve_absence_and_empty_content() {
     assert!(lazy.content.contains("正文"));
 }
 
+/// A spinning guest yields to other calls and eventually exhausts its own fuel budget.
 #[tokio::test]
 async fn runaway_plugin_yields_to_other_calls_and_is_trapped_by_fuel() {
     // Guest computation is bounded independently of the HTTP timeout.

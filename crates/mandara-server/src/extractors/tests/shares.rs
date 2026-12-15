@@ -37,6 +37,8 @@ async fn create(f: &Fixture, body: Value) -> String {
         .to_owned()
 }
 
+/// An anonymous visitor can read selected editions only,
+/// even if they know an excluded edition's ID.
 #[tokio::test]
 async fn selected_versions_are_public_but_unselected_content_never_leaks() {
     let f = fixture().await;
@@ -120,6 +122,7 @@ async fn selected_versions_are_public_but_unselected_content_never_leaks() {
     );
 }
 
+/// A share containing 101 files must not silently truncate the public edition list at 100.
 #[tokio::test]
 async fn book_shares_can_include_more_than_a_hundred_files() {
     let f = fixture().await;
@@ -138,6 +141,8 @@ async fn book_shares_can_include_more_than_a_hundred_files() {
     assert_eq!(view["files"].as_array().unwrap().len(), ids.len());
 }
 
+/// Validate every requested edition before creating a token
+/// so an invalid set leaves no partial link.
 #[tokio::test]
 async fn selection_checks_every_file_and_rejects_invalid_sets_without_creating_links() {
     let f = fixture().await;
@@ -177,6 +182,8 @@ async fn selection_checks_every_file_and_rejects_invalid_sets_without_creating_l
     );
 }
 
+/// Legacy single-file requests stay scoped to that edition,
+/// and expiry applies to every selected file.
 #[tokio::test]
 async fn legacy_single_file_creation_remains_scoped_and_expiry_guards_every_version() {
     let f = fixture().await;
@@ -208,6 +215,7 @@ async fn legacy_single_file_creation_remains_scoped_and_expiry_guards_every_vers
     }
 }
 
+/// If adding a member fails, neither the parent share nor a partial set of files may remain.
 #[tokio::test]
 async fn content_membership_failure_rolls_back_the_entire_share() {
     let f = fixture().await;
@@ -241,6 +249,8 @@ async fn content_membership_failure_rolls_back_the_entire_share() {
     );
 }
 
+/// Existing links survive the membership migration and
+/// revoking them removes their file associations.
 #[tokio::test]
 async fn membership_migration_preserves_legacy_links_and_cascades_on_revocation() {
     use diesel::connection::SimpleConnection as _;

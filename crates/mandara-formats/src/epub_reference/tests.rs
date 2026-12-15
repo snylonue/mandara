@@ -1,5 +1,8 @@
 use super::*;
 use std::io::{Cursor, Write};
+
+/// Prefer exact container entries; fallback resolution must
+/// not guess among ambiguous or active targets.
 #[test]
 fn prefers_standard_references_and_refuses_ambiguous_or_active_recovery() {
     let paths = [

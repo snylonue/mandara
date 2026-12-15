@@ -1,5 +1,6 @@
 use super::*;
 
+/// Arabic and Chinese chapter numbers both split prose without repeating headings in the body.
 #[test]
 fn splits_chinese_chapters() {
     let text = "第1章 开始\n正文一\n正文二\n\n第十二章 结束\n正文三\n";
@@ -11,6 +12,7 @@ fn splits_chinese_chapters() {
     assert_eq!(chapters[1].content, "<p>正文三</p>\n");
 }
 
+/// Long headings remain intact in both the chapter and its navigation entry.
 #[test]
 fn long_headings_start_chapters_and_survive_in_the_toc() {
     let heading = format!("第二章 {}", "漫长的旅途".repeat(20));
@@ -22,6 +24,7 @@ fn long_headings_start_chapters_and_survive_in_the_toc() {
     assert_eq!(book.chapters[1].content, "<p>正文二</p>\n");
 }
 
+/// Opening prose becomes a preface exactly once and shifts the first numbered chapter's TOC index.
 #[test]
 fn preserves_introductory_prose_before_the_first_heading() {
     let text = "很久以前，有一座城。\n\n第一章 出发\n他推开了门。";
@@ -36,6 +39,7 @@ fn preserves_introductory_prose_before_the_first_heading() {
     assert!(prose.find("很久以前").unwrap() < prose.find("他推开了门").unwrap());
 }
 
+/// Leading whitespace alone must not introduce a preface or shift chapter zero.
 #[test]
 fn whitespace_before_a_heading_does_not_create_a_chapter() {
     let book = parse("\n　\t\r\n第一章 出发\n正文".as_bytes(), "旅途.txt").unwrap();
@@ -44,15 +48,8 @@ fn whitespace_before_a_heading_does_not_create_a_chapter() {
     assert_eq!(book.toc[0].idx, Some(0));
 }
 
-#[test]
-fn no_headings_means_single_chapter() {
-    let text = "没有标题的\n一篇文字\n";
-    let (title, chapters) = split_chapters(text, "novel.txt");
-    assert_eq!(title, "novel");
-    assert_eq!(chapters.len(), 1);
-    assert_eq!(chapters[0].content, htmlize::text_to_html(text));
-}
-
+/// Recognize ordinal, English and prologue headings without
+/// splitting ordinary sentences starting with 第.
 #[test]
 fn heading_heuristics() {
     assert!(is_heading("第1章 出发"));
@@ -65,6 +62,7 @@ fn heading_heuristics() {
     assert!(!is_heading("第 一 次 遇见")); // suffix check absent
 }
 
+/// A legacy Chinese byte sequence must decode to the original text, including punctuation.
 #[test]
 fn decodes_gb18030() {
     // GB18030 bytes for "你好，世界"

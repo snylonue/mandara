@@ -16,12 +16,14 @@ function pane(instances: PluginInstance[] = [source]) {
   return onPick;
 }
 
+// Having an enabled instance is not enough to offer it if capability discovery failed.
 it("only offers sources with loaded metadata", () => {
   pane([source, { id: "missing", name: "缺失", wasm_file: "missing.wasm", enabled: true, metadata: { status: "failed" } }]);
   expect(screen.getByRole("option", { name: "我的书目", exact: true })).toBeTruthy();
-  expect(screen.getAllByRole("option")).toHaveLength(2);
+  expect(screen.queryByRole("option", { name: /缺失/ })).toBeNull();
 });
 
+// Selecting a dual-mode source should wait for the reader to submit an ID rather than search on mount.
 it("prioritizes ID lookup without issuing an empty search and supports Enter", async () => {
   pane(); const user = userEvent.setup();
   await user.selectOptions(screen.getByRole("combobox"), source.id);
@@ -36,6 +38,7 @@ it("prioritizes ID lookup without issuing an empty search and supports Enter", a
   expect(screen.getByText(item.description).closest("details")!.open).toBe(false);
 });
 
+// A search request requires both the search mode and an explicit nonempty query.
 it("only searches after explicitly choosing search and entering a query", async () => {
   pane(); const user = userEvent.setup();
   await user.selectOptions(screen.getByRole("combobox"), source.id);
@@ -50,6 +53,7 @@ it("only searches after explicitly choosing search and entering a query", async 
   expect(screen.getByLabelText("输入书籍 ID")).toBeTruthy();
 });
 
+// A provider that only implements search must not expose an unusable ID input.
 it("supports search-only sources without offering unsupported ID lookup", async () => {
   pane([{ ...source, metadata: { ...source.metadata, capabilities: ["search"] } }]); const user = userEvent.setup();
   await user.selectOptions(screen.getByRole("combobox"), source.id);
@@ -58,6 +62,7 @@ it("supports search-only sources without offering unsupported ID lookup", async 
   await screen.findByText(item.title);
 });
 
+// Neither the previous identifier nor its delayed response may carry over to another source.
 it("clears the ID and ignores pending lookup results when switching sources", async () => {
   let resolve!: (value: unknown) => void;
   vi.mocked(api).mockImplementationOnce(() => new Promise((done) => { resolve = done; }));

@@ -23,6 +23,8 @@ impl ImageStore for Images {
     }
 }
 
+/// The compiled guest downloads only referenced images for
+/// prose but all illustrations for a plate page.
 #[tokio::test]
 #[ignore = "requires a freshly built plugins-built/wenku8.wasm"]
 async fn compiled_guest_fetches_only_referenced_prose_images_and_all_plate_images() {

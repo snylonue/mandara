@@ -1,5 +1,6 @@
 use super::*;
 
+/// Parsing and JSON decoding enforce the same 64-character lowercase digest representation.
 #[test]
 fn digest_accepts_only_lowercase_sha256_hex() {
     let hex = "ab".repeat(32);
@@ -17,9 +18,7 @@ fn digest_accepts_only_lowercase_sha256_hex() {
     }
 }
 
-/// The wire format is the documented one (docs/api/openapi.yaml):
-/// `in_chapter` is `{"fraction": 0.5}` or `{"offset": 120}`, never a
-/// bare number (which cannot tell the two channels apart).
+/// Older chapter metadata defaults to linear reading, while an explicit auxiliary flag round-trips.
 #[test]
 fn chapter_metadata_defaults_to_linear() {
     let meta: ChapterMeta = serde_json::from_str(r#"{"idx":0,"title":"正文"}"#).unwrap();
@@ -30,6 +29,9 @@ fn chapter_metadata_defaults_to_linear() {
     assert_eq!(serde_json::to_value(aux).unwrap()["linear"], false);
 }
 
+/// The wire format is the documented one (docs/api/openapi.yaml):
+/// `in_chapter` is `{"fraction": 0.5}` or `{"offset": 120}`, never a
+/// bare number (which cannot tell the two channels apart).
 #[test]
 fn in_chapter_wire_format() {
     let fraction: InChapter =

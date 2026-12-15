@@ -21,6 +21,7 @@ afterEach(() => {
   localStorage.clear();
 });
 
+// A rejected load replaces the spinner with a retry for the same chapter index.
 it("stops loading on failure and retries the same chapter", async () => {
   const load = vi.fn<(idx: number) => Promise<Chapter>>()
     .mockRejectedValueOnce(new Error("书源暂时不可用"))
@@ -35,6 +36,7 @@ it("stops loading on failure and retries the same chapter", async () => {
   expect(screen.queryByRole("button", { name: "重新加载章节" })).toBeNull();
 });
 
+// A cache miss can use the repair callback once without changing how the next chapter loads.
 it("repairs a missing body only on explicit retry and reads the next chapter normally", async () => {
   const load = vi.fn<(idx: number) => Promise<Chapter>>()
     .mockRejectedValueOnce(new ApiError(404, "stored chapter"))
@@ -54,7 +56,8 @@ it("repairs a missing body only on explicit retry and reads the next chapter nor
   expect(retry.mock.calls).toEqual([[0]]);
 });
 
-it("keeps public retries storage-only and explains a missing body", async () => {
+// Without a repair callback, a read-only reader explains the miss and repeats the original read.
+it("retries storage reads when no repair callback is available", async () => {
   const load = vi.fn<(idx: number) => Promise<Chapter>>()
     .mockRejectedValueOnce(new ApiError(404, "stored chapter"))
     .mockResolvedValueOnce(first);
@@ -65,6 +68,7 @@ it("keeps public retries storage-only and explains a missing body", async () => 
   expect(load.mock.calls).toEqual([[0], [0]]);
 });
 
+// A late retry populates the cache but must not navigate back to the repaired chapter.
 it("ignores a repaired chapter until it is selected again", async () => {
   let complete!: (chapter: Chapter) => void;
   const pending = new Promise<Chapter>(resolve => { complete = resolve; });
@@ -85,12 +89,14 @@ it("ignores a repaired chapter until it is selected again", async () => {
   expect(load.mock.calls).toEqual([[0], [1]]);
 });
 
+// Throwing a non-Error value still clears the loading state and displays a localized failure.
 it("uses a translated fallback for non-Error failures", async () => {
   render(<Reader title="测试书籍" chapters={chapters} loadChapter={async () => { throw null; }} />);
   expect((await screen.findByRole("alert")).textContent).toBe("加载失败");
   expect(screen.queryByText("加载中…")).toBeNull();
 });
 
+// An obsolete request's rejection must not cover a newer chapter with an alert.
 it("ignores a failure from a chapter that is no longer selected", async () => {
   let reject!: (error: Error) => void;
   const pending = new Promise<Chapter>((_, fail) => { reject = fail; });
@@ -106,6 +112,7 @@ it("ignores a failure from a chapter that is no longer selected", async () => {
   expect(screen.queryByText("加载中…")).toBeNull();
 });
 
+// Read-only mode disables progress writes, not the ability to move between chapters.
 it("allows read-only chapter navigation without saving progress", async () => {
   const load = vi.fn(async (idx: number) => ({
     idx, title: chapters[idx].title, content: idx === 0 ? first.content : second.content,
@@ -126,6 +133,7 @@ it("allows read-only chapter navigation without saving progress", async () => {
   expect(onProgress).not.toHaveBeenCalled();
 });
 
+// React replaying a mount effect must not issue a duplicate request for the initial chapter.
 it("shares the initial chapter request across StrictMode effect replays", async () => {
   const load = vi.fn(async () => first);
   render(<StrictMode><Reader title="测试书籍" chapters={chapters} loadChapter={load} /></StrictMode>);
@@ -133,6 +141,7 @@ it("shares the initial chapter request across StrictMode effect replays", async 
   expect(load.mock.calls).toEqual([[0]]);
 });
 
+// Returning before the original load finishes must reuse its promise rather than fetch again.
 it("reuses the pending chapter request after navigating away and back", async () => {
   let complete!: (chapter: Chapter) => void;
   const pending = new Promise<Chapter>(resolve => { complete = resolve; });
@@ -150,6 +159,7 @@ it("reuses the pending chapter request after navigating away and back", async ()
   expect(load.mock.calls).toEqual([[0], [1]]);
 });
 
+// Returning after a successful load should display the retained chapter without a second request.
 it("keeps successful chapter content cached across navigation", async () => {
   const load = vi.fn<(idx: number) => Promise<Chapter>>()
     .mockResolvedValueOnce(first)

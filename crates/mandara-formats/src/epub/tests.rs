@@ -27,6 +27,7 @@ fn patch_epub(bytes: &[u8], replacements: &[(&str, &[u8])]) -> Vec<u8> {
     writer.finish().unwrap().into_inner()
 }
 
+/// Self-closing active elements must not swallow later XHTML when the reader strips unsafe markup.
 #[test]
 fn preserves_xhtml_after_self_closing_active_elements() {
     let bytes = build_epub(&Fixture {
@@ -82,6 +83,7 @@ fn preserves_xhtml_after_self_closing_active_elements() {
     assert_eq!(extract_heading(chapter).as_deref(), Some("正文标题"));
 }
 
+/// Preserve passive HTML semantics and diagnose presentation features the reader cannot reproduce.
 #[test]
 fn bridges_native_passive_html_semantics_and_reports_unsupported_presentation() {
     let bytes = build_epub(&Fixture {
@@ -126,6 +128,8 @@ fn bridges_native_passive_html_semantics_and_reports_unsupported_presentation() 
     );
 }
 
+/// Multiple titles, descriptions, languages and refinements
+/// must not collapse into one metadata value.
 #[test]
 fn retains_alternate_titles_descriptions_languages_and_refinements() {
     let bytes = build_epub(&Fixture {
@@ -155,6 +159,7 @@ fn retains_alternate_titles_descriptions_languages_and_refinements() {
     );
 }
 
+/// Infer vertical layout only for compatible recovery of missing styles, never over publisher CSS.
 #[test]
 fn empty_css_vertical_recovery_is_compatible_only_and_never_overrides_publisher_styles() {
     let bytes = build_epub(&Fixture {
@@ -254,6 +259,7 @@ fn empty_css_vertical_recovery_is_compatible_only_and_never_overrides_publisher_
     );
 }
 
+/// Only retry broken producer links relative to the package when standard resolution fails.
 #[test]
 fn recovers_package_relative_producer_links_only_after_exact_resolution_fails() {
     for version in ["2.0", "3.0"] {
@@ -336,6 +342,7 @@ fn recovers_package_relative_producer_links_only_after_exact_resolution_fails() 
     }
 }
 
+/// Follow foreign spine fallbacks and map navigation aliases to the same readable document.
 #[test]
 fn resolves_foreign_spine_fallback_chains_and_navigation_aliases() {
     let bytes = build_epub(&Fixture {
@@ -377,6 +384,7 @@ fn resolves_foreign_spine_fallback_chains_and_navigation_aliases() {
     assert!(parse(&cycle).is_err());
 }
 
+/// Keep contributor roles and creator order instead of flattening every credit into one author.
 #[test]
 fn preserves_multiple_creators_and_contributor_roles_in_package_order() {
     for version in ["2.0", "3.0"] {
@@ -407,6 +415,7 @@ fn preserves_multiple_creators_and_contributor_roles_in_package_order() {
     }
 }
 
+/// Cross-document footnotes remain reachable without inserting auxiliary pages into linear reading.
 #[test]
 fn links_across_documents_and_auxiliary_footnotes_without_changing_linear_order() {
     for version in ["2.0", "3.0"] {
@@ -464,6 +473,7 @@ fn links_across_documents_and_auxiliary_footnotes_without_changing_linear_order(
     }
 }
 
+/// Preserve passive styles, SVG and math while preventing active or remote resource loading.
 #[test]
 fn preserves_css_semantics_svg_math_and_blocks_active_resources() {
     let bytes = build_epub(&Fixture {
@@ -532,6 +542,7 @@ fn preserves_css_semantics_svg_math_and_blocks_active_resources() {
     );
 }
 
+/// Select the namespaced TOC token rather than the first navigation block in the document.
 #[test]
 fn selects_toc_tokens_and_namespace_not_first_landmarks_nav() {
     for tokens in ["toc", "toc landmarks", "landmarks toc"] {
@@ -547,6 +558,8 @@ fn selects_toc_tokens_and_namespace_not_first_landmarks_nav() {
     assert!(parse_nav_branches(xml, Path::new("OPS/nav.xhtml")).is_empty());
 }
 
+/// Honor the spine's NCX choice and use a stable fallback
+/// when the package declaration is malformed.
 #[test]
 fn selects_spine_ncx_and_deterministic_malformed_package_fallback() {
     let bytes = build_epub(&Fixture {
@@ -584,6 +597,7 @@ fn selects_spine_ncx_and_deterministic_malformed_package_fallback() {
     }
 }
 
+/// A fragment-only navigation link targets the navigation document itself, not the package root.
 #[test]
 fn local_navigation_fragments_resolve_against_the_navigation_document() {
     let xml = r##"<html><body><nav epub:type="toc"><ol><li><a href="#section">小节</a></li></ol></nav></body></html>"##;
@@ -604,6 +618,7 @@ fn local_navigation_fragments_resolve_against_the_navigation_document() {
     );
 }
 
+/// Linear spine entries must not be discarded just because they lack headings or substantial prose.
 #[test]
 fn preserves_headingless_short_blank_and_image_only_linear_documents() {
     for version in ["2.0", "3.0"] {
@@ -639,6 +654,8 @@ fn preserves_headingless_short_blank_and_image_only_linear_documents() {
     }
 }
 
+/// Resolve relative paths from nested documents without
+/// treating queries or escapes as ZIP name text.
 #[test]
 fn resolves_nested_nav_images_queries_and_encoded_names() {
     let bytes = build_epub(&Fixture {
@@ -669,6 +686,7 @@ fn resolves_nested_nav_images_queries_and_encoded_names() {
     assert!(book.chapters[0].content.contains("image:0"));
 }
 
+/// Only compatible parsing may recover a raster image missing from the manifest.
 #[test]
 fn recovers_undeclared_raster_images_only_in_compatible_mode() {
     for version in ["2.0", "3.0"] {
@@ -730,6 +748,7 @@ const GIF_HEADER: &[u8] = b"GIF89a\x01\x00\x01\x00\x00\x00";
 const WEBP_HEADER: &[u8] =
     b"RIFF\x16\x00\x00\x00WEBPVP8X\x0a\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00";
 
+/// Identify recovered image formats from their bytes rather than trusting the filename extension.
 #[test]
 fn infers_undeclared_raster_mime_from_headers_not_extensions() {
     let bytes = build_epub(&Fixture {
@@ -762,6 +781,7 @@ fn infers_undeclared_raster_mime_from_headers_not_extensions() {
     );
 }
 
+/// An exact image path outranks a declared image found only by package-relative recovery.
 #[test]
 fn undeclared_exact_image_wins_over_manifested_package_relative_alternative() {
     let bytes = build_epub(&Fixture {
@@ -786,6 +806,8 @@ fn undeclared_exact_image_wins_over_manifested_package_relative_alternative() {
     );
 }
 
+/// Missing files, active content and unrecognized bytes
+/// cannot be recovered as raster illustrations.
 #[test]
 fn undeclared_recovery_rejects_active_missing_and_unrecognized_resources() {
     let bytes = build_epub(&Fixture {
@@ -850,6 +872,7 @@ fn undeclared_recovery_rejects_active_missing_and_unrecognized_resources() {
     }
 }
 
+/// Recovery must not reinterpret an explicit or contradictory manifest media type.
 #[test]
 fn undeclared_recovery_never_overrides_declared_or_conflicting_media_types() {
     let bytes = build_epub(&Fixture {
@@ -1111,6 +1134,7 @@ fn build_epub(fx: &Fixture) -> Vec<u8> {
     buf
 }
 
+/// EPUB 2 combines spine order with NCX labels and rewrites embedded images for the reader.
 #[test]
 fn parses_epub2_spine_toc_and_html() {
     let bytes = build_epub(&Fixture {
@@ -1182,6 +1206,7 @@ fn parses_epub2_spine_toc_and_html() {
     );
 }
 
+/// EPUB 3 navigation preserves a linked illustration page and the child of a linked volume.
 #[test]
 fn parses_epub3_nav_toc() {
     let bytes = build_epub(&Fixture {
@@ -1263,6 +1288,7 @@ fn deep_fixture(version: &'static str) -> Fixture {
     }
 }
 
+/// A notes-only NCX must not displace the main reading sequence supplied by the spine.
 #[test]
 fn recovers_spine_when_ncx_only_lists_footnotes() {
     let bytes = build_epub(&Fixture {
@@ -1291,75 +1317,45 @@ fn recovers_spine_when_ncx_only_lists_footnotes() {
     assert_eq!(book.toc[1].idx, Some(4));
 }
 
+/// Both navigation formats preserve unlinked volume labels
+/// and nested chapter indices across volumes.
 #[test]
-fn parses_three_level_nav_toc_epub3() {
-    let book = parse(&build_epub(&deep_fixture("3.0"))).unwrap();
-    assert_eq!(book.chapters.len(), 7);
-    // 卷 → 话 → 章: every level survives, href-less groups included.
-    assert_eq!(book.toc.len(), 2);
-    let vol1 = &book.toc[0];
-    assert_eq!(vol1.title, "第一卷");
-    assert_eq!(vol1.idx, None);
-    assert_eq!(vol1.children.len(), 2);
-    let hua1 = &vol1.children[0];
-    assert_eq!(hua1.title, "第一话");
-    assert_eq!(hua1.idx, Some(0));
-    assert_eq!(
-        hua1.children
-            .iter()
-            .map(|c| c.title.as_str())
-            .collect::<Vec<_>>(),
-        vec!["第一章", "第二章"]
-    );
-    assert_eq!(hua1.children[0].idx, Some(1));
-    assert_eq!(hua1.children[1].idx, Some(2));
-    let hua2 = &vol1.children[1];
-    assert_eq!(hua2.title, "第二话");
-    assert_eq!(hua2.children[0].idx, Some(4)); // 第三章
-    let vol2 = &book.toc[1];
-    assert_eq!(vol2.title, "第二卷");
-    assert_eq!(vol2.idx, None);
-    assert_eq!(vol2.children[0].title, "第一话");
-    assert_eq!(vol2.children[0].children[0].idx, Some(6)); // 第四章
-    // Group titles must not concatenate their children's titles.
-    assert_eq!(vol1.title, "第一卷");
-    assert_eq!(vol1.children[1].title, "第二话");
+fn nav_and_ncx_preserve_three_level_toc_groups() {
+    for version in ["2.0", "3.0"] {
+        let book = parse(&build_epub(&deep_fixture(version))).unwrap();
+        assert_eq!(book.chapters.len(), 7);
+        // 卷 → 话 → 章: every level survives, href-less groups included.
+        assert_eq!(book.toc.len(), 2);
+        let vol1 = &book.toc[0];
+        assert_eq!(vol1.title, "第一卷");
+        assert_eq!(vol1.idx, None);
+        assert_eq!(vol1.children.len(), 2);
+        let hua1 = &vol1.children[0];
+        assert_eq!(hua1.title, "第一话");
+        assert_eq!(hua1.idx, Some(0));
+        assert_eq!(
+            hua1.children
+                .iter()
+                .map(|c| c.title.as_str())
+                .collect::<Vec<_>>(),
+            vec!["第一章", "第二章"]
+        );
+        assert_eq!(hua1.children[0].idx, Some(1));
+        assert_eq!(hua1.children[1].idx, Some(2));
+        let hua2 = &vol1.children[1];
+        assert_eq!(hua2.title, "第二话");
+        assert_eq!(hua2.children[0].idx, Some(4)); // 第三章
+        let vol2 = &book.toc[1];
+        assert_eq!(vol2.title, "第二卷");
+        assert_eq!(vol2.idx, None);
+        assert_eq!(vol2.children[0].title, "第一话");
+        assert_eq!(vol2.children[0].children[0].idx, Some(6)); // 第四章
+    }
 }
 
-#[test]
-fn parses_three_level_ncx_toc_epub2() {
-    let book = parse(&build_epub(&deep_fixture("2.0"))).unwrap();
-    assert_eq!(book.chapters.len(), 7);
-    assert_eq!(book.toc.len(), 2);
-    let vol1 = &book.toc[0];
-    assert_eq!(vol1.title, "第一卷");
-    assert_eq!(vol1.idx, None);
-    assert_eq!(vol1.children.len(), 2);
-    assert_eq!(vol1.children[0].title, "第一话");
-    assert_eq!(vol1.children[0].idx, Some(0));
-    assert_eq!(
-        vol1.children[0]
-            .children
-            .iter()
-            .map(|c| (c.title.as_str(), c.idx))
-            .collect::<Vec<_>>(),
-        vec![("第一章", Some(1)), ("第二章", Some(2))]
-    );
-    assert_eq!(vol1.children[1].children[0].idx, Some(4));
-    let vol2 = &book.toc[1];
-    assert_eq!(vol2.title, "第二卷");
-    assert_eq!(vol2.children[0].children[0].idx, Some(6));
-    assert_eq!(vol1.title, "第一卷");
-    assert_eq!(vol1.children[1].title, "第二话");
-}
-
+/// Auxiliary dividers keep their own targets and children after the linear chapters.
 #[test]
 fn part_pages_become_group_nodes() {
-    // Part divider pages are auxiliary (linear="no") or entirely
-    // absent from the spine; the nav entries that point at them must
-    // survive as structure groups (this is the shape of books whose
-    // parts have no own chapter, e.g. the 汪晖 epub that triggered
-    // the fix). Linear image-only leaves remain navigable.
     let bytes = build_epub(&Fixture {
         version: "3.0",
         spine: vec![
@@ -1390,10 +1386,9 @@ fn part_pages_become_group_nodes() {
         ],
     });
     let book = parse(&bytes).unwrap();
-    // Only auxiliary divider pages are excluded.
     assert_eq!(book.chapters.len(), 6);
-    // Parts remain groups, and the illustration retains its target.
     assert_eq!(book.toc.len(), 4);
+    assert_eq!(book.toc[3].idx, Some(3));
     assert_eq!(book.toc[0].title, "序言");
     assert_eq!(book.toc[0].idx, Some(0));
     let part1 = &book.toc[1];
@@ -1414,6 +1409,7 @@ fn part_pages_become_group_nodes() {
     assert_eq!(part2.children[0].idx, Some(2));
 }
 
+/// Keep distinct navigation targets that refer to fragments of the same spine file.
 #[test]
 fn keeps_fragment_sections() {
     // Calibre-style epub: one real file per chapter plus fragment
@@ -1475,6 +1471,8 @@ fn keeps_fragment_sections() {
     }
 }
 
+/// With no usable TOC, the first heading supplies both the
+/// chapter label and a flat navigation entry.
 #[test]
 fn falls_back_to_first_heading_without_toc() {
     let bytes = build_epub(&Fixture {
@@ -1492,12 +1490,14 @@ fn falls_back_to_first_heading_without_toc() {
     assert_eq!(book.toc[0].title, "正文标题 0");
 }
 
+/// Non-ZIP input must produce a container error rather than an empty book.
 #[test]
 fn rejects_non_epub() {
     let err = parse(b"not a zip").unwrap_err();
     assert!(matches!(err, Error::Container(_)));
 }
 
+/// The EPUB 3 cover-image declaration yields the original PNG bytes and media type.
 #[test]
 fn extracts_epub3_cover_image() {
     let bytes = build_epub(&Fixture {
@@ -1512,6 +1512,8 @@ fn extracts_epub3_cover_image() {
     assert_eq!(cover.bytes, PNG_1PX);
 }
 
+/// Read EPUB 2 role and scheme attributes, normalizing the
+/// ISBN while retaining publication details.
 #[test]
 fn extracts_extended_metadata_epub2() {
     let bytes = build_epub(&Fixture {
@@ -1533,6 +1535,8 @@ fn extracts_extended_metadata_epub2() {
     assert_eq!(book.ext.translators().unwrap(), ["李译者"]);
 }
 
+/// Find a valid case-insensitive ISBN URN among unrelated
+/// identifiers without losing publisher or language.
 #[test]
 fn extracts_extended_metadata_epub3() {
     let bytes = build_epub(&Fixture {
@@ -1554,6 +1558,8 @@ fn extracts_extended_metadata_epub3() {
     assert_eq!(book.ext.language(), Some("zh-CN"));
 }
 
+/// A bad ISBN checksum drops only that field and must not
+/// prevent import of the rest of the metadata.
 #[test]
 fn invalid_isbn_in_opf_is_skipped() {
     let bytes = build_epub(&Fixture {

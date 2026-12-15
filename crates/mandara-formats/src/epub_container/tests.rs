@@ -1,5 +1,7 @@
 use super::*;
 use std::io::{Cursor, Write};
+
+/// ZIP lookup must distinguish a literal percent escape in an entry name from a decoded space.
 #[test]
 fn canonical_paths_are_not_percent_decoded_again() {
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
@@ -34,6 +36,8 @@ fn canonical_paths_are_not_percent_decoded_again() {
             .is_none()
     );
 }
+
+/// Decode UTF-8 and both UTF-16 byte orders, rejecting malformed input instead of losing text.
 #[test]
 fn decodes_utf8_and_utf16_without_lossy_replacement() {
     let text = "<p>中文正文</p>";

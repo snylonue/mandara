@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::json;
 
+/// Dashed and compact ISBN-13 inputs must yield the same storage key.
 #[test]
 fn isbn13_passes_through_normalized() {
     assert_eq!(normalize_isbn("9787536692930").unwrap(), "9787536692930");
@@ -11,6 +12,7 @@ fn isbn13_passes_through_normalized() {
     );
 }
 
+/// Converting ISBN-10 recomputes the check digit, including when the original ends in X.
 #[test]
 fn isbn10_converts_to_13() {
     // 1-55860-832-X is a valid ISBN-10 (check sum 242 ≡ 0 mod 11)
@@ -18,6 +20,7 @@ fn isbn10_converts_to_13() {
     assert_eq!(normalize_isbn("0306406152").unwrap(), "9780306406157");
 }
 
+/// Reject malformed lengths, misplaced X characters and bad checksums in both ISBN formats.
 #[test]
 fn isbn_rejects_bad_input() {
     for bad in [
@@ -32,6 +35,7 @@ fn isbn_rejects_bad_input() {
     }
 }
 
+/// Deserialization trims names, drops blank credits and validates the normalized ISBN.
 #[test]
 fn book_ext_deserialization_validates_and_normalizes() {
     let ext: BookExt = serde_json::from_value(json!({
@@ -46,6 +50,7 @@ fn book_ext_deserialization_validates_and_normalizes() {
     assert_eq!(ext.isbn.as_deref(), Some("9787536692930"));
 }
 
+/// Unknown nested metadata survives a JSON round trip, but top-level null entries are omitted.
 #[test]
 fn book_ext_round_trips_unknown_keys() {
     let raw = json!({
@@ -65,6 +70,8 @@ fn book_ext_round_trips_unknown_keys() {
     assert_eq!(back, ext);
 }
 
+/// Both direct construction and JSON decoding reject invalid
+/// book metadata rather than defaulting it.
 #[test]
 fn book_ext_rejects_invalid_isbn_and_non_objects() {
     assert!(BookExt::from_value(json!({"isbn": "123"})).is_err());
@@ -73,6 +80,7 @@ fn book_ext_rejects_invalid_isbn_and_non_objects() {
     assert!(serde_json::from_str::<BookExt>("null").is_err());
 }
 
+/// A failed ISBN edit leaves the last valid, normalized identifier intact.
 #[test]
 fn invalid_isbn_does_not_replace_the_previous_value() {
     let mut ext = BookExt::default();
@@ -81,6 +89,7 @@ fn invalid_isbn_does_not_replace_the_previous_value() {
     assert_eq!(ext.isbn(), Some("9781558608320"));
 }
 
+/// Book and series patches clear explicit nulls and blanks without touching omitted or nested data.
 #[test]
 fn patches_normalize_replacements_and_clear_only_requested_keys() {
     let book = BookExt::from_value(json!({
@@ -112,6 +121,7 @@ fn patches_normalize_replacements_and_clear_only_requested_keys() {
     );
 }
 
+/// Only populated override fields replace existing metadata, including custom keys.
 #[test]
 fn book_ext_apply_override_wins_per_key() {
     let mut target =
@@ -127,6 +137,7 @@ fn book_ext_apply_override_wins_per_key() {
     assert_eq!(target.isbn.as_deref(), Some("9787536692930")); // added
 }
 
+/// Series status must be recognized; source metadata is normalized even when no status is supplied.
 #[test]
 fn series_ext_parses_status_and_from_source() {
     let ext = SeriesExt::from_value(json!({"status": "completed", "total_volumes": 12})).unwrap();
@@ -144,6 +155,7 @@ fn series_ext_parses_status_and_from_source() {
     assert_eq!(SeriesExt::from_source(None).unwrap(), SeriesExt::default());
 }
 
+/// Blank optional fields disappear from serialized metadata rather than becoming empty strings.
 #[test]
 fn empty_strings_become_none() {
     let ext = BookExt::from_value(json!({"publisher": "  ", "price": ""})).unwrap();

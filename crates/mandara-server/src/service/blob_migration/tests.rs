@@ -1,6 +1,8 @@
 use super::*;
 use diesel_async::SimpleAsyncConnection as _;
 
+/// Retrying an interrupted import moves verified legacy
+/// objects without losing mismatches or orphans.
 #[tokio::test]
 async fn legacy_layout_migrates_and_resumes_without_discarding_mismatched_bytes() {
     let dir = crate::test_support::tempdir("mandara-legacy-blobs-");
