@@ -15,46 +15,19 @@ import type {
   AcquireResult,
   PluginInstance,
   SeriesBrief,
-  Visibility,
 } from "../types";
 
 export type AddMode = "book" | "series";
 type MetaSource = "file" | "manual" | "plugin";
 
 /** One content item of the book-mode ② section: an uploaded file or a
- *  plugin book, each with its own file settings (visibility + label). */
+ *  plugin book, each with its own edition label. */
 type ContentEntry = {
   kind: "file" | "plugin";
   file?: File;
   pick?: SourcePick;
-  visibility: Visibility;
   label: string;
 };
-
-/** Keep the component identity stable while editing per-version settings. */
-function ItemSettings({ entry, onChange }: {
-  entry: ContentEntry;
-  onChange: (patch: Partial<ContentEntry>) => void;
-}) {
-  const { t } = useTranslation();
-  return (
-    <div className="row item-settings">
-      {entry.kind === "plugin" ? <span className="hint">{t("library.pluginPublicOnly")}</span> : <select
-        value={entry.visibility}
-        onChange={(e) => onChange({ visibility: e.target.value as Visibility })}
-        aria-label={t("library.visibilityLabel")}
-      >
-        <option value="private">{t("library.visibilityPrivate")}</option>
-        <option value="public">{t("library.visibilityPublic")}</option>
-      </select>}
-      <input
-        placeholder={t("library.labelPlaceholder")}
-        value={entry.label}
-        onChange={(e) => onChange({ label: e.target.value })}
-      />
-    </div>
-  );
-}
 
 const splitAuthors = (raw: string) =>
   raw
@@ -94,7 +67,7 @@ export function AddDialog({
   const [uploadDone, setUploadDone] = useState(0);
   const [uploadTotal, setUploadTotal] = useState(0);
   // Selected content items (uploaded files + plugin books), each with its
-  // own visibility/label.
+  // own label.
   const [contents, setContents] = useState<ContentEntry[]>([]);
   const [dialogError, setDialogError] = useState<string | null>(null);
 
@@ -187,7 +160,7 @@ export function AddDialog({
       );
       return dup
         ? prev
-        : [...prev, { kind: "plugin", pick, visibility: "public", label: "" }];
+        : [...prev, { kind: "plugin", pick, label: "" }];
     });
     setDialogError(null);
   }
@@ -201,7 +174,7 @@ export function AddDialog({
         ? prev.filter((entry) => entry.file !== metadataFile)
         : prev;
       return [...retained, ...files.filter((file) => !retained.some((entry) => entry.file === file)).map((file) => ({
-        kind: "file" as const, file, visibility: "private" as Visibility, label: "",
+        kind: "file" as const, file, label: "",
       }))];
     });
     setDialogError(null);
@@ -212,9 +185,8 @@ export function AddDialog({
     setContents((prev) => prev.filter((_, i) => i !== index));
   }
 
-  /** Update one content item's settings. */
-  function patchContent(i: number, patch: Partial<ContentEntry>) {
-    setContents((prev) => prev.map((c, j) => (j === i ? { ...c, ...patch } : c)));
+  function setLabel(i: number, label: string) {
+    setContents((prev) => prev.map((c, j) => (j === i ? { ...c, label } : c)));
   }
 
   /** Build the metadata form fields for the *creating* submission. */
@@ -230,13 +202,10 @@ export function AddDialog({
     }
   }
 
-  /** One `POST /api/books` with one content item's settings + content. */
-  async function acquire(entry: ContentEntry | null, extra: (form: FormData) => void): Promise<AcquireResult> {
+  /** Send one edition or a metadata-only request. */
+  async function acquire(label: string | undefined, extra: (form: FormData) => void): Promise<AcquireResult> {
     const form = new FormData();
-    if (entry) {
-      form.append("visibility", entry.kind === "plugin" ? "public" : entry.visibility);
-      if (entry.label.trim()) form.append("label", entry.label.trim());
-    }
+    if (label?.trim()) form.append("label", label.trim());
     extra(form);
     return api<AcquireResult>("/books", { method: "POST", body: form });
   }
@@ -271,7 +240,7 @@ export function AddDialog({
       const firstItem = submittedContents[0] ?? null;
       let bookId: string | null = null;
       let firstTitle = "";
-      const first = await acquire(firstItem, (form) => {
+      const first = await acquire(firstItem?.label, (form) => {
         appendMetadataFields(form);
         if (firstItem) {
           if (firstItem.kind === "file") form.append("file", firstItem.file!);
@@ -310,7 +279,7 @@ export function AddDialog({
       for (let i = 1; i < submittedContents.length; i++) {
         const entry = submittedContents[i];
         try {
-          await acquire(entry, (form) => {
+          await acquire(entry.label, (form) => {
             form.append("book_id", bookId!);
             if (entry.kind === "file") form.append("file", entry.file!);
             else {
@@ -382,7 +351,7 @@ export function AddDialog({
           if (seriesDone.includes(entry.targetId)) continue;
           const content = entry.content!;
           try {
-            await acquire({ kind: content.kind, visibility: entry.visibility, label: entry.label }, (form) => {
+            await acquire(entry.label, (form) => {
               form.append("meta_plugin_source", pluginSeriesRef!.instance.id);
               form.append("meta_plugin_book_id", entry.targetId);
               if (content.kind === "file") form.append("file", content.file);
@@ -462,6 +431,7 @@ export function AddDialog({
       title={inBookMode ? t("library.addBook") : t("series.create")}
       wide
     >
+      <p className="hint">{t("library.sharedHint")}</p>
       <fieldset className="add-form" disabled={uploading}>
         {/* Top switch: what are we adding? */}
         <section className="modal-section">
@@ -562,7 +532,7 @@ export function AddDialog({
                   : <p className="hint">{t("library.sourceMetadataOnly")}</p>
               )}
 
-              {/* Per-item list with individual file settings */}
+              {/* Per-edition labels */}
               {contents.length > 0 && (
                 <div className="field">
                   <ul className="picker-list file-list">
@@ -589,7 +559,10 @@ export function AddDialog({
                             {t("library.removeFile")}
                           </button>
                         </div>
-                        <ItemSettings entry={entry} onChange={(patch) => patchContent(i, patch)} />
+                        <div className="row item-settings">
+                          <input placeholder={t("library.labelPlaceholder")} value={entry.label}
+                            onChange={(e) => setLabel(i, e.target.value)} />
+                        </div>
                       </li>
                     ))}
                   </ul>

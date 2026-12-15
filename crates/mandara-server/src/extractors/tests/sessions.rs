@@ -13,10 +13,13 @@ async fn json_request(f: &Fixture, method: &str, uri: &str, token: &str, body: V
 #[tokio::test]
 async fn global_sessions_keep_file_progress_independent_and_sync_exactly_one_file() {
     let f = Fixture::new().await;
-    f.sql("INSERT INTO books (id, title) VALUES ('book', '示例');
-        INSERT INTO book_files (id, book_id, source, external_id, format, visibility, owner_id, chapter_count)
-        VALUES ('first', 'book', 'local', 'first', 'txt', 'public', 'user', 10),
-               ('second', 'book', 'local', 'second', 'txt', 'public', 'user', 10);").await;
+    f.sql(
+        "INSERT INTO books (id, title) VALUES ('book', '示例');
+        INSERT INTO book_files (id, book_id, source, external_id, format, chapter_count)
+        VALUES ('first', 'book', 'local', 'first', 'txt', 10),
+               ('second', 'book', 'local', 'second', 'txt', 10);",
+    )
+    .await;
     let token = f.token("user", Role::User);
     let contexts = json_request(&f, "GET", "/api/sessions", &token, json!(null)).await;
     assert_eq!(contexts.as_array().unwrap().len(), 1);
@@ -174,12 +177,12 @@ async fn global_sessions_keep_file_progress_independent_and_sync_exactly_one_fil
 }
 
 #[tokio::test]
-async fn sessions_enforce_ownership_and_visibility() {
+async fn shared_files_do_not_grant_access_to_another_users_sessions() {
     let f = Fixture::new().await;
     f.sql(
         "INSERT INTO books (id, title) VALUES ('book', '示例');
-        INSERT INTO book_files (id, book_id, source, external_id, format, owner_id, chapter_count)
-        VALUES ('private', 'book', 'local', 'private', 'txt', 'other', 2);",
+        INSERT INTO book_files (id, book_id, source, external_id, format, chapter_count)
+        VALUES ('shared', 'book', 'local', 'shared', 'txt', 2);",
     )
     .await;
     let token = f.token("user", Role::User);
@@ -203,17 +206,17 @@ async fn sessions_enforce_ownership_and_visibility() {
         ),
         (
             "PUT",
-            format!("/api/sessions/{id}/files/private/progress"),
+            format!("/api/sessions/{id}/files/shared/progress"),
             &other,
             json!({}),
             StatusCode::FORBIDDEN,
         ),
         (
             "PUT",
-            format!("/api/sessions/{id}/files/private/progress"),
+            format!("/api/sessions/{id}/files/shared/progress"),
             &token,
             json!({}),
-            StatusCode::FORBIDDEN,
+            StatusCode::OK,
         ),
         (
             "POST",
@@ -237,8 +240,6 @@ async fn sessions_enforce_ownership_and_visibility() {
             status
         );
     }
-    f.sql("UPDATE book_files SET visibility='public' WHERE id='private';")
-        .await;
     let source_context = json_request(&f, "GET", "/api/sessions", &other, json!(null)).await;
     let source_id = source_context[0]["id"].as_str().unwrap();
     let empty = json_request(
@@ -249,7 +250,7 @@ async fn sessions_enforce_ownership_and_visibility() {
         json!({"label":"空档案"}),
     )
     .await;
-    let sync_uri = format!("/api/sessions/{id}/files/private/sync");
+    let sync_uri = format!("/api/sessions/{id}/files/shared/sync");
     for (source, status) in [
         (id, StatusCode::BAD_REQUEST),
         (source_id, StatusCode::FORBIDDEN),
@@ -268,16 +269,42 @@ async fn sessions_enforce_ownership_and_visibility() {
             status
         );
     }
+    let progress = json_request(
+        &f,
+        "GET",
+        &format!("/api/sessions/{id}/progress"),
+        &token,
+        json!(null),
+    )
+    .await;
+    assert_eq!(progress.as_array().unwrap().len(), 1);
+    assert_eq!(progress[0]["file_id"], "shared");
+    let payload = json!({"kind":"session", "session_id":progress[0]["id"]}).to_string();
+    for auth in [&other, &f.token("admin", Role::Admin)] {
+        assert_eq!(
+            request(
+                f.app(),
+                "POST",
+                "/api/files/shared/shares",
+                Some(auth),
+                &payload
+            )
+            .await
+            .status(),
+            StatusCode::FORBIDDEN
+        );
+    }
     assert_eq!(
-        json_request(
-            &f,
-            "GET",
-            &format!("/api/sessions/{id}/progress"),
-            &token,
-            json!(null)
+        request(
+            f.app(),
+            "POST",
+            "/api/files/shared/shares",
+            Some(&token),
+            &payload
         )
-        .await,
-        json!([])
+        .await
+        .status(),
+        StatusCode::CREATED
     );
 }
 

@@ -14,8 +14,6 @@ diesel::table! {
         external_id -> Text,
         format -> mandara_core::model::FileFormatMapping,
         label -> Text,
-        visibility -> mandara_core::model::VisibilityMapping,
-        owner_id -> Nullable<Text>,
         chapter_count -> BigInt,
         toc -> Text,
         created_at -> diesel::sql_types::TimestamptzSqlite,
@@ -33,7 +31,6 @@ diesel::table! {
         authors -> Text,
         description -> Nullable<Text>,
         cover_url -> Nullable<Text>,
-        created_by -> Nullable<Text>,
         created_at -> diesel::sql_types::TimestamptzSqlite,
         cover_mime -> Nullable<Text>,
         series_id -> Nullable<Text>,
@@ -97,7 +94,6 @@ diesel::table! {
         authors -> Text,
         description -> Nullable<Text>,
         cover_url -> Nullable<Text>,
-        created_by -> Nullable<Text>,
         created_at -> diesel::sql_types::TimestamptzSqlite,
         ext -> Text,
         meta_source -> Nullable<Text>,
@@ -165,16 +161,13 @@ diesel::table! {
 
 diesel::joinable!(book_files -> books (book_id));
 diesel::joinable!(book_files -> sources (source));
-diesel::joinable!(book_files -> users (owner_id));
 diesel::joinable!(books -> series (series_id));
 diesel::joinable!(books -> sources (meta_source));
-diesel::joinable!(books -> users (created_by));
 diesel::joinable!(chapters -> book_files (file_id));
 diesel::joinable!(legacy_book_covers -> books (book_id));
 diesel::joinable!(plugin_state -> sources (instance_id));
 diesel::joinable!(reading_sessions -> users (user_id));
 diesel::joinable!(series -> sources (meta_source));
-diesel::joinable!(series -> users (created_by));
 diesel::joinable!(sessions -> book_files (file_id));
 diesel::joinable!(sessions -> reading_sessions (reading_session_id));
 diesel::joinable!(sessions -> users (user_id));

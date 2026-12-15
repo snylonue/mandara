@@ -4,22 +4,19 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { ApiError, api } from "../src/api";
 import { ToastProvider } from "../src/components/toast";
 import { BookDetailPage } from "../src/pages/BookDetailPage";
-import type { BookEntry, User } from "../src/types";
+import type { BookEntry } from "../src/types";
 
 vi.mock("../src/api", async (importOriginal) => ({ ...await importOriginal<typeof import("../src/api")>(), api: vi.fn() }));
-vi.mock("../src/auth", () => ({ useAuth: () => ({ user: viewer }) }));
 
 const date = "2026-01-01T00:00:00Z";
 const entry: BookEntry = {
-  book: { id: "book", title: "测试书籍", authors: [], description: null, cover_url: "https://example.com/cover.png", ext: {}, has_metadata_source: true, created_by: "owner", created_at: date, series_id: null, volume_no: 0 },
+  book: { id: "book", title: "测试书籍", authors: [], description: null, cover_url: "https://example.com/cover.png", ext: {}, has_metadata_source: true, created_at: date, series_id: null, volume_no: 0 },
   files: [], series: null,
 };
-let viewer: User;
 let detail: BookEntry;
 
 beforeEach(() => {
   detail = entry;
-  viewer = { id: "owner", username: "读者", role: "user", created_at: date };
   vi.resetAllMocks();
   vi.mocked(api).mockImplementation(async (path) => {
     if (path === "/books/book") return detail;
@@ -49,7 +46,7 @@ it("offers only file rebuild for manually entered metadata with plugin content",
   detail = {
     ...entry, book: { ...entry.book, has_metadata_source: false },
     files: [{ id: "file", book_id: "book", source: "source", external_id: "volume", format: "plugin",
-      label: "网络版", owner_id: "owner", visibility: "public", content_mode: "chapters", chapter_count: 2, created_at: date }],
+      label: "网络版", content_mode: "chapters", chapter_count: 2, created_at: date }],
   };
   page();
   const rebuild = await screen.findByRole("button", { name: "重新获取内容" });
@@ -59,7 +56,7 @@ it("offers only file rebuild for manually entered metadata with plugin content",
   expect(api).toHaveBeenCalledWith("/files/file/rebuild", { method: "POST" });
 });
 
-it("lets the metadata owner upload a file and reloads the stored cover from its fallback", async () => {
+it("uploads a file and reloads the stored cover from its fallback", async () => {
   const { container } = page();
   const button = await screen.findByRole("button", { name: "上传封面" });
   const cover = () => container.querySelector(".detail-cover img")!;
@@ -78,17 +75,6 @@ it("lets the metadata owner upload a file and reloads the stored cover from its 
   const [, request] = vi.mocked(api).mock.calls.find(([path]) => path === "/books/book/cover")!;
   expect(request?.method).toBe("PUT");
   expect((request?.body as FormData).get("file")).toBe(file);
-});
-
-it("hides uploading from non-owners but allows administrators", async () => {
-  viewer.id = "other";
-  const { unmount } = page();
-  await screen.findByRole("heading", { name: "测试书籍" });
-  expect(screen.queryByRole("button", { name: "上传封面" })).toBeNull();
-  unmount();
-  viewer.role = "admin";
-  page();
-  await screen.findByRole("button", { name: "上传封面" });
 });
 
 it("keeps the old cover when the upload fails", async () => {

@@ -32,18 +32,6 @@
   white-space: nowrap;
 }
 
-/* admin-only "sees everything" note, full text on hover */
-.admin-chip {
-  align-self: center;
-  border: 1px solid var(--border);
-  border-radius: var(--radius-pill);
-  padding: 4px 12px;
-  font-size: var(--fs-xs);
-  color: var(--text-3);
-  white-space: nowrap;
-  cursor: help;
-}
-
 /* title + sort/group/view controls */
 .shelf-bar {
   display: flex;
@@ -245,14 +233,6 @@
   border-radius: 50%;
   background: var(--overlay);
   backdrop-filter: blur(2px);
-}
-
-.badge-public {
-  color: var(--ok);
-}
-
-.badge-private {
-  color: var(--text-2);
 }
 
 .badge-plugin {

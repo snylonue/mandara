@@ -99,7 +99,7 @@ a consistent result across statements.
   reference IDs. Both instances retain state and the book can still refresh.
 - An empty series alone blocks removal, even for a disabled or unloaded plugin.
   Removing the last reference permits deletion and clears only its state.
-- Local uploads retain visibility and labels. An empty library still has one
+- Local uploads retain their labels and original file references. An empty library still has one
   immutable `local` row; plugin management cannot mutate it.
 - Exercise both import/delete orders on separate connections, including writes
   that bypass the registry. No committed row may point to a missing source.

@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState, type ChangeEvent } from "reac
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { ApiError, api, downloadBinary } from "../api";
-import { useAuth } from "../auth";
 import { BookHero } from "../components/BookHero";
 import { ShareBookDialog } from "../components/ShareBookDialog";
 import {
@@ -30,7 +29,6 @@ import type {
   SeriesBrief,
   SessionsResponse,
   ShareInfo,
-  Visibility,
 } from "../types";
 
 const fmtTime = (s: string) => new Date(s).toLocaleString("zh-CN", { hour12: false });
@@ -39,19 +37,15 @@ const fmtPercent = (s: ReadingProgress) => {
   return `${Math.round(frac * 100)}%`;
 };
 
-/// One file row: actions per file (read, visibility toggle, share, delete)
-/// plus its sessions. Visibility/delete require ownership or admin; sharing
-/// also allows ownerless public catalogs, but never other users' uploads.
+// Shared file actions and the current reader’s progress.
 function FileSection({
   file,
   sourceName,
-  canManage,
   onChanged,
   onShare,
 }: {
   file: FileMeta;
   sourceName?: string;
-  canManage: boolean;
   onChanged: () => Promise<void>;
   onShare: (fileId: string, kind: "book" | "session", sessionId?: string) => Promise<void>;
 }) {
@@ -71,19 +65,6 @@ function FileSection({
   useEffect(() => {
     void loadSessions();
   }, [loadSessions]);
-
-  async function toggleVisibility() {
-    const next: Visibility = file.visibility === "public" ? "private" : "public";
-    try {
-      await api<FileMeta>(`/files/${file.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ visibility: next }),
-      });
-      await onChanged();
-    } catch (err) {
-      toast.push("error", err instanceof Error ? err.message : t("book.opFailed"));
-    }
-  }
 
   async function deleteFile() {
     if (!window.confirm(t("book.confirmDeleteFile", { label: file.label || file.format }))) return;
@@ -106,7 +87,6 @@ function FileSection({
   }
 
   const readable = file.chapter_count > 0;
-  const canShare = canManage || (file.visibility === "public" && file.owner_id === null);
 
   return (
     <div className="file-card">
@@ -121,9 +101,6 @@ function FileSection({
               {t("book.pluginTag")}
             </span>
           )}
-          <span className={`tag ${file.visibility === "public" ? "tag-public" : ""}`}>
-            {file.visibility === "public" ? t("book.publicTag") : t("book.privateTag")}
-          </span>
         </div>
         <div className="row-actions">
           {readable && (
@@ -131,9 +108,9 @@ function FileSection({
               {t("book.read")}
             </Link>
           )}
-          {canShare && <button className="btn sm" onClick={() => void onShare(file.id, "book")}>
+          <button className="btn sm" onClick={() => void onShare(file.id, "book")}>
             {t("book.share")}
-          </button>}
+          </button>
           {file.original && (
             <button
               className="btn sm"
@@ -150,17 +127,10 @@ function FileSection({
               {t("book.download")}
             </button>
           )}
-          {canManage && (
-            <>
-              {file.source === "local" && <button className="btn sm" onClick={() => void toggleVisibility()}>
-                {file.visibility === "public" ? t("book.setPrivate") : t("book.setPublic")}
-              </button>}
-              <button className="btn sm danger" onClick={() => void deleteFile()}>
-                {t("book.delete")}
-              </button>
-            </>
-          )}
-          {canManage && file.source !== "local" && (
+          <button className="btn sm danger" onClick={() => void deleteFile()}>
+            {t("book.delete")}
+          </button>
+          {(file.source !== "local" || file.original) && (
             <button
               className="btn sm"
               title={t("book.rebuildContentHint")}
@@ -171,9 +141,6 @@ function FileSection({
           )}
         </div>
       </div>
-      {!canManage && file.source === "local" && (
-        <div className="hint file-sub">{t("book.othersUpload")}</div>
-      )}
       <div className="hint file-sub">
         {t("book.uploadedAt", { count: file.chapter_count, time: fmtTime(file.created_at) })}
       </div>
@@ -204,12 +171,12 @@ function FileSection({
                   </td>
                   <td className="hint">{fmtTime(s.updated_at)}</td>
                   <td className="row-actions">
-                    {canShare && <button
+                    <button
                       className="btn link"
                       onClick={() => void onShare(file.id, "session", s.id)}
                     >
                       {t("book.shareProgress")}
-                    </button>}
+                    </button>
                   </td>
                 </tr>
               );
@@ -225,7 +192,6 @@ export function BookDetailPage() {
   const { id = "" } = useParams();
   const navigate = useNavigate();
   const { t } = useTranslation();
-  const { user } = useAuth();
   const toast = useToast();
   const instances = usePluginInstances();
   const sourceNames = new Map(instances.map(({ id, name }) => [id, name]));
@@ -233,7 +199,6 @@ export function BookDetailPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [share, setShare] = useState<ShareInfo | null>(null);
   const [attachLabel, setAttachLabel] = useState("");
-  const [attachVisibility, setAttachVisibility] = useState<Visibility>("private");
   const [attaching, setAttaching] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const coverInput = useRef<HTMLInputElement>(null);
@@ -241,7 +206,7 @@ export function BookDetailPage() {
   const [coverRevision, setCoverRevision] = useState(0);
   const [shareSelection, setShareSelection] = useState<{ bookId: string; initialFileId?: string } | null>(null);
   const [fileCount409, setFileCount409] = useState<number | null>(null);
-  // Extended-metadata edit dialog (creator/admin).
+  // Extended-metadata edit dialog.
   const [extOpen, setExtOpen] = useState(false);
   const [extDraft, setExtDraft] = useState<ExtRecord>({});
   const [extSaving, setExtSaving] = useState(false);
@@ -293,7 +258,6 @@ export function BookDetailPage() {
     try {
       const form = new FormData();
       form.append("file", file);
-      form.append("visibility", attachVisibility);
       if (attachLabel.trim()) form.append("label", attachLabel.trim());
       await api<FileMeta>(`/books/${id}/files`, { method: "POST", body: form });
       setAttachLabel("");
@@ -315,7 +279,6 @@ export function BookDetailPage() {
       form.append("book_id", id);
       form.append("plugin_source", pick.instance.id);
       form.append("plugin_book_id", pick.item.id);
-      form.append("visibility", "public");
       if (attachLabel.trim()) form.append("label", attachLabel.trim());
       const result = await api<AcquireResult>("/books", { method: "POST", body: form });
       const file = result.books[0]?.files[0];
@@ -369,7 +332,7 @@ export function BookDetailPage() {
       const list = await api<SeriesBrief[]>("/series");
       // Prefer the book's current series; else the first manageable one.
       setSeriesList(list);
-      setSeriesPickId(detail?.book.series_id ?? list.find((s) => s.created_by === user?.id)?.id ?? "");
+      setSeriesPickId(detail?.book.series_id ?? list[0]?.id ?? "");
       setSeriesOpen(true);
     } catch (err) {
       toast.push("error", err instanceof Error ? err.message : t("common.failed"));
@@ -485,9 +448,7 @@ export function BookDetailPage() {
     );
   if (!detail) return <div className="page-loading">{t("common.loading")}</div>;
   const { book, files } = detail;
-  const canManage = user !== null && (user.role === "admin" || book.created_by === user.id);
   const firstReadable = files.find((f) => f.chapter_count > 0);
-  const shareableFiles = files.filter((file) => user && (user.role === "admin" || file.owner_id === user.id || (file.visibility === "public" && file.owner_id === null)));
 
   return (
     <div className="book-detail">
@@ -524,56 +485,46 @@ export function BookDetailPage() {
                 {t("book.startReading")}
               </button>
             )}
-            {shareableFiles[0] && (
-              <button className="btn ghost" onClick={() => void makeShare(shareableFiles[0].id, "book")}>
+            {files[0] && (
+              <button className="btn ghost" onClick={() => void makeShare(files[0].id, "book")}>
                 <IconShare size={14} /> {t("book.shareBookShort")}
               </button>
             )}
-            {canManage && (
-              <>
-                <button className="btn ghost" disabled={coverUploading || deleting}
-                  onClick={() => coverInput.current?.click()}>
-                  {t(coverUploading ? "book.uploadingCover" : "book.uploadCover")}
-                </button>
-                <input ref={coverInput} type="file" hidden accept="image/jpeg,image/png,image/webp,image/gif"
-                  onChange={(event) => void uploadCover(book.id, event)} />
-              </>
-            )}
-            {canManage && book.has_metadata_source && (
+            <button className="btn ghost" disabled={coverUploading || deleting}
+              onClick={() => coverInput.current?.click()}>
+              {t(coverUploading ? "book.uploadingCover" : "book.uploadCover")}
+            </button>
+            <input ref={coverInput} type="file" hidden accept="image/jpeg,image/png,image/webp,image/gif"
+              onChange={(event) => void uploadCover(book.id, event)} />
+            {book.has_metadata_source && (
               <button className="btn ghost" disabled={deleting} onClick={() => void refreshMetadata()}>
                 <IconRefresh size={14} /> {t("book.refreshFromSource")}
               </button>
             )}
-            {canManage && (
-              <button className="btn ghost" onClick={() => void openSeriesDialog()}>
-                {t("book.manageSeries")}
-              </button>
-            )}
-            {canManage && (
-              <button
-                className="btn ghost"
-                onClick={() => {
-                  setExtDraft({ ...(book.ext ?? {}) });
-                  setExtOpen(true);
-                }}
-              >
-                <IconEdit size={14} /> {t("book.editInfo")}
-              </button>
-            )}
-            {canManage && (
-              <button
-                className="btn ghost danger-text"
-                disabled={deleting}
-                onClick={() => void deleteMetadata(false)}
-              >
-                <IconTrash size={14} /> {t("book.deleteMetadata")}
-              </button>
-            )}
+            <button className="btn ghost" onClick={() => void openSeriesDialog()}>
+              {t("book.manageSeries")}
+            </button>
+            <button
+              className="btn ghost"
+              onClick={() => {
+                setExtDraft({ ...(book.ext ?? {}) });
+                setExtOpen(true);
+              }}
+            >
+              <IconEdit size={14} /> {t("book.editInfo")}
+            </button>
+            <button
+              className="btn ghost danger-text"
+              disabled={deleting}
+              onClick={() => void deleteMetadata(false)}
+            >
+              <IconTrash size={14} /> {t("book.deleteMetadata")}
+            </button>
         </>}
       />
       {shareSelection && shareSelection.bookId === id && (
-        <ShareBookDialog key={`share:${id}`} files={shareableFiles}
-          initialFileId={shareableFiles.some((file) => file.id === shareSelection.initialFileId) ? shareSelection.initialFileId : undefined}
+        <ShareBookDialog key={`share:${id}`} files={files}
+          initialFileId={files.some((file) => file.id === shareSelection.initialFileId) ? shareSelection.initialFileId : undefined}
           onClose={() => setShareSelection(null)}
           onCreated={(info) => { setShare(info); setShareSelection(null); }}
         />
@@ -616,7 +567,6 @@ export function BookDetailPage() {
             key={f.id}
             file={f}
             sourceName={sourceNames.get(f.source)}
-            canManage={user !== null && (user.role === "admin" || f.owner_id === user.id)}
             onChanged={load}
             onShare={makeShare}
           />
@@ -674,15 +624,10 @@ export function BookDetailPage() {
             {t("library.tabPlugin")}
           </label>
         </div>
-
+        <p className="hint">{t("library.sharedHint")}</p>
         {attachTab === "upload" && (
           <div className="field">
             <p className="hint">{t("book.attachUploadHint")}</p>
-            <select aria-label={t("book.attachVisibility")} value={attachVisibility}
-              onChange={(e) => setAttachVisibility(e.target.value as Visibility)}>
-              <option value="private">{t("book.privateTag")}</option>
-              <option value="public">{t("book.publicTag")}</option>
-            </select>
             <button
               className="file-picker"
               disabled={attaching}
@@ -707,7 +652,6 @@ export function BookDetailPage() {
 
         {attachTab === "plugin" && (
           <div className="field">
-            <p className="hint">{t("library.pluginPublicOnly")}</p>
             <SourceSearchPane
               purpose="content"
               instances={instances}
@@ -745,7 +689,7 @@ export function BookDetailPage() {
         </div>
       </Modal>
 
-      {/* Series membership control (creator/admin of the book). */}
+      {/* Series membership control. */}
       <Modal
         open={seriesOpen}
         onClose={() => setSeriesOpen(false)}
@@ -783,7 +727,7 @@ export function BookDetailPage() {
         </div>
       </Modal>
 
-      {/* Extended metadata edit (creator/admin). */}
+      {/* Extended metadata edit. */}
       <Modal open={extOpen} onClose={() => setExtOpen(false)} title={t("book.editInfoTitle")}>
         <ExtMetaForm kind="book" value={extDraft} onChange={setExtDraft} />
         <div className="modal-actions">

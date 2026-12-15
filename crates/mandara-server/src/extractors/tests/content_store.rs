@@ -1,22 +1,14 @@
 use super::*;
 use crate::service::library::{AcquireContent, AcquireMetadata, MetadataOverrides};
-use mandara_core::model::Visibility;
 
 #[tokio::test]
-async fn shared_bytes_do_not_share_permissions_or_deletion() {
+async fn identical_uploads_share_storage_but_delete_independently() {
     let f = Fixture::new().await;
     let library = f.state.library();
-    let user = User {
-        id: "user".into(),
-        username: "user".into(),
-        role: Role::User,
-        created_at: Utc::now(),
-    };
     let bytes = "第一章 示例\n同一个原件。\n".as_bytes();
     let overrides = MetadataOverrides::default();
     let acquire = || {
         library.acquire_book(
-            &user,
             AcquireContent::File {
                 bytes,
                 filename: "book.txt",
@@ -24,7 +16,6 @@ async fn shared_bytes_do_not_share_permissions_or_deletion() {
             AcquireMetadata::New {
                 overrides: &overrides,
             },
-            Visibility::Private,
             "",
         )
     };
@@ -47,7 +38,7 @@ async fn shared_bytes_do_not_share_permissions_or_deletion() {
         request(f.app(), "GET", &download, Some(&other), "")
             .await
             .status(),
-        StatusCode::FORBIDDEN
+        StatusCode::OK
     );
 
     library.delete_file(&a.id).await.unwrap();

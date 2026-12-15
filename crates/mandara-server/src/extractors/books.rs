@@ -1,43 +1,10 @@
 //! Request extractors for book metadata mutations.
 
+use crate::{error::ApiError, state::St};
 use axum::body::Bytes;
 use axum::extract::multipart::{MultipartError, MultipartRejection};
-use axum::extract::{FromRequest, FromRequestParts, Multipart, Path, Request};
-use axum::http::request::Parts;
+use axum::extract::{FromRequest, Multipart, Request};
 use axum::response::{IntoResponse, Response};
-use mandara_core::model::User;
-
-use super::AuthenticatedUser;
-use crate::{error::ApiError, state::St};
-
-/// Resolve the book and authorize the caller before a body extractor runs.
-pub struct ManageableBook {
-    pub id: String,
-    pub user: User,
-}
-
-impl FromRequestParts<St> for ManageableBook {
-    type Rejection = Response;
-
-    async fn from_request_parts(parts: &mut Parts, state: &St) -> Result<Self, Self::Rejection> {
-        let AuthenticatedUser(user) = AuthenticatedUser::from_request_parts(parts, state)
-            .await
-            .map_err(IntoResponse::into_response)?;
-        let Path(id) = Path::<String>::from_request_parts(parts, state)
-            .await
-            .map_err(IntoResponse::into_response)?;
-        let book = state
-            .library()
-            .get_book(&id)
-            .await
-            .map_err(IntoResponse::into_response)?
-            .ok_or_else(|| ApiError::not_found("book").into_response())?;
-        if !user.can_manage_book_metadata(&book) {
-            return Err(ApiError::Forbidden.into_response());
-        }
-        Ok(Self { id, user })
-    }
-}
 
 /// One uploaded cover image with a supported MIME type inferred from its bytes.
 pub struct CoverUpload {

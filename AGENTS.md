@@ -6,7 +6,7 @@ Guidance for AI coding assistants (and humans) working in this repository.
 
 **Mandara** — a self-hosted light-novel reading website with a Rust backend
 and a web frontend. Supports epub/txt books, multiple users, unified storage of
-books and metadata, optional permission control, reading progress
+books and metadata, a shared library, personal reading progress
 management/sharing, and a wasm plugin system for user-provided book and
 metadata sources.
 
@@ -17,8 +17,9 @@ metadata sources.
 1. Light-novel reading website; Rust backend + web frontend.
 2. Support **epub** and **txt** text formats.
 3. Multi-user backend with **unified storage** for books and metadata.
-4. **Permissions per uploaded book**: the uploader chooses to publish or
-   hide each uploaded book (per-file `public`/`private` visibility). A single
+4. **Shared library**: all signed-in users can read, download, modify,
+   share and delete library content. Reading sessions and progress are
+   personal; plugin administration requires the admin role. A single
    metadata entry can be linked to **multiple book files** (formats,
    editions, translations).
 5. **wasm plugin system** for user-defined book and metadata sources.

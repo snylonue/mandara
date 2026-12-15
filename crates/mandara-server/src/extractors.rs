@@ -15,7 +15,7 @@ use crate::state::St;
 mod book_upload;
 mod books;
 pub use book_upload::{BookUpload, UploadFields};
-pub use books::{CoverUpload, ManageableBook};
+pub use books::CoverUpload;
 
 /// Extracts a database-backed user after verifying request credentials.
 /// The public field supports destructuring directly in handler parameters.

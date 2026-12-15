@@ -5,9 +5,9 @@ async fn volume_writes_require_unsigned_integers_and_reject_auto_number_overflow
     let fixture = Fixture::new().await;
     fixture
         .sql(
-            "INSERT INTO series (id, title, created_by) VALUES ('series', '系列', 'user');
-        INSERT INTO books (id, title, created_by, series_id) VALUES
-        ('first', '第一卷', 'user', 'series'), ('second', '第二卷', 'user', NULL);",
+            "INSERT INTO series (id, title) VALUES ('series', '系列');
+        INSERT INTO books (id, title, series_id) VALUES
+        ('first', '第一卷', 'series'), ('second', '第二卷', NULL);",
         )
         .await;
     let token = fixture.token("user", Role::User);
@@ -69,12 +69,6 @@ async fn volume_writes_require_unsigned_integers_and_reject_auto_number_overflow
             .unwrap(),
         1
     );
-    let user = User {
-        id: "user".into(),
-        username: "user".into(),
-        role: Role::User,
-        created_at: Utc::now(),
-    };
-    let series = fixture.state.library().list_series(&user).await.unwrap();
+    let series = fixture.state.library().list_series().await.unwrap();
     assert_eq!(series[0].1, 1);
 }

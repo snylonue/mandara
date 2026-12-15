@@ -40,39 +40,24 @@ fn book(id: &str) -> CatalogEntry {
 async fn metadata_only_acquisition_returns_one_book_without_a_file() {
     let (resources, _, _dir) = download_fixture().await;
     let library = resources.library();
-    library.diesel_db.get().await.unwrap().batch_execute(
-        "INSERT INTO users (id, username, password_hash, role) VALUES ('admin', '管理员', '', 'admin');",
-    ).await.unwrap();
-    let user = User {
-        id: "admin".into(),
-        username: "管理员".into(),
-        role: Role::Admin,
-        created_at: chrono::Utc::now(),
-    };
     let overrides = MetadataOverrides {
         title: Some("独立元数据".into()),
         ..Default::default()
     };
     let outcome = library
         .acquire_book(
-            &user,
             AcquireContent::None,
             AcquireMetadata::New {
                 overrides: &overrides,
             },
-            Visibility::Private,
             "",
         )
         .await
         .unwrap();
     assert_eq!(outcome.book.title, "独立元数据");
-    assert_eq!(outcome.book.created_by.as_deref(), Some("admin"));
     assert!(outcome.file.is_none());
     assert!(outcome.series.is_none());
-    let entry = library
-        .get_book_entry(&outcome.book.id, &user)
-        .await
-        .unwrap();
+    let entry = library.get_book_entry(&outcome.book.id).await.unwrap();
     assert_eq!(
         serde_json::to_value(entry.book).unwrap(),
         serde_json::to_value(outcome.book).unwrap()
@@ -124,7 +109,7 @@ async fn series_by_ids_preserves_order_duplicates_and_missing_ids_across_batches
 }
 
 #[tokio::test]
-async fn files_of_books_preserves_order_visibility_and_duplicates_across_batches() {
+async fn files_of_books_preserves_order_and_duplicates_across_batches() {
     let (resources, _, _dir) = download_fixture().await;
     let library = resources.library();
     library
@@ -135,21 +120,14 @@ async fn files_of_books_preserves_order_visibility_and_duplicates_across_batches
         .batch_execute(
             "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i + 1 FROM n WHERE i < 500)
          INSERT INTO books (id, title) SELECT printf('book-%04d', i), '书籍' FROM n;
-         INSERT INTO book_files (id, book_id, source, external_id, visibility, created_at)
-         SELECT 'file-' || id, id, 'local', 'file-' || id, 'public', '2024-01-01T00:00:00Z'
+         INSERT INTO book_files (id, book_id, source, external_id, created_at)
+         SELECT 'file-' || id, id, 'local', 'file-' || id, '2024-01-01T00:00:00Z'
          FROM books WHERE id LIKE 'book-%' AND id != 'book-0250';
-         INSERT INTO book_files (id, book_id, source, external_id, visibility, created_at)
-         VALUES ('newer', 'book-0500', 'local', 'newer', 'public', '2025-01-01T00:00:00Z'),
-                ('hidden', 'book-0000', 'local', 'hidden', 'private', '2025-01-01T00:00:00Z');",
+         INSERT INTO book_files (id, book_id, source, external_id, created_at)
+         VALUES ('newer', 'book-0500', 'local', 'newer', '2025-01-01T00:00:00Z');",
         )
         .await
         .unwrap();
-    let user = User {
-        id: "viewer".into(),
-        username: "读者".into(),
-        role: Role::User,
-        created_at: chrono::Utc::now(),
-    };
     let ids: Vec<_> = (0..=500).map(|i| format!("book-{i:04}")).collect();
     let queries = count_selects(library.diesel_db).await;
     let groups = library
@@ -158,7 +136,6 @@ async fn files_of_books_preserves_order_visibility_and_duplicates_across_batches
                 .into_iter()
                 .chain(ids.iter().rev().map(|id: &String| id.as_str()))
                 .chain(["missing-last"]),
-            &user,
         )
         .try_collect::<Vec<_>>()
         .await
@@ -190,7 +167,6 @@ async fn files_of_books_preserves_order_visibility_and_duplicates_across_batches
                 .into_iter()
                 .cycle()
                 .take(QUERY_BATCH_SIZE + expected.len()),
-            &user,
         )
         .try_collect::<Vec<_>>()
         .await
@@ -205,7 +181,7 @@ async fn files_of_books_preserves_order_visibility_and_duplicates_across_batches
                 .eq(expected[index % expected.len()].iter().map(|file| &file.id))
         );
     }
-    let mut empty = std::pin::pin!(library.files_of_books([], &user));
+    let mut empty = std::pin::pin!(library.files_of_books([]));
     assert!(empty.try_next().await.unwrap().is_none());
     assert_eq!(queries.as_ref().load(Ordering::SeqCst), 0);
 }
@@ -226,19 +202,13 @@ async fn book_entries_share_one_read_model_and_reuse_the_resolved_series() {
         )
         .await
         .unwrap();
-    let user = User {
-        id: "admin".into(),
-        username: "管理员".into(),
-        role: Role::Admin,
-        created_at: chrono::Utc::now(),
-    };
     let queries = count_selects(library.diesel_db).await;
-    let entry = library.get_book_entry(&file.book_id, &user).await.unwrap();
+    let entry = library.get_book_entry(&file.book_id).await.unwrap();
     assert_eq!(queries.swap(0, Ordering::SeqCst), 3);
     assert_eq!(entry.files.len(), 1);
     assert_eq!(entry.files[0].id, file.id);
     let expected = serde_json::to_value(&entry).unwrap();
-    let entries = library.list_books(None, None, &user).await.unwrap();
+    let entries = library.list_books(None, None).await.unwrap();
     assert_eq!(queries.swap(0, Ordering::SeqCst), 3);
     assert_eq!(entries.len(), 2);
     assert_eq!(serde_json::to_value(&entries[0]).unwrap(), expected);
@@ -247,7 +217,7 @@ async fn book_entries_share_one_read_model_and_reuse_the_resolved_series() {
     assert!(entries[1].series.is_none());
 
     let series = entry.series.as_ref().unwrap();
-    let members = library.list_series_books(series, &user).await.unwrap();
+    let members = library.list_series_books(series).await.unwrap();
     assert_eq!(
         queries.swap(0, Ordering::SeqCst),
         2,
@@ -256,21 +226,12 @@ async fn book_entries_share_one_read_model_and_reuse_the_resolved_series() {
     assert_eq!(members.len(), 1);
     assert_eq!(serde_json::to_value(&members[0]).unwrap(), expected);
 
-    let empty = library.get_book_entry("empty", &user).await.unwrap();
+    let empty = library.get_book_entry("empty").await.unwrap();
     assert_eq!(queries.swap(0, Ordering::SeqCst), 2);
     assert_eq!(
         serde_json::to_value(empty).unwrap(),
         serde_json::to_value(&entries[1]).unwrap()
     );
-    let viewer = User {
-        role: Role::User,
-        ..user
-    };
-    assert!(matches!(
-        library.get_book_entry("empty", &viewer).await,
-        Err(ApiError::NotFound(_))
-    ));
-    assert_eq!(queries.as_ref().load(Ordering::SeqCst), 2);
 }
 
 #[tokio::test]
@@ -290,22 +251,16 @@ async fn list_books_aligns_streams_across_batches_and_propagates_errors() {
          INSERT INTO books (id, title, created_at)
          VALUES ('standalone', '批次独立书籍', '2025-01-01T00:00:00Z'),
                 ('empty', '批次独立元数据', '2024-01-01T00:00:00Z');
-         INSERT INTO book_files (id, book_id, source, external_id, visibility)
-         SELECT 'file-' || id, id, 'local', 'file-' || id, 'public'
+         INSERT INTO book_files (id, book_id, source, external_id)
+         SELECT 'file-' || id, id, 'local', 'file-' || id
          FROM books WHERE title LIKE '批次%' AND id != 'empty';",
         )
         .await
         .unwrap();
-    let user = User {
-        id: "admin".into(),
-        username: "管理员".into(),
-        role: Role::Admin,
-        created_at: chrono::Utc::now(),
-    };
     let queries = count_selects(library.diesel_db).await;
     let entries = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        library.list_books(Some("批次"), None, &user),
+        library.list_books(Some("批次"), None),
     )
     .await
     .unwrap()
@@ -328,13 +283,13 @@ async fn list_books_aligns_streams_across_batches_and_propagates_errors() {
     assert!(entries[502].files.is_empty());
     assert!(entries[502].series.is_none());
 
-    let standalone = library.list_books(Some("独立"), None, &user).await.unwrap();
+    let standalone = library.list_books(Some("独立"), None).await.unwrap();
     assert_eq!(standalone.len(), 2);
     assert!(standalone.iter().all(|entry| entry.series.is_none()));
     assert_eq!(queries.swap(0, Ordering::SeqCst), 2);
     assert!(
         library
-            .list_books(Some("无匹配"), None, &user)
+            .list_books(Some("无匹配"), None)
             .await
             .unwrap()
             .is_empty()
@@ -350,7 +305,7 @@ async fn list_books_aligns_streams_across_batches_and_propagates_errors() {
         .batch_execute("UPDATE series SET created_at = 'invalid' WHERE id = 'last';")
         .await
         .unwrap();
-    assert!(library.list_books(Some("批次"), None, &user).await.is_err());
+    assert!(library.list_books(Some("批次"), None).await.is_err());
     library
         .diesel_db
         .get()
@@ -362,45 +317,37 @@ async fn list_books_aligns_streams_across_batches_and_propagates_errors() {
         )
         .await
         .unwrap();
-    assert!(library.list_books(Some("批次"), None, &user).await.is_err());
+    assert!(library.list_books(Some("批次"), None).await.is_err());
 }
 
 #[tokio::test]
-async fn list_books_preserves_visibility_and_attaches_all_visible_sources() {
+async fn source_filter_selects_books_but_returns_all_their_editions() {
     let (resources, _, _dir) = download_fixture().await;
     let library = resources.library();
     library.diesel_db.get().await.unwrap().batch_execute(
-        "INSERT INTO users (id, username, password_hash) VALUES ('viewer', '读者', '');
-         INSERT INTO books (id, title, created_by, created_at)
-         VALUES ('mixed', '筛选书籍', 'viewer', '2025-01-01T00:00:00Z'),
-                ('empty', '筛选元数据', 'viewer', '2024-01-01T00:00:00Z'),
-                ('hidden', '筛选隐藏书籍', 'viewer', '2023-01-01T00:00:00Z'),
-                ('foreign-empty', '筛选他人元数据', NULL, '2022-01-01T00:00:00Z');
+        "INSERT INTO books (id, title, created_at)
+         VALUES ('mixed', '筛选书籍', '2025-01-01T00:00:00Z'),
+                ('empty', '筛选元数据', '2024-01-01T00:00:00Z'),
+                ('local-only', '筛选本地书籍', '2023-01-01T00:00:00Z');
          INSERT INTO sources(id, kind, wasm_file) VALUES ('source-a','plugin','a.wasm'), ('source-b','plugin','b.wasm');
-         INSERT INTO book_files (id, book_id, source, external_id, visibility, owner_id, created_at)
-         VALUES ('public', 'mixed', 'source-a', 'public', 'public', NULL, '2024-01-01T00:00:00Z'),
-                ('owned', 'mixed', 'source-b', 'owned', 'public', 'viewer', '2025-01-01T00:00:00Z'),
-                ('secret', 'mixed', 'local', 'secret', 'private', NULL, '2026-01-01T00:00:00Z'),
-                ('hidden-file', 'hidden', 'local', 'hidden-file', 'private', NULL, '2024-01-01T00:00:00Z');",
+         INSERT INTO book_files (id, book_id, source, external_id, created_at)
+         VALUES ('a', 'mixed', 'source-a', 'a', '2024-01-01T00:00:00Z'),
+                ('b', 'mixed', 'source-b', 'b', '2025-01-01T00:00:00Z'),
+                ('c', 'mixed', 'local', 'c', '2026-01-01T00:00:00Z'),
+                ('d', 'local-only', 'local', 'd', '2024-01-01T00:00:00Z');",
     ).await.unwrap();
-    let user = User {
-        id: "viewer".into(),
-        username: "读者".into(),
-        role: Role::User,
-        created_at: chrono::Utc::now(),
-    };
-    let entries = library.list_books(Some("筛选"), None, &user).await.unwrap();
+    let entries = library.list_books(Some("筛选"), None).await.unwrap();
     assert_eq!(
         entries
             .iter()
             .map(|entry| entry.book.id.as_str())
             .collect::<Vec<_>>(),
-        ["mixed", "empty"]
+        ["mixed", "empty", "local-only"]
     );
     assert!(entries[1].files.is_empty());
     for source in ["source-a", "source-b"] {
         let entries = library
-            .list_books(Some("筛选"), Some(source), &user)
+            .list_books(Some("筛选"), Some(source))
             .await
             .unwrap();
         assert_eq!(entries.len(), 1);
@@ -411,28 +358,17 @@ async fn list_books_preserves_visibility_and_attaches_all_visible_sources() {
                 .iter()
                 .map(|file| file.id.as_str())
                 .collect::<Vec<_>>(),
-            ["owned", "public"]
+            ["c", "b", "a"]
         );
     }
-    assert!(
-        library
-            .list_books(Some("筛选"), Some("local"), &user)
-            .await
-            .unwrap()
-            .is_empty()
-    );
-    let admin = User {
-        role: Role::Admin,
-        ..user
-    };
     let entries = library
-        .list_books(Some("筛选"), Some("local"), &admin)
+        .list_books(Some("筛选"), Some("local"))
         .await
         .unwrap();
     assert_eq!(entries.len(), 2);
     assert_eq!(entries[0].book.id, "mixed");
     assert_eq!(entries[0].files.len(), 3);
-    assert_eq!(entries[1].book.id, "hidden");
+    assert_eq!(entries[1].book.id, "local-only");
 }
 
 #[tokio::test]
@@ -487,12 +423,6 @@ async fn series_stream_queries_on_demand_and_reports_later_batch_errors() {
 async fn file_stream_does_not_prefetch_later_batches() {
     let (resources, _, _dir) = download_fixture().await;
     let library = resources.library();
-    let user = User {
-        id: "viewer".into(),
-        username: "读者".into(),
-        role: Role::User,
-        created_at: chrono::Utc::now(),
-    };
     let queries = count_selects(library.diesel_db).await;
     let consumed = Arc::new(AtomicUsize::new(0));
     let observed = consumed.clone();
@@ -500,7 +430,7 @@ async fn file_stream_does_not_prefetch_later_batches() {
         observed.fetch_add(1, Ordering::SeqCst);
     });
     {
-        let mut files = std::pin::pin!(library.files_of_books(ids, &user));
+        let mut files = std::pin::pin!(library.files_of_books(ids));
         assert_eq!(queries.as_ref().load(Ordering::SeqCst), 0);
         assert_eq!(consumed.as_ref().load(Ordering::SeqCst), 0);
         assert!(files.try_next().await.unwrap().unwrap().is_empty());

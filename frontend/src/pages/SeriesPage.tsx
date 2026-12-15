@@ -1,16 +1,14 @@
-// Series page: metadata + member volumes in order, with manage controls
-// for the series creator/admin (edit metadata, reorder, add/remove books,
-// delete the series). Volumes are ordinary books (`BookMeta.volume_no`).
+// Series page: edit shared metadata, reorder volumes, add or remove books,
+// or delete the series. Volumes are ordinary books (`BookMeta.volume_no`).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useSelectedProgress } from "../readingSessions";
 import { api } from "../api";
-import { useAuth } from "../auth";
 import { BookCover } from "../components/BookCover";
 import { ShelfBookCard } from "../components/ShelfCard";
-import { SeriesBatchContentDialog, canAttachVolume } from "../components/SeriesBatchContentDialog";
+import { SeriesBatchContentDialog } from "../components/SeriesBatchContentDialog";
 import { ExtMetaForm, ExtMetaTable, extMergePatch, type ExtRecord } from "../components/ExtMetaForm";
 import {
   IconArrowLeft,
@@ -37,12 +35,10 @@ import type {
 
 /// One volume card of the series. Manageable cards additionally show
 /// hover-revealed reorder/remove controls overlaid on the cover; the card
-/// itself links to the book whenever the caller may open its page (a
-/// readable file, or a metadata-only volume they can attach content to).
+/// itself always links to the book, even before any files are attached.
 function VolumeCard({
   entry,
   seriesTitle,
-  canManage,
   orderIndex,
   total,
   onMove,
@@ -50,22 +46,14 @@ function VolumeCard({
 }: {
   entry: WithProgress<BookEntry>;
   seriesTitle: string;
-  canManage: boolean;
   orderIndex: number;
   total: number;
   onMove: (from: number, to: number) => void;
   onRemove: (index: number) => void;
 }) {
   const { t } = useTranslation();
-  const { user } = useAuth();
   const { book, files } = entry;
   const readable = files.length > 0;
-  // A metadata-only volume (e.g. one 卷 of a bangumi series import) has
-  // no file yet: its owner/admin can still open it to attach content,
-  // either here in bulk or on the book page. Other volumes without a
-  // visible file stay unlinked — their book detail is inaccessible.
-  const openable =
-    readable || book.created_by === user?.id || user?.role === "admin";
   const chapterCount = files.reduce((n, f) => n + f.chapter_count, 0);
   const volumeNo = book.volume_no || orderIndex + 1;
   // Bangumi-style series repeat the same title on every volume: lead with
@@ -77,36 +65,33 @@ function VolumeCard({
   return (
     <ShelfBookCard
       entry={entry}
-      to={openable ? undefined : null}
       muted={!readable}
       finished={isFinished(entry.progress)}
       volumeNo={volumeNo}
       title={label}
       meta={t("series.chaptersOfVolume", { count: chapterCount })}
       actions={
-        canManage && (
-          <div className="series-card-actions">
-            <button
-              className="btn sm"
-              disabled={orderIndex === 0}
-              onClick={() => onMove(orderIndex, orderIndex - 1)}
-              title={t("series.moveUp")}
-            >
-              ↑
-            </button>
-            <button
-              className="btn sm"
-              disabled={orderIndex === total - 1}
-              onClick={() => onMove(orderIndex, orderIndex + 1)}
-              title={t("series.moveDown")}
-            >
-              ↓
-            </button>
-            <button className="btn sm danger" onClick={() => onRemove(orderIndex)}>
-              {t("series.remove")}
-            </button>
-          </div>
-        )
+        <div className="series-card-actions">
+          <button
+            className="btn sm"
+            disabled={orderIndex === 0}
+            onClick={() => onMove(orderIndex, orderIndex - 1)}
+            title={t("series.moveUp")}
+          >
+            ↑
+          </button>
+          <button
+            className="btn sm"
+            disabled={orderIndex === total - 1}
+            onClick={() => onMove(orderIndex, orderIndex + 1)}
+            title={t("series.moveDown")}
+          >
+            ↓
+          </button>
+          <button className="btn sm danger" onClick={() => onRemove(orderIndex)}>
+            {t("series.remove")}
+          </button>
+        </div>
       }
     />
   );
@@ -116,7 +101,6 @@ export function SeriesPage() {
   const { id = "" } = useParams();
   const navigate = useNavigate();
   const { t } = useTranslation();
-  const { user } = useAuth();
   const toast = useToast();
   const currentId = useRef(id);
   currentId.current = id;
@@ -153,11 +137,6 @@ export function SeriesPage() {
   useEffect(() => {
     void load();
   }, [load]);
-
-  const canManage = useMemo(() => {
-    if (!user || !detail) return false;
-    return user.role === "admin" || detail.series.created_by === user.id;
-  }, [user, detail]);
 
   const series: SeriesBrief | null = detail?.series ?? null;
 
@@ -206,13 +185,7 @@ export function SeriesPage() {
   async function openAddDialog() {
     try {
       const list = await api<BookEntry[]>("/books");
-      // Only books the caller may manage (server checks it too).
-      const managed = list.filter(
-        (e) =>
-          !e.book.series_id &&
-          (user?.role === "admin" || e.book.created_by === user?.id),
-      );
-      setUnassigned(managed);
+      setUnassigned(list.filter((entry) => !entry.book.series_id));
       setPick(new Set());
       setAddOpen(true);
     } catch (err) {
@@ -324,45 +297,41 @@ export function SeriesPage() {
                 {t("series.continueReading", { volume: continueTarget.volumeNo })}
               </Link>
             )}
-            {series?.id === id && detail.books.some((entry) => canAttachVolume(entry, user)) && (
+            {series?.id === id && detail.books.length > 0 && (
               <button className="btn ghost" disabled={orderDirty || refreshing} title={orderDirty ? t("series.batchSaveOrderFirst") : refreshing ? t("common.loading") : undefined}
                 onClick={() => setBatchDraft({ seriesId: series.id, books: detail.books })}>
                 <IconPlus size={14} /> {t("series.batchContentTitle")}
               </button>
             )}
-            {canManage && (
+            {!continueTarget && (
+              <button className="btn primary" onClick={() => void openAddDialog()}>
+                <IconPlus size={14} /> {t("series.addBooks")}
+              </button>
+            )}
+            <button className="btn ghost" onClick={() => setEditOpen(true)}>
+              <IconEdit size={14} /> {t("series.edit")}
+            </button>
+            {continueTarget && (
+              <button className="btn ghost" onClick={() => void openAddDialog()}>
+                <IconPlus size={14} /> {t("series.addBooks")}
+              </button>
+            )}
+            {orderDirty && (
               <>
-                {!continueTarget && (
-                  <button className="btn primary" onClick={() => void openAddDialog()}>
-                    <IconPlus size={14} /> {t("series.addBooks")}
-                  </button>
-                )}
-                <button className="btn ghost" onClick={() => setEditOpen(true)}>
-                  <IconEdit size={14} /> {t("series.edit")}
+                <button className="btn primary" onClick={() => void saveOrder()}>
+                  {t("series.saveOrder")}
                 </button>
-                {continueTarget && (
-                  <button className="btn ghost" onClick={() => void openAddDialog()}>
-                    <IconPlus size={14} /> {t("series.addBooks")}
-                  </button>
-                )}
-                {orderDirty && (
-                  <>
-                    <button className="btn primary" onClick={() => void saveOrder()}>
-                      {t("series.saveOrder")}
-                    </button>
-                    <button onClick={() => setOrder(null)}>{t("series.cancelOrder")}</button>
-                    <span className="hint">{t("series.orderHint")}</span>
-                  </>
-                )}
-                {!orderDirty && (
-                  <button
-                    className="btn ghost danger-text push-end"
-                    onClick={() => void deleteSeries()}
-                  >
-                    <IconTrash size={14} /> {t("series.delete")}
-                  </button>
-                )}
+                <button onClick={() => setOrder(null)}>{t("series.cancelOrder")}</button>
+                <span className="hint">{t("series.orderHint")}</span>
               </>
+            )}
+            {!orderDirty && (
+              <button
+                className="btn ghost danger-text push-end"
+                onClick={() => void deleteSeries()}
+              >
+                <IconTrash size={14} /> {t("series.delete")}
+              </button>
             )}
           </div>
         </div>
@@ -378,7 +347,6 @@ export function SeriesPage() {
             key={entry.book.id}
             entry={entry}
             seriesTitle={series?.title ?? ""}
-            canManage={canManage}
             orderIndex={i}
             total={volumes.length}
             onMove={(from, to) => {

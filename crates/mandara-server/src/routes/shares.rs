@@ -17,7 +17,6 @@ use diesel_async::{AsyncConnection as _, RunQueryDsl as _};
 
 use mandara_core::model::{
     BookMeta, ChapterMeta, FileMeta, Position, ReadingProgress, Share, ShareKind, TocNode,
-    Visibility,
 };
 
 use crate::error::ApiError;
@@ -92,13 +91,7 @@ pub async fn create_share(
     Json(req): Json<CreateShare>,
 ) -> Result<impl IntoResponse, ApiError> {
     let library = st.library();
-    let file = library.load_visible_file(&user, &file_id).await?;
-    // Private files are shareable by their owner (or admins) only; public
-    // files (e.g. plugin catalogs) may be shared by any viewer.
-    let shareable_by_viewer = file.visibility == Visibility::Public && file.owner_id.is_none();
-    if !user.can_manage_file(&file) && !shareable_by_viewer {
-        return Err(ApiError::Forbidden);
-    }
+    let file = library.load_file(&file_id).await?;
 
     let kind = req.kind.unwrap_or(ShareKind::Book);
     let file_ids = req.file_ids.unwrap_or_else(|| vec![file_id.clone()]);
@@ -113,17 +106,12 @@ pub async fn create_share(
             "select 1..100 distinct files including the default file; session shares allow one file",
         ));
     }
-    for id in &file_ids {
-        let selected = library.load_visible_file(&user, id).await?;
+    for id in file_ids.iter().filter(|id| **id != file_id) {
+        let selected = library.load_file(id).await?;
         if selected.book_id != file.book_id {
             return Err(ApiError::bad_request(
                 "selected files must belong to the same book",
             ));
-        }
-        if !user.can_manage_file(&selected)
-            && !(selected.visibility == Visibility::Public && selected.owner_id.is_none())
-        {
-            return Err(ApiError::Forbidden);
         }
     }
 
@@ -143,7 +131,7 @@ pub async fn create_share(
         let Some((owner, sfile, _label)) = row else {
             return Err(ApiError::not_found("session"));
         };
-        if owner != user.id && user.role != mandara_core::model::Role::Admin {
+        if owner != user.id {
             return Err(ApiError::Forbidden);
         }
         if sfile != file_id {
@@ -271,11 +259,7 @@ pub async fn get_share(
 ) -> Result<impl IntoResponse, ApiError> {
     let share = load_share(&st, &token).await?;
 
-    let file = st
-        .library()
-        .get_file(&share.file_id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("file"))?;
+    let file = st.library().load_file(&share.file_id).await?;
     let book = st
         .library()
         .get_book(&file.book_id)
@@ -365,16 +349,8 @@ async fn selected_file(
     if allowed.is_none() {
         return Err(ApiError::not_found("shared file"));
     }
-    let file = st
-        .library()
-        .get_file(id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("file"))?;
-    let default = st
-        .library()
-        .get_file(&share.file_id)
-        .await?
-        .ok_or_else(|| ApiError::not_found("file"))?;
+    let file = st.library().load_file(id).await?;
+    let default = st.library().load_file(&share.file_id).await?;
     if file.book_id != default.book_id {
         return Err(ApiError::not_found("shared file"));
     }

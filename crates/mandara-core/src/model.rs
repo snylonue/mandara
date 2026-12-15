@@ -86,70 +86,12 @@ impl std::str::FromStr for Role {
     }
 }
 
-/// Visibility of a file. `Private` files are only visible to their owner
-/// (and admins); `Public` files are visible to every logged-in user.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-#[derive(diesel_derive_enum::DbEnum)]
-pub enum Visibility {
-    Private,
-    Public,
-}
-
-impl AsRef<str> for Visibility {
-    fn as_ref(&self) -> &str {
-        match self {
-            Visibility::Private => "private",
-            Visibility::Public => "public",
-        }
-    }
-}
-
-impl std::fmt::Display for Visibility {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_ref())
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-#[error("visibility must be 'public' or 'private'")]
-pub struct VisibilityParseError;
-
-impl std::str::FromStr for Visibility {
-    type Err = VisibilityParseError;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "private" => Ok(Self::Private),
-            "public" => Ok(Self::Public),
-            _ => Err(VisibilityParseError),
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, diesel::Queryable)]
 pub struct User {
     pub id: String,
     pub username: String,
     pub role: Role,
     pub created_at: DateTime<Utc>,
-}
-
-impl User {
-    /// Only the book's metadata creator or an administrator can manage it.
-    pub fn can_manage_book_metadata(&self, book: &BookMeta) -> bool {
-        self.role == Role::Admin || book.created_by.as_deref() == Some(self.id.as_str())
-    }
-
-    /// Public files are visible to any user; private files require management access.
-    pub fn can_view_file(&self, file: &FileMeta) -> bool {
-        file.visibility == Visibility::Public || self.can_manage_file(file)
-    }
-
-    /// Only the file's owner or an administrator can manage it.
-    pub fn can_manage_file(&self, file: &FileMeta) -> bool {
-        self.role == Role::Admin || file.owner_id.as_deref() == Some(self.id.as_str())
-    }
 }
 
 /// A series: metadata grouping for the volumes of one publication family
@@ -165,7 +107,6 @@ pub struct SeriesMeta {
     /// Extended metadata (publisher/status/tags/…; see [`SeriesExt`]).
     #[serde(default = "SeriesExt::default")]
     pub ext: SeriesExt,
-    pub created_by: Option<String>,
     pub created_at: DateTime<Utc>,
 }
 
@@ -183,7 +124,6 @@ pub struct BookMeta {
     /// Extended metadata (ISBN/publisher/…; see [`BookExt`]).
     #[serde(default = "BookExt::default")]
     pub ext: BookExt,
-    pub created_by: Option<String>,
     pub created_at: DateTime<Utc>,
     /// Series this book is a volume of (`None` = standalone).
     pub series_id: Option<String>,
@@ -249,8 +189,6 @@ pub struct FileMeta {
     pub format: FileFormat,
     /// Short human label for this edition.
     pub label: String,
-    pub visibility: Visibility,
-    pub owner_id: Option<String>,
     #[diesel(deserialize_as = i64)]
     pub chapter_count: u32,
     pub created_at: DateTime<Utc>,

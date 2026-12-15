@@ -10,9 +10,6 @@
 //! `sources` (see [`PluginService`]). Users browse catalogs on
 //! demand and import individual books through acquisition. A book can hold multiple content items from
 //! different instances; each item has its own immutable source identity.
-//!
-//! Upload visibility is per file: `private` = owner + admins only, `public` =
-//! visible to every logged-in user. Plugin content is always public.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -22,8 +19,8 @@ use futures_util::{Stream, StreamExt as _, TryStreamExt as _, stream};
 use tracing::{info, warn};
 
 use mandara_core::model::{
-    Authors, BookMeta, Chapter, ChapterMeta, ContentMode, FileFormat, FileMeta, OriginalInfo, Role,
-    SeriesMeta, TocNode, User, Visibility,
+    Authors, BookMeta, Chapter, ChapterMeta, ContentMode, FileFormat, FileMeta, OriginalInfo,
+    SeriesMeta, TocNode,
 };
 use mandara_core::source::{
     SourceBook, SourceBookFile, SourceDeclaredChapter, SourceDeclaredContent, SourceSeries,
@@ -33,7 +30,7 @@ use mandara_core::{BookExt, SeriesExt};
 // Leave room for fixed predicates even on SQLite builds with a 999-variable limit.
 const QUERY_BATCH_SIZE: usize = 500;
 
-/// A book response with the files visible to the caller and its parent series.
+/// A book with all of its editions and its parent series.
 #[derive(serde::Serialize)]
 pub struct BookEntry {
     pub book: BookMeta,
@@ -48,23 +45,6 @@ diesel::define_sql_function! {
     fn coalesce_opt(
         x: diesel::sql_types::Nullable<diesel::sql_types::Text>,
         y: diesel::sql_types::Nullable<diesel::sql_types::Text>,
-    ) -> diesel::sql_types::Nullable<diesel::sql_types::Text>;
-}
-
-diesel::define_sql_function! {
-    #[sql_name = "COALESCE"]
-    fn coalesce_visibility(
-        x: diesel::sql_types::Nullable<mandara_core::model::VisibilityMapping>,
-        y: mandara_core::model::VisibilityMapping,
-    ) -> mandara_core::model::VisibilityMapping;
-}
-
-// `COALESCE(a, b)` — also declared, for the same reason.
-diesel::define_sql_function! {
-    #[sql_name = "COALESCE"]
-    fn coalesce(
-        x: diesel::sql_types::Nullable<diesel::sql_types::Text>,
-        y: diesel::sql_types::Text,
     ) -> diesel::sql_types::Nullable<diesel::sql_types::Text>;
 }
 
@@ -379,16 +359,14 @@ impl<'resources> Library<'resources> {
     /// Import exactly one book of a plugin source into the library
     /// (convenience used by `POST /api/plugins/{id}/books`; equivalent to
     /// the unified acquisition endpoint with plugin content + new
-    /// metadata, public visibility).
+    /// metadata).
     pub async fn import_plugin_book(
         &self,
-        user: &User,
         instance: &str,
         book_id_in_source: &str,
     ) -> Result<BookEntry, ApiError> {
         let outcome = self
             .acquire_book(
-                user,
                 AcquireContent::Plugin {
                     source: instance,
                     book_id_in_source,
@@ -396,13 +374,12 @@ impl<'resources> Library<'resources> {
                 AcquireMetadata::New {
                     overrides: &MetadataOverrides::default(),
                 },
-                Visibility::Public,
                 "",
             )
             .await?;
         let AcquireOutcome { book, file, .. } = outcome;
         file.ok_or_else(|| ApiError::bad_request("metadata-only acquisition produced no file"))?;
-        let files = self.files_of_book(&book.id, user).await?;
+        let files = self.files_of_book(&book.id).await?;
         Ok(BookEntry {
             book,
             files,
@@ -498,7 +475,6 @@ impl<'resources> Library<'resources> {
     /// Import explicit series metadata and only the selected member books, without content.
     pub async fn import_plugin_series(
         &self,
-        user: &User,
         source: &str,
         series_id: &str,
         book_ids: &[String],
@@ -546,17 +522,9 @@ impl<'resources> Library<'resources> {
         let mut conn = self.diesel_db.get().await?;
         conn.immediate_transaction::<_, ApiError, _>(async |conn| {
             for book in &books {
-                Self::resolve_plugin_metadata(conn, source, Some(&user.id), book).await?;
+                Self::resolve_plugin_metadata(conn, source, book).await?;
             }
-            let id = Self::resolve_plugin_series(conn, source, Some(&user.id), &series).await?;
-            // Claim previously unowned metadata, without replacing another creator.
-            diesel::update(schema::series::table.find(&id))
-                .set(
-                    schema::series::created_by
-                        .eq(coalesce(schema::series::created_by, user.id.as_str())),
-                )
-                .execute(conn)
-                .await?;
+            let id = Self::resolve_plugin_series(conn, source, &series).await?;
             Ok(schema::series::table
                 .find(id)
                 .select(SERIES_COLUMNS)
@@ -570,7 +538,6 @@ impl<'resources> Library<'resources> {
     async fn resolve_plugin_series(
         conn: &mut DbConnection,
         source: &str,
-        owner: Option<&str>,
         series: &SourceSeries,
     ) -> Result<String, ApiError> {
         let id = uuid::Uuid::new_v4().simple().to_string();
@@ -584,7 +551,6 @@ impl<'resources> Library<'resources> {
                 schema::series::description.eq(&series.description),
                 schema::series::cover_url.eq(&series.cover_url),
                 schema::series::ext.eq(&series.ext),
-                schema::series::created_by.eq(owner),
                 schema::series::meta_source.eq(source),
                 schema::series::meta_external_id.eq(&series.id),
             ))
@@ -617,12 +583,11 @@ impl<'resources> Library<'resources> {
     async fn resolve_plugin_metadata(
         conn: &mut DbConnection,
         source: &str,
-        owner: Option<&str>,
         book: &SourceBook,
     ) -> Result<String, ApiError> {
         let authors = Authors(book.authors.clone());
         let series_id = match &book.series {
-            Some(series) => Some(Self::resolve_plugin_series(conn, source, owner, series).await?),
+            Some(series) => Some(Self::resolve_plugin_series(conn, source, series).await?),
             None => None,
         };
 
@@ -653,7 +618,6 @@ impl<'resources> Library<'resources> {
                         // The metadata source is this plugin itself.
                         schema::books::meta_source.eq(source),
                         schema::books::meta_external_id.eq(&book.id),
-                        schema::books::created_by.eq(owner),
                     ))
                     .execute(conn)
                     .await?;
@@ -661,11 +625,6 @@ impl<'resources> Library<'resources> {
             }
         };
 
-        // Keep metadata fresh on every sync/claim. When a user claims an
-        // upload as this plugin book, the metadata gains that user as its
-        // creator (so they can maintain and refresh it). Without an owner
-        // the column is left untouched — writing `''` would violate the
-        // `created_by REFERENCES users(id)` foreign key.
         diesel::update(schema::books::table.find(&book_id))
             .set((
                 schema::books::title.eq(&book.title),
@@ -682,12 +641,6 @@ impl<'resources> Library<'resources> {
             ))
             .execute(conn)
             .await?;
-        if let Some(owner) = owner {
-            diesel::update(schema::books::table.find(&book_id))
-                .set(schema::books::created_by.eq(coalesce(schema::books::created_by, owner)))
-                .execute(conn)
-                .await?;
-        }
         Ok(book_id)
     }
 
@@ -776,7 +729,6 @@ impl<'resources> Library<'resources> {
     async fn create_metadata_entry(
         conn: &mut DbConnection,
         overrides: &MetadataOverrides,
-        owner_id: &str,
     ) -> Result<String, ApiError> {
         let title = overrides
             .title
@@ -796,7 +748,6 @@ impl<'resources> Library<'resources> {
                 schema::books::description.eq(&overrides.description),
                 schema::books::cover_url.eq(&overrides.cover_url),
                 schema::books::ext.eq(&ext),
-                schema::books::created_by.eq(owner_id),
             ))
             .execute(conn)
             .await?;
@@ -809,21 +760,16 @@ impl<'resources> Library<'resources> {
     /// source. [`AcquireContent`] is where the book's content comes from
     /// (uploaded file or plugin source), [`AcquireMetadata`] how the
     /// metadata entry is resolved (new / from a plugin / attach to
-    /// existing). Storage options (`visibility`, `label`) apply to both.
+    /// existing). The label applies to either content source.
     ///
     /// Resolve both inputs before starting the transaction; plugins may
     /// themselves need to write state using another connection.
     pub async fn acquire_book(
         &self,
-        user: &User,
         content: AcquireContent<'_>,
         metadata: AcquireMetadata<'_>,
-        visibility: Visibility,
         label: &str,
     ) -> Result<AcquireOutcome, ApiError> {
-        if matches!(content, AcquireContent::Plugin { .. }) && visibility != Visibility::Public {
-            return Err(ApiError::bad_request("plugin content must be public"));
-        }
         let metadata = match metadata {
             AcquireMetadata::Attach { book_id } => {
                 if matches!(content, AcquireContent::None) {
@@ -831,15 +777,7 @@ impl<'resources> Library<'resources> {
                         "a metadata-only addition has no content to attach — drop `book_id` or provide a file / plugin book",
                     ));
                 }
-                let book = self
-                    .get_book(book_id)
-                    .await?
-                    .ok_or_else(|| ApiError::not_found("book"))?;
-                let owns = user.role == Role::Admin
-                    || book.created_by.as_deref() == Some(user.id.as_str());
-                if !owns && self.files_of_book(book_id, user).await?.is_empty() {
-                    return Err(ApiError::Forbidden);
-                }
+                self.ensure_book_exists(book_id).await?;
                 PreparedMetadata::Attach(book_id)
             }
             AcquireMetadata::Plugin {
@@ -907,7 +845,7 @@ impl<'resources> Library<'resources> {
             .get()
             .await?
             .immediate_transaction(async |conn| {
-                Self::commit_acquisition(conn, user, &metadata, &content, visibility, label).await
+                Self::commit_acquisition(conn, &metadata, &content, label).await
             })
             .await?;
         if let Some(file) = &outcome.file {
@@ -918,10 +856,8 @@ impl<'resources> Library<'resources> {
 
     async fn commit_acquisition(
         conn: &mut DbConnection,
-        user: &User,
         metadata: &PreparedMetadata<'_>,
         content: &PreparedContent<'_>,
-        visibility: Visibility,
         label: &str,
     ) -> Result<AcquireOutcome, ApiError> {
         let book_id = match metadata {
@@ -934,18 +870,15 @@ impl<'resources> Library<'resources> {
                 id.to_string()
             }
             PreparedMetadata::Plugin(source, book, overrides) => {
-                let id = Self::resolve_plugin_metadata(conn, source, Some(&user.id), book).await?;
+                let id = Self::resolve_plugin_metadata(conn, source, book).await?;
                 Self::apply_overrides(conn, &id, overrides).await?;
                 id
             }
             PreparedMetadata::New(overrides) => match content {
                 PreparedContent::Upload(file, cover) => {
-                    Self::create_book(conn, &file.parsed, &user.id, overrides, cover.as_deref())
-                        .await?
+                    Self::create_book(conn, &file.parsed, overrides, cover.as_deref()).await?
                 }
-                PreparedContent::None => {
-                    Self::create_metadata_entry(conn, overrides, &user.id).await?
-                }
+                PreparedContent::None => Self::create_metadata_entry(conn, overrides).await?,
                 PreparedContent::Plugin { .. } => unreachable!("plugin supplies its own metadata"),
             },
         };
@@ -967,9 +900,9 @@ impl<'resources> Library<'resources> {
             None => None,
         };
         let file = match content {
-            PreparedContent::Upload(file, _) => Some(
-                Self::store_local_file(conn, file, &book_id, &user.id, visibility, label).await?,
-            ),
+            PreparedContent::Upload(file, _) => {
+                Some(Self::store_local_file(conn, file, &book_id, label).await?)
+            }
             PreparedContent::Plugin {
                 source,
                 content,
@@ -978,7 +911,6 @@ impl<'resources> Library<'resources> {
                 let attached = Self::attach_plugin_file(
                     conn,
                     source,
-                    Some(&user.id),
                     &content.id,
                     content.mode,
                     &book_id,
@@ -1005,7 +937,6 @@ impl<'resources> Library<'resources> {
     async fn attach_plugin_file(
         conn: &mut DbConnection,
         source: &str,
-        owner: Option<&str>,
         content_id: &str,
         mode: ContentMode,
         book_id: &str,
@@ -1024,8 +955,6 @@ impl<'resources> Library<'resources> {
                 schema::book_files::external_id.eq(content_id),
                 schema::book_files::content_mode.eq(mode),
                 schema::book_files::format.eq(FileFormat::Plugin),
-                schema::book_files::visibility.eq(mandara_core::Visibility::Public),
-                schema::book_files::owner_id.eq(owner),
                 FileChapterCount { chapter_count: 0 },
                 schema::book_files::label.eq(label),
             ))
@@ -1068,7 +997,6 @@ impl<'resources> Library<'resources> {
     async fn create_book(
         conn: &mut DbConnection,
         parsed: &mandara_formats::ParsedBook,
-        owner_id: &str,
         overrides: &MetadataOverrides,
         cover_sha256: Option<&str>,
     ) -> Result<String, ApiError> {
@@ -1103,7 +1031,6 @@ impl<'resources> Library<'resources> {
                 schema::books::cover_sha256.eq(cover_sha256),
                 schema::books::cover_mime.eq(parsed.cover.as_ref().map(|c| c.mime.clone())),
                 schema::books::ext.eq(&ext),
-                schema::books::created_by.eq(owner_id),
             ))
             .execute(conn)
             .await?;
@@ -1136,6 +1063,7 @@ impl<'resources> Library<'resources> {
         bytes: &[u8],
         mime: &str,
     ) -> Result<(), ApiError> {
+        self.ensure_book_exists(book_id).await?;
         let digest = self.blobs.put(bytes).await?;
         let updated = diesel::update(schema::books::table.find(book_id))
             .set((
@@ -1184,8 +1112,6 @@ impl<'resources> Library<'resources> {
         conn: &mut DbConnection,
         file: &PreparedFile,
         book_id: &str,
-        owner_id: &str,
-        visibility: Visibility,
         label: &str,
     ) -> Result<FileMeta, ApiError> {
         let file_id = uuid::Uuid::new_v4().simple().to_string();
@@ -1199,8 +1125,6 @@ impl<'resources> Library<'resources> {
                 schema::book_files::external_id.eq(&file_id),
                 schema::book_files::format.eq(file.format),
                 schema::book_files::label.eq(label),
-                schema::book_files::visibility.eq(visibility),
-                schema::book_files::owner_id.eq(owner_id),
             ))
             .execute(conn)
             .await?;
@@ -1212,74 +1136,26 @@ impl<'resources> Library<'resources> {
 
     // ---- books -----------------------------------------------------------
 
-    /// List metadata entries that own at least one file the user can see,
-    /// with the visible files attached. Admins see everything.
+    /// List shared books, including entries without files unless filtering by file source.
     pub async fn list_books(
         &self,
         query: Option<&str>,
         source: Option<&str>,
-        user: &User,
     ) -> Result<Vec<BookEntry>, ApiError> {
         let pattern = format!("%{}%", query.unwrap_or("").trim());
-        let is_admin = user.role == mandara_core::model::Role::Admin;
         let mut conn = self.diesel_db.get().await?;
 
-        // Books owning at least one visible file, plus metadata-only
-        // entries (no files yet) owned by the caller. Optional filters are
-        // assembled in Rust (type-checked builder) instead of the old
-        // parameterized switches. Series first (in volume order), then
-        // standalone books, newest first.
-        //
-        // Visibility + source are EXISTS subqueries (same shape as
-        // `list_series`), never LEFT JOIN cross-table predicates: a book
-        // is listed iff it owns a visible file (optionally from
-        // `source`), or it is a metadata-only entry the caller created.
-        // The source filter decides which books are listed, and the file
-        // batch below still returns every visible file of a listed book.
         let mut book_q = schema::books::table
             .filter(schema::books::title.like(&pattern))
             .select(book_columns())
             .into_boxed::<diesel::sqlite::Sqlite>();
         if let Some(source) = source {
-            // A book with at least one file from the source the caller
-            // can see (admins: any file from the source). Metadata-only
-            // entries have no source and are excluded, as before.
             let file_q = schema::book_files::table.filter(
                 schema::book_files::book_id
                     .eq(schema::books::id)
                     .and(schema::book_files::source.eq(source)),
             );
-            if !is_admin {
-                book_q = book_q.filter(diesel::dsl::exists(
-                    file_q.filter(
-                        schema::book_files::visibility
-                            .eq(mandara_core::Visibility::Public)
-                            .or(schema::book_files::owner_id.eq(&user.id)),
-                    ),
-                ));
-            } else {
-                book_q = book_q.filter(diesel::dsl::exists(file_q));
-            }
-        } else if !is_admin {
-            // At least one visible file, or a metadata-only entry (no
-            // files at all) the caller created — never a book whose
-            // files are all invisible to the caller.
-            book_q = book_q.filter(
-                diesel::dsl::exists(
-                    schema::book_files::table.filter(
-                        schema::book_files::book_id.eq(schema::books::id).and(
-                            schema::book_files::visibility
-                                .eq(mandara_core::Visibility::Public)
-                                .or(schema::book_files::owner_id.eq(&user.id)),
-                        ),
-                    ),
-                )
-                .or(diesel::dsl::not(diesel::dsl::exists(
-                    schema::book_files::table
-                        .filter(schema::book_files::book_id.eq(schema::books::id)),
-                ))
-                .and(schema::books::created_by.eq(&user.id))),
-            );
+            book_q = book_q.filter(diesel::dsl::exists(file_q));
         }
         let rows: Vec<BookMeta> = book_q
             .order((
@@ -1291,13 +1167,13 @@ impl<'resources> Library<'resources> {
             .load(&mut conn)
             .await?;
 
-        // Source filtering chooses books, not which of their visible files to attach.
+        // A source filter selects books, not which editions to include.
         drop(conn);
         let (ids, series_ids): (Vec<_>, Vec<_>) = rows
             .iter()
             .map(|book| (book.id.clone(), book.series_id.clone()))
             .unzip();
-        let files = self.files_of_books(ids.iter().map(|id| id.as_str()), user);
+        let files = self.files_of_books(ids.iter().map(|id| id.as_str()));
         let series = self.series_by_ids(
             series_ids
                 .iter()
@@ -1328,6 +1204,17 @@ impl<'resources> Library<'resources> {
         .await
     }
 
+    // Check the target before preparing or storing new objects for it.
+    async fn ensure_book_exists(&self, id: &str) -> Result<(), ApiError> {
+        let exists = diesel::select(diesel::dsl::exists(schema::books::table.find(id)))
+            .get_result::<bool>(&mut self.diesel_db.get().await?)
+            .await?;
+        if !exists {
+            return Err(ApiError::not_found("book"));
+        }
+        Ok(())
+    }
+
     pub async fn get_book(&self, id: &str) -> Result<Option<BookMeta>, ApiError> {
         let row: Option<BookMeta> = schema::books::table
             .find(id)
@@ -1338,19 +1225,12 @@ impl<'resources> Library<'resources> {
         Ok(row)
     }
 
-    /// Load a complete book entry with visible files and metadata-owner access.
-    pub async fn get_book_entry(&self, id: &str, user: &User) -> Result<BookEntry, ApiError> {
+    pub async fn get_book_entry(&self, id: &str) -> Result<BookEntry, ApiError> {
         let book = self
             .get_book(id)
             .await?
             .ok_or_else(|| ApiError::not_found("book"))?;
-        let files = self.files_of_book(id, user).await?;
-        if files.is_empty()
-            && user.role != Role::Admin
-            && book.created_by.as_deref() != Some(user.id.as_str())
-        {
-            return Err(ApiError::not_found("book"));
-        }
+        let files = self.files_of_book(id).await?;
         let series = match book.series_id.as_deref() {
             Some(id) => self.get_series(id).await?,
             None => None,
@@ -1363,12 +1243,7 @@ impl<'resources> Library<'resources> {
     }
 
     /// Resolve every dependent field against one snapshot and publish a single update.
-    pub async fn patch_book(
-        &self,
-        user: &User,
-        id: &str,
-        patch: PatchBook,
-    ) -> Result<BookMeta, ApiError> {
+    pub async fn patch_book(&self, id: &str, patch: PatchBook) -> Result<BookMeta, ApiError> {
         if patch.volume_no == Some(Some(0)) {
             return Err(ApiError::bad_request("volume_no must be positive"));
         }
@@ -1383,9 +1258,6 @@ impl<'resources> Library<'resources> {
                     .await
                     .optional()?
                     .ok_or_else(|| ApiError::not_found("book"))?;
-                if !user.can_manage_book_metadata(&book) {
-                    return Err(ApiError::Forbidden);
-                }
                 if let Some(ext) = patch.ext {
                     book.ext = book.ext.patched(ext)?;
                 }
@@ -1402,8 +1274,7 @@ impl<'resources> Library<'resources> {
                     book.volume_no = match &book.series_id {
                         None => 0,
                         Some(sid) => {
-                            Self::resolve_volume(conn, user, id, sid, patch.volume_no.flatten())
-                                .await?
+                            Self::resolve_volume(conn, id, sid, patch.volume_no.flatten()).await?
                         }
                     };
                 }
@@ -1474,19 +1345,16 @@ impl<'resources> Library<'resources> {
     }
 
     /// Refresh only the book's recorded metadata. Attached files have their own rebuild endpoint.
-    pub async fn refresh_book(&self, user: &User, book_id: &str) -> Result<BookMeta, ApiError> {
+    pub async fn refresh_book(&self, book_id: &str) -> Result<BookMeta, ApiError> {
         use schema::books;
 
-        let (book, source, external_id) = books::table
+        let (source, external_id) = books::table
             .find(book_id)
-            .select((book_columns(), books::meta_source, books::meta_external_id))
-            .first::<(BookMeta, Option<String>, Option<String>)>(&mut self.diesel_db.get().await?)
+            .select((books::meta_source, books::meta_external_id))
+            .first::<(Option<String>, Option<String>)>(&mut self.diesel_db.get().await?)
             .await
             .optional()?
             .ok_or_else(|| ApiError::not_found("book"))?;
-        if !user.can_manage_book_metadata(&book) {
-            return Err(ApiError::Forbidden);
-        }
         let (meta_src, meta_ext_id) = source
             .zip(external_id)
             .ok_or_else(|| ApiError::bad_request("book has no plugin metadata source"))?;
@@ -1503,10 +1371,9 @@ impl<'resources> Library<'resources> {
             .await?
             .immediate_transaction::<_, ApiError, _>(async |conn| {
                 let series_id = match &entry.series {
-                    Some(series) => Some(
-                        Self::resolve_plugin_series(conn, &meta_src, Some(&user.id), series)
-                            .await?,
-                    ),
+                    Some(series) => {
+                        Some(Self::resolve_plugin_series(conn, &meta_src, series).await?)
+                    }
                     None => None,
                 };
                 let updated = diesel::update(schema::books::table.find(book_id))
@@ -1566,12 +1433,8 @@ impl<'resources> Library<'resources> {
 
     // ---- series -----------------------------------------------------------
 
-    /// Complete member entries in volume order, using the already visibility-checked series.
-    pub async fn list_series_books(
-        &self,
-        series: &SeriesMeta,
-        user: &User,
-    ) -> Result<Vec<BookEntry>, ApiError> {
+    /// Complete member entries in volume order.
+    pub async fn list_series_books(&self, series: &SeriesMeta) -> Result<Vec<BookEntry>, ApiError> {
         let rows: Vec<BookMeta> = schema::books::table
             .filter(schema::books::series_id.eq(&series.id))
             .order(schema::books::volume_no.asc())
@@ -1579,7 +1442,7 @@ impl<'resources> Library<'resources> {
             .load(&mut self.diesel_db.get().await?)
             .await?;
         let files = self
-            .files_of_books(rows.iter().map(|book| book.id.as_str()), user)
+            .files_of_books(rows.iter().map(|book| book.id.as_str()))
             .try_collect::<Vec<_>>()
             .await?;
         Ok(rows
@@ -1591,37 +1454,6 @@ impl<'resources> Library<'resources> {
                 series: Some(series.clone()),
             })
             .collect())
-    }
-
-    /// Is the series visible to the caller (creator, admin, or ≥1 member
-    /// book with a visible file)?
-    pub async fn series_visible_to(&self, user: &User, series_id: &str) -> Result<bool, ApiError> {
-        if user.role == Role::Admin {
-            return Ok(true);
-        }
-        let creator: Option<Option<String>> = schema::series::table
-            .find(series_id)
-            .select(schema::series::created_by)
-            .first(&mut self.diesel_db.get().await?)
-            .await
-            .optional()?;
-        let creator = creator.ok_or_else(|| ApiError::not_found("series"))?;
-        if creator.as_deref() == Some(user.id.as_str()) {
-            return Ok(true);
-        }
-        let count: i64 = schema::books::table
-            .inner_join(schema::book_files::table)
-            .filter(
-                schema::books::series_id.eq(series_id).and(
-                    schema::book_files::visibility
-                        .eq(mandara_core::Visibility::Public)
-                        .or(schema::book_files::owner_id.eq(&user.id)),
-                ),
-            )
-            .count()
-            .get_result(&mut self.diesel_db.get().await?)
-            .await?;
-        Ok(count > 0)
     }
 
     pub async fn get_series(&self, id: &str) -> Result<Option<SeriesMeta>, ApiError> {
@@ -1652,7 +1484,7 @@ impl<'resources> Library<'resources> {
             .try_flatten()
     }
 
-    /// Number of member books of a series (any visibility).
+    /// Number of member books in a series.
     pub async fn series_volume_count(&self, id: &str) -> Result<u32, ApiError> {
         let count: U32Value = schema::books::table
             .filter(schema::books::series_id.eq(id))
@@ -1662,39 +1494,16 @@ impl<'resources> Library<'resources> {
         Ok(count.0)
     }
 
-    /// All series the caller can see (creator, or ≥1 visible member
-    /// file; admins see all), each with its member count.
-    pub async fn list_series(&self, user: &User) -> Result<Vec<(SeriesMeta, u32)>, ApiError> {
-        let mut rows_q = schema::series::table
+    pub async fn list_series(&self) -> Result<Vec<(SeriesMeta, u32)>, ApiError> {
+        let rows: Vec<SeriesMeta> = schema::series::table
             .select(SERIES_COLUMNS)
             .order(schema::series::created_at.desc())
-            .into_boxed();
-        if user.role != Role::Admin {
-            rows_q = rows_q.filter(
-                schema::series::created_by
-                    .eq(&user.id)
-                    .or(diesel::dsl::exists(
-                        schema::books::table
-                            .inner_join(schema::book_files::table)
-                            .filter(
-                                schema::books::series_id
-                                    .eq(schema::series::id.nullable())
-                                    .and(
-                                        schema::book_files::visibility
-                                            .eq(mandara_core::Visibility::Public)
-                                            .or(schema::book_files::owner_id.eq(&user.id)),
-                                    ),
-                            ),
-                    )),
-            );
-        }
-        let rows: Vec<SeriesMeta> = rows_q.load(&mut self.diesel_db.get().await?).await?;
+            .load(&mut self.diesel_db.get().await?)
+            .await?;
 
-        // Member counts in one grouped query (fixes the per-series COUNT
-        // N+1 of the sqlx version).
-        let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+        // The list includes every series, so there is no need to bind a set of IDs.
         let counts: Vec<SeriesCount> = schema::books::table
-            .filter(schema::books::series_id.eq_any(ids))
+            .filter(schema::books::series_id.is_not_null())
             .group_by(schema::books::series_id)
             .select((schema::books::series_id, diesel::dsl::count_star()))
             .load(&mut self.diesel_db.get().await?)
@@ -1713,10 +1522,8 @@ impl<'resources> Library<'resources> {
             .collect())
     }
 
-    /// Create a series (any logged-in user; the creator manages it).
     pub async fn create_series(
         &self,
-        user: &User,
         title: &str,
         authors: Option<&Vec<String>>,
         description: Option<&str>,
@@ -1733,7 +1540,6 @@ impl<'resources> Library<'resources> {
                 schema::series::description.eq(description),
                 schema::series::cover_url.eq(Option::<String>::None),
                 schema::series::ext.eq(ext.unwrap_or_default()),
-                schema::series::created_by.eq(&user.id),
             ))
             .execute(&mut self.diesel_db.get().await?)
             .await?;
@@ -1742,12 +1548,11 @@ impl<'resources> Library<'resources> {
             .ok_or_else(|| ApiError::not_found("series"))
     }
 
-    /// Edit series metadata (creator/admin). `ext_patch` is a JSON
+    /// Edit series metadata. `ext_patch` is a JSON
     /// merge-patch over the extended metadata (absent key = keep, null =
     /// clear, value = set).
     pub async fn update_series(
         &self,
-        user: &User,
         id: &str,
         title: Option<&str>,
         authors: Option<&Vec<String>>,
@@ -1758,9 +1563,6 @@ impl<'resources> Library<'resources> {
             .get_series(id)
             .await?
             .ok_or_else(|| ApiError::not_found("series"))?;
-        if series.created_by.as_deref() != Some(user.id.as_str()) && user.role != Role::Admin {
-            return Err(ApiError::Forbidden);
-        }
         if let Some(patch) = ext_patch {
             let ext = series.ext.patched(patch)?;
             diesel::update(schema::series::table.find(id))
@@ -1786,14 +1588,10 @@ impl<'resources> Library<'resources> {
     }
 
     /// Delete a series: member books are unassigned (their entries stay).
-    pub async fn delete_series(&self, user: &User, id: &str) -> Result<(), ApiError> {
-        let series = self
-            .get_series(id)
+    pub async fn delete_series(&self, id: &str) -> Result<(), ApiError> {
+        self.get_series(id)
             .await?
             .ok_or_else(|| ApiError::not_found("series"))?;
-        if series.created_by.as_deref() != Some(user.id.as_str()) && user.role != Role::Admin {
-            return Err(ApiError::Forbidden);
-        }
         let mut conn = self.diesel_db.get().await?;
         diesel::update(schema::books::table.filter(schema::books::series_id.eq(id)))
             .set((
@@ -1810,21 +1608,11 @@ impl<'resources> Library<'resources> {
 
     /// Replace the member set + order of a series in one call: the given
     /// books (in order) become the volumes 1..N; former members not in
-    /// the list are unassigned. The caller must manage the series and
-    /// every listed book.
-    pub async fn set_series_members(
-        &self,
-        user: &User,
-        id: &str,
-        book_ids: &[String],
-    ) -> Result<(), ApiError> {
-        let series = self
-            .get_series(id)
+    /// the list are unassigned.
+    pub async fn set_series_members(&self, id: &str, book_ids: &[String]) -> Result<(), ApiError> {
+        self.get_series(id)
             .await?
             .ok_or_else(|| ApiError::not_found("series"))?;
-        if series.created_by.as_deref() != Some(user.id.as_str()) && user.role != Role::Admin {
-            return Err(ApiError::Forbidden);
-        }
         let mut seen = std::collections::HashSet::new();
         for bid in book_ids {
             if !seen.insert(bid) {
@@ -1832,14 +1620,9 @@ impl<'resources> Library<'resources> {
                     "book `{bid}` appears more than once"
                 )));
             }
-            let book = self
-                .get_book(bid)
+            self.get_book(bid)
                 .await?
                 .ok_or_else(|| ApiError::bad_request(format!("no such book `{bid}`")))?;
-            let owned = book.created_by.as_deref() == Some(user.id.as_str());
-            if !owned && user.role != Role::Admin {
-                return Err(ApiError::Forbidden);
-            }
         }
         let volume_count = u32::try_from(book_ids.len()).map_err(ApiError::invalid_input)?;
         let mut conn = self.diesel_db.get().await?;
@@ -1862,25 +1645,20 @@ impl<'resources> Library<'resources> {
         Ok(())
     }
 
-    /// Check series ownership and allocate or validate a volume under the patch writer lock.
+    /// Allocate or validate a volume under the patch writer lock.
     async fn resolve_volume(
         conn: &mut DbConnection,
-        user: &User,
         book_id: &str,
         sid: &str,
         volume_no: Option<u32>,
     ) -> Result<u32, ApiError> {
-        let creator: Option<String> = schema::series::table
+        schema::series::table
             .find(sid)
-            .select(schema::series::created_by)
-            .first(conn)
+            .select(schema::series::id)
+            .first::<String>(conn)
             .await
             .optional()?
             .ok_or_else(|| ApiError::not_found("series"))?;
-        let owned_series = creator.as_deref() == Some(user.id.as_str());
-        if !owned_series && user.role != Role::Admin {
-            return Err(ApiError::Forbidden);
-        }
         let vol = match volume_no {
             Some(n) => n,
             None => {
@@ -1922,39 +1700,26 @@ impl<'resources> Library<'resources> {
 
     // ---- files -----------------------------------------------------------
 
-    /// Files of a book the user is allowed to see.
-    pub async fn files_of_book(
-        &self,
-        book_id: &str,
-        user: &User,
-    ) -> Result<Vec<FileMeta>, ApiError> {
-        let mut files = std::pin::pin!(self.files_of_books([book_id], user));
+    pub async fn files_of_book(&self, book_id: &str) -> Result<Vec<FileMeta>, ApiError> {
+        let mut files = std::pin::pin!(self.files_of_books([book_id]));
         Ok(files.try_next().await?.unwrap_or_default())
     }
 
-    /// Stream visible files grouped in input order, preserving duplicates and empty groups.
+    /// Stream files grouped in input order, preserving duplicates and empty groups.
     /// Files within each group are newest first.
     pub fn files_of_books<'a>(
         &'a self,
         book_ids: impl IntoIterator<Item = &'a str, IntoIter: Send> + 'a,
-        user: &'a User,
     ) -> impl Stream<Item = Result<Vec<FileMeta>, ApiError>> + Send + 'a {
         stream::iter(book_ids)
             .chunks(QUERY_BATCH_SIZE)
             .then(move |batch| async move {
-                let mut q = schema::book_files::table
+                let rows: Vec<FileMeta> = schema::book_files::table
                     .filter(schema::book_files::book_id.eq_any(batch.iter().copied()))
                     .order(schema::book_files::created_at.desc())
                     .select(file_columns())
-                    .into_boxed();
-                if user.role != Role::Admin {
-                    q = q.filter(
-                        schema::book_files::visibility
-                            .eq(Visibility::Public)
-                            .or(schema::book_files::owner_id.eq(&user.id)),
-                    );
-                }
-                let rows: Vec<FileMeta> = q.load(&mut self.diesel_db.get().await?).await?;
+                    .load(&mut self.diesel_db.get().await?)
+                    .await?;
                 let mut by_book: HashMap<String, Vec<FileMeta>> = HashMap::new();
                 for file in rows {
                     by_book.entry(file.book_id.clone()).or_default().push(file);
@@ -1983,47 +1748,18 @@ impl<'resources> Library<'resources> {
         Ok(row)
     }
 
-    /// Load a file the user is allowed to see.
-    pub async fn load_visible_file(&self, user: &User, id: &str) -> Result<FileMeta, ApiError> {
-        let file = self
-            .get_file(id)
-            .await?
-            .ok_or_else(|| ApiError::not_found("file"))?;
-        if !user.can_view_file(&file) {
-            return Err(ApiError::Forbidden);
-        }
-        Ok(file)
-    }
-
-    pub async fn update_file(
-        &self,
-        id: &str,
-        visibility: Option<Visibility>,
-        label: Option<&str>,
-    ) -> Result<FileMeta, ApiError> {
-        let file = self
-            .get_file(id)
-            .await?
-            .ok_or_else(|| ApiError::not_found("file"))?;
-        if file.source != "local" && visibility == Some(Visibility::Private) {
-            return Err(ApiError::bad_request("plugin content must be public"));
-        }
-        diesel::update(schema::book_files::table.find(id))
-            .set((
-                schema::book_files::visibility.eq(coalesce_visibility(
-                    visibility,
-                    schema::book_files::visibility,
-                )),
-                schema::book_files::label.eq(coalesce_opt_nn(
-                    label.map(str::to_string),
-                    schema::book_files::label,
-                )),
-            ))
-            .execute(&mut self.diesel_db.get().await?)
-            .await?;
+    pub async fn load_file(&self, id: &str) -> Result<FileMeta, ApiError> {
         self.get_file(id)
             .await?
             .ok_or_else(|| ApiError::not_found("file"))
+    }
+
+    pub async fn update_file(&self, id: &str, label: &str) -> Result<FileMeta, ApiError> {
+        diesel::update(schema::book_files::table.find(id))
+            .set(schema::book_files::label.eq(label))
+            .execute(&mut self.diesel_db.get().await?)
+            .await?;
+        self.load_file(id).await
     }
 
     /// Resolve the directory before accepting the job, without modifying the live cache.
@@ -2516,7 +2252,6 @@ mod tests {
         let book_id = Library::resolve_plugin_metadata(
             &mut library.diesel_db.get().await.unwrap(),
             "fixture",
-            None,
             &book,
         )
         .await
@@ -2524,7 +2259,6 @@ mod tests {
         let file = Library::attach_plugin_file(
             &mut library.diesel_db.get().await.unwrap(),
             "fixture",
-            None,
             "hello-content-1",
             ContentMode::Chapters,
             &book_id,
@@ -2582,23 +2316,6 @@ mod tests {
 
         let (resources, fixture, _dir) = download_fixture().await;
         let library = resources.library();
-        diesel::insert_into(schema::users::table)
-            .values((
-                schema::users::created_at.eq(chrono::Utc::now()),
-                schema::users::id.eq("u"),
-                schema::users::username.eq("示例用户"),
-                schema::users::password_hash.eq("unused"),
-                schema::users::role.eq(mandara_core::Role::Admin),
-            ))
-            .execute(&mut library.diesel_db.get().await.unwrap())
-            .await
-            .unwrap();
-        let user = User {
-            id: "u".into(),
-            username: "示例用户".into(),
-            role: Role::Admin,
-            created_at: chrono::Utc::now(),
-        };
         library
             .diesel_db
             .get()
@@ -2613,7 +2330,6 @@ mod tests {
         let original = library.get_book(&fixture.book_id).await.unwrap().unwrap();
         let result = library
             .acquire_book(
-                &user,
                 AcquireContent::Plugin {
                     source: "fixture",
                     book_id_in_source: "hello-content-2",
@@ -2621,7 +2337,6 @@ mod tests {
                 AcquireMetadata::Attach {
                     book_id: &fixture.book_id,
                 },
-                Visibility::Public,
                 "正文",
             )
             .await
@@ -2673,25 +2388,12 @@ mod tests {
     async fn uploaded_files_use_the_same_content_loading_path() {
         let (resources, fixture, _dir) = download_fixture().await;
         let library = resources.library();
-        diesel::insert_into(schema::users::table)
-            .values((
-                schema::users::created_at.eq(chrono::Utc::now()),
-                schema::users::id.eq("u"),
-                schema::users::username.eq("示例用户"),
-                schema::users::password_hash.eq("unused"),
-                schema::users::role.eq(mandara_core::Role::Admin),
-            ))
-            .execute(&mut library.diesel_db.get().await.unwrap())
-            .await
-            .unwrap();
         let bytes = "第一章 空章节\n\n第二章 正文\n来自保留的原文件。".as_bytes();
         let parsed = library.prepare_file(bytes, "示例.txt").await.unwrap();
         let file = Library::store_local_file(
             &mut library.diesel_db.get().await.unwrap(),
             &parsed,
             &fixture.book_id,
-            "u",
-            Visibility::Public,
             "原文件",
         )
         .await
@@ -2942,24 +2644,24 @@ mod tests {
 
         let (resources, file, _dir) = download_fixture().await;
         let library = resources.library();
-        let user = User {
-            id: "owner".into(),
-            username: "读者".into(),
-            role: Role::User,
-            created_at: chrono::Utc::now(),
-        };
-        library.diesel_db.get().await.unwrap().batch_execute(
-            "INSERT INTO users (id, username, password_hash, role) VALUES ('owner', '读者', '', 'user');
-             UPDATE books SET created_by = 'owner', title = '旧书名';
-             UPDATE book_files SET owner_id = 'owner', chapter_count = 3;
+        library
+            .diesel_db
+            .get()
+            .await
+            .unwrap()
+            .batch_execute(
+                "UPDATE books SET title = '旧书名';
+             UPDATE book_files SET chapter_count = 3;
              UPDATE chapters SET title = '旧标题', content = '旧正文';
              INSERT INTO chapters (file_id, idx, title, content)
-                SELECT id, 2, '空附录', '' FROM book_files;"
-        ).await.unwrap();
+                SELECT id, 2, '空附录', '' FROM book_files;",
+            )
+            .await
+            .unwrap();
 
-        // A metadata refresh must not queue any file work, even for the same owner.
+        // A metadata refresh must not queue file work.
         let permits = library.downloads.permits.acquire_many(2).await.unwrap();
-        let book = library.refresh_book(&user, &file.book_id).await.unwrap();
+        let book = library.refresh_book(&file.book_id).await.unwrap();
         assert!(book.has_metadata_source);
         assert_ne!(book.title, "旧书名");
         let key = CacheKey::File(file.id.clone());
@@ -3228,7 +2930,6 @@ mod tests {
         let second = Library::attach_plugin_file(
             &mut library.diesel_db.get().await.unwrap(),
             "second",
-            None,
             "hello-content-1",
             ContentMode::Chapters,
             &first.book_id,
@@ -3301,7 +3002,7 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            Library::resolve_plugin_metadata(&mut importer, &source, None, &book)
+            Library::resolve_plugin_metadata(&mut importer, &source, &book)
                 .await
                 .is_err()
         );
@@ -3309,7 +3010,6 @@ mod tests {
             Library::attach_plugin_file(
                 &mut importer,
                 &source,
-                None,
                 &content.id,
                 content.mode,
                 &file.book_id,
@@ -3362,7 +3062,6 @@ mod tests {
         let first = Library::resolve_plugin_metadata(
             &mut library.diesel_db.get().await.unwrap(),
             "source-a",
-            None,
             &book,
         )
         .await
@@ -3373,7 +3072,6 @@ mod tests {
         let second = Library::resolve_plugin_metadata(
             &mut library.diesel_db.get().await.unwrap(),
             "source-a",
-            None,
             &book,
         )
         .await
@@ -3381,7 +3079,6 @@ mod tests {
         let other = Library::resolve_plugin_metadata(
             &mut library.diesel_db.get().await.unwrap(),
             "source-b",
-            None,
             &book,
         )
         .await

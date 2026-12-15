@@ -2,17 +2,11 @@
 import { useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../api";
-import { useAuth } from "../auth";
-import type { AcquireResult, BookEntry, SeriesBrief, User } from "../types";
+import type { AcquireResult, BookEntry, SeriesBrief } from "../types";
 import { Modal } from "./Modal";
 import { SeriesContentMatch, type SeriesContentPlan } from "./SeriesContentMatch";
 import { usePluginInstances } from "./SourceSearch";
 import { useToast } from "./toast";
-
-/** Attachment requires a visible book, not permission to edit its metadata. */
-export function canAttachVolume(entry: BookEntry, user: User | null): boolean {
-  return Boolean(user && (user.role === "admin" || entry.book.created_by === user.id || entry.files.length > 0));
-}
 
 /** Mounted once per draft, using a snapshot of the saved series order. */
 export function SeriesBatchContentDialog({ series, books, onClose, onChanged }: {
@@ -22,13 +16,10 @@ export function SeriesBatchContentDialog({ series, books, onClose, onChanged }: 
   onChanged: () => Promise<void>;
 }) {
   const { t } = useTranslation();
-  const { user } = useAuth();
   const toast = useToast();
   const instances = usePluginInstances();
-  const eligible = useMemo(() => new Set(books.filter((entry) => canAttachVolume(entry, user)).map((entry) => entry.book.id)), [books, user]);
-  const missingIds = books.filter((entry) => eligible.has(entry.book.id) && entry.files.length === 0).map((entry) => entry.book.id);
-  const [selectedIds, setSelectedIds] = useState<string[]>(missingIds);
-  const selected = useMemo(() => selectedIds.filter((id) => eligible.has(id)), [selectedIds, eligible]);
+  const missingIds = books.filter((entry) => entry.files.length === 0).map((entry) => entry.book.id);
+  const [selected, setSelectedIds] = useState<string[]>(missingIds);
   const targets = useMemo(() => books.map((entry, index) => {
     const volume = t("series.volumeLabel", { volume: entry.book.volume_no || index + 1 });
     return { id: entry.book.id, title: entry.book.title === series.title ? volume : volume + " · " + entry.book.title };
@@ -42,7 +33,7 @@ export function SeriesBatchContentDialog({ series, books, onClose, onChanged }: 
   const [failures, setFailures] = useState<Record<string, string>>({});
   const [error, setError] = useState<string | null>(null);
   const locked = busy || started;
-  const assignments = plan.assignments.filter((entry) => entry.content && eligible.has(entry.targetId));
+  const assignments = plan.assignments.filter((entry) => entry.content && selected.includes(entry.targetId));
   const remaining = assignments.filter((entry) => !doneIds.includes(entry.targetId));
 
   function finish() {
@@ -67,7 +58,6 @@ export function SeriesBatchContentDialog({ series, books, onClose, onChanged }: 
         const form = new FormData();
         // Only the local book ID identifies the target. Provider IDs are content-only.
         form.append("book_id", entry.targetId);
-        form.append("visibility", entry.visibility);
         if (entry.label.trim()) form.append("label", entry.label.trim());
         if (content.kind === "file") form.append("file", content.file);
         else {
@@ -98,21 +88,21 @@ export function SeriesBatchContentDialog({ series, books, onClose, onChanged }: 
   return (
     <Modal open onClose={close} title={t("series.batchContentTitle")} wide>
       <p className="hint">{t("series.batchContentHint")}</p>
+      <p className="hint">{t("library.sharedHint")}</p>
       <fieldset className="add-form" disabled={locked}>
         <div className="row">
           <button onClick={() => setSelectedIds(missingIds)}>{t("series.batchSelectMissing")}</button>
-          <button onClick={() => setSelectedIds([...eligible])}>{t("library.selectAllVolumes")}</button>
+          <button onClick={() => setSelectedIds(targets.map((target) => target.id))}>{t("library.selectAllVolumes")}</button>
           <button onClick={() => setSelectedIds([])}>{t("library.clearVolumes")}</button>
         </div>
         <ul className="source-results">
           {targets.map((target, index) => <li key={target.id} className="source-result">
             <label className="radio">
-              <input type="checkbox" disabled={!eligible.has(target.id)} checked={selected.includes(target.id)}
+              <input type="checkbox" checked={selected.includes(target.id)}
                 onChange={(event) => setSelectedIds((prev) => event.target.checked ? [...prev, target.id] : prev.filter((id) => id !== target.id))} />
               <span>{target.title}</span>
             </label>
-            <span className="hint">{!eligible.has(target.id) ? t("series.batchNoPermission")
-              : t("series.batchExistingFiles", { count: books[index].files.length })}</span>
+            <span className="hint">{t("series.batchExistingFiles", { count: books[index].files.length })}</span>
           </li>)}
         </ul>
       </fieldset>

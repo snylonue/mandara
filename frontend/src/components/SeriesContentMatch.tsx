@@ -2,7 +2,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { api } from "../api";
-import type { BookMeta, PluginContentPreview, PluginInstance, Visibility } from "../types";
+import type { BookMeta, PluginContentPreview, PluginInstance } from "../types";
 import { SourceSearchPane, type SeriesSourcePick } from "./SourceSearch";
 
 export type SeriesContentTarget = Pick<BookMeta, "id" | "title">;
@@ -10,7 +10,6 @@ export type SeriesContentTarget = Pick<BookMeta, "id" | "title">;
 export type SeriesContentAssignment = {
   targetId: string;
   content: { kind: "file"; file: File } | { kind: "plugin"; source: string; id: string } | null;
-  visibility: Visibility;
   label: string;
 };
 export type SeriesContentPlan = { ready: boolean; assignments: SeriesContentAssignment[] };
@@ -26,8 +25,6 @@ type Candidate = {
   loading: boolean;
   error: string | null;
 };
-type Settings = { visibility: Visibility; label: string };
-const defaults: Settings = { visibility: "private", label: "" };
 
 /** Confirm declarations only; never acquire content while adjusting the draft. */
 function CandidatePreview({ candidate, disabled, patch, load }: {
@@ -87,7 +84,7 @@ export function SeriesContentMatch({ targets, selectedIds, instances, disabled, 
   const [mode, setMode] = useState<"plugin" | "file">("plugin");
   const [candidates, setCandidates] = useState<Candidate[]>([]);
   const [matches, setMatches] = useState<Record<string, string>>({});
-  const [settings, setSettings] = useState<Record<string, Settings>>({});
+  const [labels, setLabels] = useState<Record<string, string>>({});
   const [contentTitle, setContentTitle] = useState("");
   const nextFile = useRef(0);
   const nextPick = useRef(0);
@@ -156,14 +153,13 @@ export function SeriesContentMatch({ targets, selectedIds, instances, disabled, 
       if (content && signatures.has(signature)) { duplicate = true; ready = false; }
       if (content) signatures.add(signature);
     }
-    const value = settings[book.id] ?? defaults;
-    return { targetId: book.id, content, ...value, visibility: content?.kind === "plugin" ? "public" : value.visibility };
+    return { targetId: book.id, content, label: labels[book.id] ?? "" };
   });
   // The parent owns submission; report the draft only when its inputs change.
   useLayoutEffect(() => {
     onChange({ ready, assignments });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [candidates, matches, settings, targets, selectedIds, sourceLoading, onChange]);
+  }, [candidates, matches, labels, targets, selectedIds, sourceLoading, onChange]);
   return (
     <section className="modal-section">
       <h3>{heading ?? t("library.sectionSeriesContent")}</h3>
@@ -206,7 +202,6 @@ export function SeriesContentMatch({ targets, selectedIds, instances, disabled, 
         {selected.length > 0 && <ul className="source-results series-content-matches">
           {selected.map((book) => {
             const candidate = candidates.find((item) => item.key === matches[book.id]);
-            const value = settings[book.id] ?? defaults;
             return <li key={book.id} className="series-match-row">
               <label className="field">
                 <span className="strong">{book.title}</span><span className="hint">{book.id}</span>
@@ -219,12 +214,8 @@ export function SeriesContentMatch({ targets, selectedIds, instances, disabled, 
                 <div className="hint">{candidate.file ? candidate.file.name : candidate.contentOption ? candidate.title : candidate.preview?.id ?? candidate.candidateId}</div>
                 {!candidate.file && !candidate.preview && <p className="hint">{candidate.error ?? t(candidate.loading ? "library.checkingSourceContent" : "library.seriesUnconfirmedContent")}</p>}
                 <div className="row item-settings">
-                  {!candidate.file ? <span className="hint">{t("library.pluginPublicOnly")}</span> : <select aria-label={t("library.seriesVisibilityFor", { title: book.title })} value={value.visibility}
-                    onChange={(event) => setSettings((prev) => ({ ...prev, [book.id]: { ...value, visibility: event.target.value as Visibility } }))}>
-                    <option value="private">{t("library.visibilityPrivate")}</option><option value="public">{t("library.visibilityPublic")}</option>
-                  </select>}
-                  <input aria-label={t("library.seriesLabelFor", { title: book.title })} placeholder={t("library.labelPlaceholder")} value={value.label}
-                    onChange={(event) => setSettings((prev) => ({ ...prev, [book.id]: { ...value, label: event.target.value } }))} />
+                  <input aria-label={t("library.seriesLabelFor", { title: book.title })} placeholder={t("library.labelPlaceholder")} value={labels[book.id] ?? ""}
+                    onChange={(event) => setLabels((prev) => ({ ...prev, [book.id]: event.target.value }))} />
                 </div>
               </>}
               {completedIds.includes(book.id) && <p role="status" className="hint">{t("library.seriesContentDone")}</p>}

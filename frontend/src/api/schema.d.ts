@@ -355,7 +355,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List visible books with their visible files */
+        /** List shared books with all their files */
         get: operations["listBooks"];
         put?: never;
         /**
@@ -394,12 +394,12 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Book metadata plus files visible to the caller */
+        /** Book metadata plus all editions */
         get: operations["getBook"];
         put?: never;
         post?: never;
         /**
-         * Delete the metadata entry (creator or admin). Metadata and file
+         * Delete the metadata entry. Metadata and file
          *     deletion are distinct operations: deleting files never touches the
          *     metadata and deleting metadata only succeeds once every file has
          *     been deleted explicitly.
@@ -407,7 +407,7 @@ export interface paths {
         delete: operations["deleteBook"];
         options?: never;
         head?: never;
-        /** Edit metadata (creator or admin) */
+        /** Edit metadata */
         patch: operations["patchBook"];
         trace?: never;
     };
@@ -427,7 +427,7 @@ export interface paths {
          */
         get: operations["getBookCover"];
         /**
-         * Upload or replace the book cover (metadata creator or admin)
+         * Upload or replace the book cover
          * @description Accepts one JPEG, PNG, WebP, or GIF file, subject to the server's
          *     overall request body limit. The server detects the media type from
          *     the file bytes without decoding the image. The uploaded image takes
@@ -451,7 +451,7 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Refresh book metadata from its recorded plugin source (creator or admin).
+         * Refresh book metadata from its recorded plugin source.
          *     Requires has_metadata_source, but does not require any attached files.
          *     Never queries content providers or rebuilds files.
          */
@@ -486,14 +486,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * List series visible to the caller: those created by the caller,
-         *     and series owning at least one visible member file (admins see
-         *     all). Each entry carries its member count.
-         */
+        /** List all series with member counts */
         get: operations["listSeries"];
         put?: never;
-        /** Create a series (any logged-in user; the creator manages it) */
+        /** Create a series */
         post: operations["createSeries"];
         delete?: never;
         options?: never;
@@ -508,22 +504,18 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /**
-         * Series detail: metadata plus member books in volume order (files
-         *     filtered by visibility; entries without visible files still
-         *     appear with an empty `files` list).
-         */
+        /** Series metadata and member books in volume order, including all editions */
         get: operations["getSeriesDetail"];
         put?: never;
         post?: never;
         /**
-         * Delete a series (creator or admin). Member books are unassigned
+         * Delete a series. Member books are unassigned
          *     (their entries stay standalone); the series row is removed.
          */
         delete: operations["deleteSeries"];
         options?: never;
         head?: never;
-        /** Edit series metadata (creator or admin) */
+        /** Edit series metadata */
         patch: operations["patchSeries"];
         trace?: never;
     };
@@ -538,8 +530,7 @@ export interface paths {
         /**
          * Replace the member set + order of a series in one call: the
          *     listed books (in order) become volumes 1..N; former members not
-         *     listed are unassigned. The caller must manage the series and
-         *     every listed book.
+         *     listed are unassigned.
          */
         put: operations["putSeriesMembers"];
         post?: never;
@@ -568,15 +559,11 @@ export interface paths {
         get: operations["getFile"];
         put?: never;
         post?: never;
-        /** Delete a file (owner or admin) */
+        /** Delete a file */
         delete: operations["deleteFile"];
         options?: never;
         head?: never;
-        /**
-         * Toggle upload visibility or rename the edition label (owner or admin)
-         * @description Plugin content is always public, even when its format is epub or txt.
-         *     Setting a plugin item to private returns 400 without applying any changes.
-         */
+        /** Rename the edition label */
         patch: operations["patchFile"];
         trace?: never;
     };
@@ -682,8 +669,8 @@ export interface paths {
         get?: never;
         put?: never;
         /**
-         * Rebuild only this file's directory and chapter bodies in the background
-         *     (file owner or admin). Book metadata and other files remain unchanged.
+         * Rebuild only this file's directory and chapter bodies in the background.
+         *     Book metadata and other files remain unchanged.
          *     Uploads use the retained original; plugin content uses the declared
          *     provider. The current directory and bodies remain readable until
          *     the entire replacement succeeds. Sessions whose chapter index is outside
@@ -761,7 +748,7 @@ export interface paths {
         };
         /**
          * List all file progress in a context owned by the caller
-         * @description Map file ids through visible book lists before displaying progress.
+         * @description Map file ids through the book list before displaying progress.
          */
         get: operations["listProgress"];
         put?: never;
@@ -782,7 +769,7 @@ export interface paths {
         get?: never;
         /**
          * Create or update only this file progress (clamped)
-         * @description Omitted fields retain the current position, or zero for an untouched file. Only the owner can write; file visibility is enforced.
+         * @description Omitted fields retain the current position, or zero for an untouched file. Only the owner can write.
          */
         put: operations["updateProgress"];
         post?: never;
@@ -823,7 +810,7 @@ export interface paths {
         put?: never;
         /**
          * Share selected content versions of a book or one reading session
-         * @description All selected files must belong to the same book and be shareable by the caller.
+         * @description All selected files must belong to the same book. Only the progress owner may create a session share.
          *     Selection is frozen when the link is created; new versions are never included automatically.
          *     The path file is the default version and must be selected. Deleting that file revokes the link.
          */
@@ -963,8 +950,6 @@ export interface components {
             token: string;
             user: components["schemas"]["User"];
         };
-        /** @enum {string} */
-        Visibility: "private" | "public";
         BookMeta: {
             id: string;
             title: string;
@@ -974,8 +959,6 @@ export interface components {
             ext: components["schemas"]["BookExt"];
             /** @description Whether a plugin source and external ID are recorded for metadata refresh, independent of attached files. */
             has_metadata_source: boolean;
-            /** @description Id of the user who created this metadata entry */
-            created_by: string | null;
             /** Format: date-time */
             created_at: string;
             /**
@@ -1051,7 +1034,6 @@ export interface components {
         /**
          * @description One independently selectable content item of a book. Source identity
          *     is immutable; add or delete an item instead of changing its source.
-         *     Items whose source is not local are always public, regardless of format.
          */
         FileMeta: {
             id: string;
@@ -1064,8 +1046,6 @@ export interface components {
             format: "epub" | "txt" | "plugin";
             /** @description Edition label, defaulting to the current instance name for plugin content */
             label: string;
-            visibility: components["schemas"]["Visibility"];
-            owner_id: string | null;
             chapter_count: number;
             /** Format: date-time */
             created_at: string;
@@ -1147,18 +1127,17 @@ export interface components {
             description: string | null;
             cover_url: string | null;
             ext: components["schemas"]["SeriesExt"];
-            created_by: string | null;
             /** Format: date-time */
             created_at: string;
         };
         /** @description Series metadata with the number of member books. */
         SeriesBrief: components["schemas"]["SeriesMeta"] & {
-            /** @description Number of member books (all visibilities) */
+            /** @description Number of member books */
             volume_count: number;
         };
         SeriesDetail: {
             series: components["schemas"]["SeriesBrief"];
-            /** @description Member books in volume order, files filtered by visibility */
+            /** @description Member books in volume order, including all editions */
             books: components["schemas"]["BookEntry"][];
         };
         /**
@@ -1171,7 +1150,7 @@ export interface components {
         };
         BookEntry: {
             book: components["schemas"]["BookMeta"];
-            /** @description Files of this book visible to the caller (empty for a metadata-only entry) */
+            /** @description Files of this book (empty for a metadata-only entry) */
             files: components["schemas"]["FileMeta"][];
             /** @description Series this book belongs to (null = standalone) */
             series: components["schemas"]["SeriesMeta"] | null;
@@ -1182,7 +1161,7 @@ export interface components {
             chapters: components["schemas"]["ChapterMeta"][];
             toc: components["schemas"]["TocNode"][];
         };
-        /** @description Metadata edit (creator or admin) plus optional series membership changes. `series_id`: a series id moves the book into it, explicit `null` unassigns, absent keeps the current series. `volume_no`: 1-based ordinal. Explicit `null`, or assigning a series without a number, selects the next free volume. Omitting both fields preserves membership and numbering. Volume numbers within a series are unique (409 otherwise). */
+        /** @description Metadata edit plus optional series membership changes. `series_id`: a series id moves the book into it, explicit `null` unassigns, absent keeps the current series. `volume_no`: 1-based ordinal. Explicit `null`, or assigning a series without a number, selects the next free volume. Omitting both fields preserves membership and numbering. Volume numbers within a series are unique (409 otherwise). */
         PatchBook: {
             title?: string;
             description?: string;
@@ -1192,9 +1171,7 @@ export interface components {
             ext?: components["schemas"]["BookExt"];
         };
         PatchFile: {
-            /** @description Only local uploads may be private; plugin items reject private with 400. */
-            visibility?: components["schemas"]["Visibility"];
-            label?: string;
+            label: string;
         };
         ReadingSession: {
             id: string;
@@ -2047,7 +2024,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Metadata entries with at least one visible file, plus metadata-only entries (no files yet) the caller owns */
+            /** @description All matching books, including metadata-only entries unless filtering by file source */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2089,19 +2066,11 @@ export interface operations {
                      * @default false
                      */
                     metadata_only?: boolean;
-                    /**
-                     * @description Uploads default to private and may choose either visibility.
-                     *     Plugin content defaults to public; requesting private returns 400.
-                     *     Metadata-only additions create no file, so visibility has no effect.
-                     * @enum {string}
-                     */
-                    visibility?: "private" | "public";
                     /** @description Edition label, defaulting to the current instance name for plugin content (e.g. "proofread") */
                     label?: string;
                     /**
                      * @description Attach the content to this existing metadata entry
-                     *     instead of creating one. The caller must be able to
-                     *     see the book. Mutually exclusive with the plugin
+                     *     instead of creating one. Mutually exclusive with the plugin
                      *     metadata modes. Content reuse is scoped to this book.
                      */
                     book_id?: string;
@@ -2160,7 +2129,6 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
             409: components["responses"]["Conflict"];
         };
     };
@@ -2185,7 +2153,7 @@ export interface operations {
                     "application/json": components["schemas"]["BookEntry"];
                 };
             };
-            403: components["responses"]["Forbidden"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
         };
     };
@@ -2208,7 +2176,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            403: components["responses"]["Forbidden"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
             /** @description Book still has files; delete them first */
             409: {
@@ -2253,7 +2221,6 @@ export interface operations {
             /** @description Malformed JSON or invalid metadata or series assignment, including an invalid ISBN or volume zero */
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             /** @description Another book already occupies the requested volume in the series */
             409: components["responses"]["Conflict"];
@@ -2331,7 +2298,6 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
         };
     };
@@ -2358,7 +2324,7 @@ export interface operations {
             };
             /** @description No recorded metadata source or its plugin is unavailable */
             400: components["responses"]["BadRequest"];
-            403: components["responses"]["Forbidden"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
         };
     };
@@ -2377,12 +2343,6 @@ export interface operations {
                 "multipart/form-data": {
                     /** Format: binary */
                     file: string;
-                    /**
-                     * @description Defaults to the most visible existing file of the book
-                     *     (private if the book has no visible files yet)
-                     * @enum {string}
-                     */
-                    visibility?: "private" | "public";
                     label?: string;
                 };
             };
@@ -2398,7 +2358,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            403: components["responses"]["Forbidden"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
         };
     };
@@ -2411,7 +2371,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Visible series */
+            /** @description All series */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -2475,7 +2435,7 @@ export interface operations {
                     "application/json": components["schemas"]["SeriesDetail"];
                 };
             };
-            403: components["responses"]["Forbidden"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
         };
     };
@@ -2498,7 +2458,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            403: components["responses"]["Forbidden"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
         };
     };
@@ -2533,7 +2493,7 @@ export interface operations {
                     "application/json": components["schemas"]["SeriesBrief"];
                 };
             };
-            403: components["responses"]["Forbidden"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
         };
     };
@@ -2565,7 +2525,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            403: components["responses"]["Forbidden"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
         };
     };
@@ -2590,7 +2550,7 @@ export interface operations {
                     "application/json": components["schemas"]["FileDetail"];
                 };
             };
-            403: components["responses"]["Forbidden"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
         };
     };
@@ -2613,7 +2573,7 @@ export interface operations {
                 };
                 content?: never;
             };
-            403: components["responses"]["Forbidden"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
         };
     };
@@ -2643,8 +2603,15 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            403: components["responses"]["Forbidden"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            /** @description Expected a label and no other fields */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
         };
     };
     getChapter: {
@@ -2670,7 +2637,7 @@ export interface operations {
                     "application/json": components["schemas"]["Chapter"];
                 };
             };
-            403: components["responses"]["Forbidden"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
         };
     };
@@ -2698,7 +2665,6 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             /** @description Content download failed */
             500: {
@@ -2762,7 +2728,6 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
             /** @description No original retained for this file */
             404: {
                 headers: {
@@ -2794,7 +2759,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
-            403: components["responses"]["Forbidden"];
+            401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
         };
     };
@@ -2817,7 +2782,6 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
         };
     };
@@ -2845,7 +2809,6 @@ export interface operations {
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
         };
     };
@@ -2871,7 +2834,6 @@ export interface operations {
                 };
             };
             401: components["responses"]["Unauthorized"];
-            403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
         };
     };
@@ -2893,6 +2855,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
         };
@@ -3010,6 +2973,7 @@ export interface operations {
                 };
             };
             400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
         };
@@ -3057,6 +3021,7 @@ export interface operations {
                 };
                 content?: never;
             };
+            401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
         };

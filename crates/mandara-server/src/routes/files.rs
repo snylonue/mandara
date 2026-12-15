@@ -1,5 +1,4 @@
-//! File endpoints: file detail (+ chapters), chapter content, visibility
-//! toggling, deletion.
+//! File detail, reading, downloads and shared edition maintenance.
 
 use axum::Json;
 use axum::extract::{Path, State};
@@ -7,7 +6,7 @@ use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
 use serde::{Deserialize, Serialize};
 
-use mandara_core::model::{BookMeta, ChapterMeta, FileMeta, TocNode, Visibility};
+use mandara_core::model::{BookMeta, ChapterMeta, FileMeta, TocNode};
 
 use crate::error::ApiError;
 use crate::extractors::AuthenticatedUser;
@@ -24,12 +23,12 @@ pub struct FileDetail {
 // GET /api/files/{id} ---------------------------------------------------------
 
 pub async fn get_file(
-    AuthenticatedUser(user): AuthenticatedUser,
+    _: AuthenticatedUser,
     State(st): State<St>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let library = st.library();
-    let file = library.load_visible_file(&user, &id).await?;
+    let file = library.load_file(&id).await?;
     let chapters = library.chapter_titles(&file.id).await?;
     let book = library
         .get_book(&file.book_id)
@@ -53,40 +52,40 @@ pub struct ChapterPath {
 }
 
 pub async fn get_chapter(
-    AuthenticatedUser(user): AuthenticatedUser,
+    _: AuthenticatedUser,
     State(st): State<St>,
     Path(path): Path<ChapterPath>,
 ) -> Result<impl IntoResponse, ApiError> {
     let library = st.library();
-    let file = library.load_visible_file(&user, &path.id).await?;
+    let file = library.load_file(&path.id).await?;
     Ok(Json(library.get_chapter(&file, path.idx).await?))
 }
 
 // POST /api/files/{id}/chapters/{idx}/retry -------------------------------------
 
 pub async fn retry_chapter(
-    AuthenticatedUser(user): AuthenticatedUser,
+    _: AuthenticatedUser,
     State(st): State<St>,
     Path(path): Path<ChapterPath>,
 ) -> Result<impl IntoResponse, ApiError> {
     let library = st.library();
-    let file = library.load_visible_file(&user, &path.id).await?;
+    let file = library.load_file(&path.id).await?;
     Ok(Json(library.retry_chapter(&file, path.idx).await?))
 }
 
 // GET /api/files/{id}/download ------------------------------------------------
 //
 // Streams the retained original bytes (upload or plugin file-mode pull).
-// Authorization is identical to chapter reads (owner/admin/public).
+// Authorization is identical to chapter reads.
 // Files without a retained original (plugin chapter-mode, pre-retention
 // uploads) answer 404.
 pub async fn download_file(
-    AuthenticatedUser(user): AuthenticatedUser,
+    _: AuthenticatedUser,
     State(st): State<St>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let library = st.library();
-    let file = library.load_visible_file(&user, &id).await?;
+    let file = library.load_file(&id).await?;
     let (bytes, ext) = library
         .get_original(&file)
         .await?
@@ -141,27 +140,19 @@ pub async fn download_file(
 // PATCH /api/files/{id} -------------------------------------------------------
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct PatchFile {
-    /// `public` makes the file visible to every logged-in user, `private`
-    /// hides local uploads (owner + admins only). Plugin content must stay public.
-    pub visibility: Option<Visibility>,
-    pub label: Option<String>,
+    pub label: String,
 }
 
 pub async fn patch_file(
-    AuthenticatedUser(user): AuthenticatedUser,
+    _: AuthenticatedUser,
     State(st): State<St>,
     Path(id): Path<String>,
     Json(req): Json<PatchFile>,
 ) -> Result<impl IntoResponse, ApiError> {
     let library = st.library();
-    let file = library.load_visible_file(&user, &id).await?;
-    if !user.can_manage_file(&file) {
-        return Err(ApiError::Forbidden);
-    }
-    let updated = library
-        .update_file(&id, req.visibility, req.label.as_deref())
-        .await?;
+    let updated = library.update_file(&id, &req.label).await?;
     Ok(Json(updated))
 }
 
@@ -173,15 +164,12 @@ pub async fn patch_file(
 // download failed — the re-pull stores them via `store-image`).
 
 pub async fn rebuild_file_content(
-    AuthenticatedUser(user): AuthenticatedUser,
+    _: AuthenticatedUser,
     State(st): State<St>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let library = st.library();
-    let file = library.load_visible_file(&user, &id).await?;
-    if !user.can_manage_file(&file) {
-        return Err(ApiError::Forbidden);
-    }
+    let file = library.load_file(&id).await?;
     library.rebuild_file_content(&file).await?;
     Ok(Json(file))
 }
@@ -189,15 +177,11 @@ pub async fn rebuild_file_content(
 // DELETE /api/files/{id} -------------------------------------------------------
 
 pub async fn delete_file(
-    AuthenticatedUser(user): AuthenticatedUser,
+    _: AuthenticatedUser,
     State(st): State<St>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
     let library = st.library();
-    let file = library.load_visible_file(&user, &id).await?;
-    if !user.can_manage_file(&file) {
-        return Err(ApiError::Forbidden);
-    }
     library.delete_file(&id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

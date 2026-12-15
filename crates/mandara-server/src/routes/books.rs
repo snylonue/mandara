@@ -10,10 +10,9 @@ use axum::response::IntoResponse;
 use serde::Serialize;
 
 use mandara_core::BookExt;
-use mandara_core::model::Visibility;
 
 use crate::error::ApiError;
-use crate::extractors::{AuthenticatedUser, BookUpload, CoverUpload, ManageableBook, UploadFields};
+use crate::extractors::{AuthenticatedUser, BookUpload, CoverUpload, UploadFields};
 use crate::routes::series::SeriesBrief;
 use crate::routes::{ListParams, St};
 use crate::service::library::{
@@ -39,7 +38,6 @@ pub struct AcquireResult {
 struct AcquisitionRequest<'a> {
     content: AcquireContent<'a>,
     metadata: AcquireMetadata<'a>,
-    visibility: Visibility,
     label: String,
 }
 
@@ -49,7 +47,6 @@ impl<'a> AcquisitionRequest<'a> {
         fields: &'a UploadFields,
         file: &'a Option<(Vec<u8>, String)>,
         overrides: &'a MetadataOverrides,
-        visibility: Option<Visibility>,
         label: String,
     ) -> Result<Self, ApiError> {
         let content = if fields.metadata_only {
@@ -113,14 +110,9 @@ impl<'a> AcquisitionRequest<'a> {
             AcquireMetadata::New { overrides }
         };
 
-        let visibility = visibility.unwrap_or(match &content {
-            AcquireContent::Plugin { .. } => Visibility::Public,
-            _ => Visibility::Private,
-        });
         Ok(AcquisitionRequest {
             content,
             metadata,
-            visibility,
             label,
         })
     }
@@ -142,13 +134,13 @@ fn overrides(fields: &UploadFields) -> Result<MetadataOverrides, ApiError> {
 // GET /api/books -----------------------------------------------------------
 
 pub async fn list_books(
-    AuthenticatedUser(user): AuthenticatedUser,
+    _: AuthenticatedUser,
     State(st): State<St>,
     Query(params): Query<ListParams>,
 ) -> Result<impl IntoResponse, ApiError> {
     let entries = st
         .library()
-        .list_books(params.q.as_deref(), params.source.as_deref(), &user)
+        .list_books(params.q.as_deref(), params.source.as_deref())
         .await?;
     Ok(Json(entries))
 }
@@ -163,26 +155,19 @@ pub async fn list_books(
 // `cover_url` override the produced metadata (never when attaching).
 
 pub async fn upload_book(
-    AuthenticatedUser(user): AuthenticatedUser,
+    _: AuthenticatedUser,
     State(st): State<St>,
     BookUpload {
         fields,
         file,
-        visibility,
         label,
     }: BookUpload,
 ) -> Result<impl IntoResponse, ApiError> {
     let overrides = overrides(&fields)?;
-    let request = AcquisitionRequest::resolve(&fields, &file, &overrides, visibility, label)?;
+    let request = AcquisitionRequest::resolve(&fields, &file, &overrides, label)?;
     let outcome = st
         .library()
-        .acquire_book(
-            &user,
-            request.content,
-            request.metadata,
-            request.visibility,
-            &request.label,
-        )
+        .acquire_book(request.content, request.metadata, &request.label)
         .await?;
     // `series` is a full brief (with the member count) per the contract.
     let series = match outcome.series {
@@ -205,26 +190,20 @@ pub async fn upload_book(
 // POST /api/books/{id}/files (multipart: attach another edition) -------------
 
 pub async fn attach_file(
-    AuthenticatedUser(user): AuthenticatedUser,
+    _: AuthenticatedUser,
     State(st): State<St>,
     Path(book_id): Path<String>,
     BookUpload {
         fields,
         file,
-        visibility,
         label,
     }: BookUpload,
 ) -> Result<impl IntoResponse, ApiError> {
-    // Visibility of the new file follows the global upload rule: private unless the caller explicitly picks
-    // public (the old "most visible existing file" default could silently
-    // publish a private library when attaching to a public book).
-    st.library().files_of_book(&book_id, &user).await?;
-
     // Only file content here — the target metadata is the URL's book. The
     // parsed request is still resolved (so a malformed combination fails
     // loudly), but its metadata mode is ignored in favour of `Attach`.
     let overrides = overrides(&fields)?;
-    let request = AcquisitionRequest::resolve(&fields, &file, &overrides, visibility, label)?;
+    let request = AcquisitionRequest::resolve(&fields, &file, &overrides, label)?;
     let some_file = match request.content {
         AcquireContent::File { bytes, filename } => (bytes, filename),
         _ => return Err(ApiError::bad_request("missing `file` field")),
@@ -232,13 +211,11 @@ pub async fn attach_file(
     let outcome = st
         .library()
         .acquire_book(
-            &user,
             AcquireContent::File {
                 bytes: some_file.0,
                 filename: some_file.1,
             },
             AcquireMetadata::Attach { book_id: &book_id },
-            request.visibility,
             &request.label,
         )
         .await?;
@@ -251,11 +228,11 @@ pub async fn attach_file(
 // GET /api/books/{id} -------------------------------------------------------
 
 pub async fn get_book(
-    AuthenticatedUser(user): AuthenticatedUser,
+    _: AuthenticatedUser,
     State(st): State<St>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
-    Ok(Json(st.library().get_book_entry(&id, &user).await?))
+    Ok(Json(st.library().get_book_entry(&id).await?))
 }
 
 // GET /api/books/{id}/cover --------------------------------------------------
@@ -290,7 +267,8 @@ pub async fn get_book_cover(
 // PUT /api/books/{id}/cover --------------------------------------------------
 
 pub async fn put_book_cover(
-    ManageableBook { id, .. }: ManageableBook,
+    _: AuthenticatedUser,
+    Path(id): Path<String>,
     State(st): State<St>,
     CoverUpload { bytes, mime }: CoverUpload,
 ) -> Result<StatusCode, ApiError> {
@@ -301,12 +279,13 @@ pub async fn put_book_cover(
 // PATCH /api/books/{id} ------------------------------------------------------
 
 pub async fn patch_book(
-    ManageableBook { id, user }: ManageableBook,
+    _: AuthenticatedUser,
+    Path(id): Path<String>,
     State(st): State<St>,
     body: Result<Json<PatchBook>, JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
     let Json(req) = body.map_err(ApiError::JsonRejection)?;
-    let updated = st.library().patch_book(&user, &id, req).await?;
+    let updated = st.library().patch_book(&id, req).await?;
     Ok(Json(updated))
 }
 
@@ -315,11 +294,11 @@ pub async fn patch_book(
 // Refresh only the book's metadata from its recorded plugin source.
 
 pub async fn refresh_book(
-    AuthenticatedUser(user): AuthenticatedUser,
+    _: AuthenticatedUser,
     State(st): State<St>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let book = st.library().refresh_book(&user, &id).await?;
+    let book = st.library().refresh_book(&id).await?;
     Ok(Json(book))
 }
 
@@ -329,7 +308,8 @@ pub async fn refresh_book(
 // every file of the book has been deleted explicitly (409 otherwise).
 
 pub async fn delete_book(
-    ManageableBook { id, .. }: ManageableBook,
+    _: AuthenticatedUser,
+    Path(id): Path<String>,
     State(st): State<St>,
 ) -> Result<impl IntoResponse, ApiError> {
     st.library().delete_book(&id).await?;

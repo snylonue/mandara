@@ -7,7 +7,7 @@ use diesel::prelude::*;
 use diesel::result::Error::DeserializationError;
 use mandara_core::{
     Authors, BookExt, BookMeta, ChapterMeta, ContentMode, FileFormat, FileMeta, Role, SeriesExt,
-    SeriesMeta, Share, ShareKind, User, Visibility,
+    SeriesMeta, Share, ShareKind, User,
 };
 
 fn connection() -> SqliteConnection {
@@ -15,13 +15,13 @@ fn connection() -> SqliteConnection {
     conn.batch_execute(
         r#"CREATE TABLE users (id TEXT, username TEXT, role TEXT, created_at TEXT);
         CREATE TABLE books (id TEXT, title TEXT, authors TEXT, description TEXT,
-            cover_url TEXT, created_by TEXT, created_at TEXT, series_id TEXT,
+            cover_url TEXT, created_at TEXT, series_id TEXT,
             volume_no INTEGER, ext TEXT, meta_source TEXT, meta_external_id TEXT);
         CREATE TABLE series (id TEXT, title TEXT, authors TEXT, description TEXT,
-            cover_url TEXT, created_by TEXT, created_at TEXT, ext TEXT);
+            cover_url TEXT, created_at TEXT, ext TEXT);
         CREATE TABLE sources (id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL);
         CREATE TABLE book_files (id TEXT, book_id TEXT, source TEXT, external_id TEXT,
-            format TEXT, label TEXT, visibility TEXT, owner_id TEXT, chapter_count INTEGER,
+            format TEXT, label TEXT, chapter_count INTEGER,
             created_at TEXT, content_mode TEXT, orig_ext TEXT, orig_sha256 TEXT, orig_size INTEGER);
         CREATE TABLE chapters (file_id TEXT, idx INTEGER, title TEXT, content TEXT, linear INTEGER);
         CREATE TABLE sessions (id TEXT, user_id TEXT, file_id TEXT, label TEXT,
@@ -31,13 +31,13 @@ fn connection() -> SqliteConnection {
         CREATE TABLE shares (token TEXT, kind TEXT, file_id TEXT, session_id TEXT,
             created_by TEXT, expires_at TEXT, created_at TEXT);
         INSERT INTO users VALUES ('user', '读者', 'admin', '2026-08-26 12:34:56.789+00:00');
-        INSERT INTO books VALUES ('book', '书名', '["作者"]', NULL, NULL, NULL,
+        INSERT INTO books VALUES ('book', '书名', '["作者"]', NULL, NULL,
             '2026-08-26 12:34:56.789+00:00', NULL, 2,
             '{"publisher":"出版社","future":{"nested":true}}', NULL, NULL);
-        INSERT INTO series VALUES ('series', '系列', '[]', NULL, NULL, NULL,
+        INSERT INTO series VALUES ('series', '系列', '[]', NULL, NULL,
             '2026-08-26 12:34:56.789+00:00', '{}');
         INSERT INTO book_files VALUES ('file', 'book', 'local', 'file', 'epub', '版本',
-            'private', 'user', 3, '2026-08-26 12:34:56.789+00:00', 'file', 'epub', 'sha', 42);
+            3, '2026-08-26 12:34:56.789+00:00', 'file', 'epub', 'sha', 42);
         INSERT INTO chapters VALUES ('file', 0, '正文', '', 1), ('file', 1, '注释', NULL, 0);
         INSERT INTO sessions VALUES ('progress', 'user', 'file', '默认', 1, 12, 0.5,
             '2026-08-26 12:34:56.789+00:00', 'context', 'fraction');
@@ -113,7 +113,6 @@ fn reads_domain_values_without_field_adapters() {
         .first::<FileMeta>(conn)
         .unwrap();
     assert_eq!(file.format, FileFormat::Epub);
-    assert_eq!(file.visibility, Visibility::Private);
     assert_eq!(file.content_mode, ContentMode::File);
     assert_eq!(file.chapter_count, 3);
     assert_eq!(file.original.unwrap().size, 42);
@@ -202,19 +201,6 @@ fn writes_and_filters_with_domain_values() {
                 .first::<FileFormat>(conn)
                 .unwrap(),
             format
-        );
-    }
-    for visibility in [Visibility::Public, Visibility::Private] {
-        diesel::update(book_files::table)
-            .set(book_files::visibility.eq(visibility))
-            .execute(conn)
-            .unwrap();
-        assert_eq!(
-            book_files::table
-                .select(book_files::visibility)
-                .first::<Visibility>(conn)
-                .unwrap(),
-            visibility
         );
     }
     for mode in [ContentMode::Chapters, ContentMode::File] {
@@ -341,8 +327,7 @@ fn rejects_invalid_json_timestamps_and_enum_values() {
     ));
     for sql in [
         "UPDATE book_files SET format='unknown'",
-        "UPDATE book_files SET format='epub', visibility='unknown'",
-        "UPDATE book_files SET visibility='private', content_mode='unknown'",
+        "UPDATE book_files SET format='epub', content_mode='unknown'",
     ] {
         conn.batch_execute(sql).unwrap();
         assert!(matches!(

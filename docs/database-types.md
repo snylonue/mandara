@@ -4,7 +4,7 @@ Domain values implement their SQLite mappings in mandara-core. Queries bind
 and load the same values used by the application, rather than parsing strings
 in route handlers or row-to-model conversions.
 
-- Role, Visibility, FileFormat, ContentMode, ShareKind, and PositionKind derive
+- Role, FileFormat, ContentMode, ShareKind, and PositionKind derive
   DbEnum from diesel-derive-enum. Their generated SQL mapping types keep enum columns
   distinct even though SQLite stores their values as text.
 - Authors is a serde-transparent newtype around Vec<String>. Authors, BookExt,

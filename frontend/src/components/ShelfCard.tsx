@@ -4,11 +4,11 @@
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { BookCover } from "./BookCover";
-import { IconPlugin, IconPrivate, IconPublic } from "./icons";
+import { IconPlugin } from "./icons";
 import type { BookMeta, FileMeta, SeriesMeta } from "../types";
 import { hasStarted, percentLabel, type WithProgress } from "../progress";
 
-/** Minimal shape every card needs: a book, its visible files, progress. */
+/** Minimal shape every card needs: a book, its files, progress. */
 export type ShelfItem = WithProgress<{ book: BookMeta; files: FileMeta[] }>;
 
 /** Author line: names joined, or the anonymous placeholder. */
@@ -16,19 +16,12 @@ function authorsOf(authors: string[], anonymous: string): string {
   return authors.length ? authors.join(" / ") : anonymous;
 }
 
-/** Visibility / plugin badges of a book, aggregated over its files. */
+/** Mark books with at least one plugin edition. */
 function CoverBadges({ entry }: { entry: ShelfItem }) {
   const { t } = useTranslation();
-  const anyPublic = entry.files.some((f) => f.visibility === "public");
   const isPlugin = entry.files.some((f) => f.source !== "local");
   return (
     <div className="book-badges">
-      <span
-        className={`badge-icon ${anyPublic ? "badge-public" : "badge-private"}`}
-        title={anyPublic ? t("book.publicTag") : t("book.privateTag")}
-      >
-        {anyPublic ? <IconPublic size={12} /> : <IconPrivate size={12} />}
-      </span>
       {isPlugin && (
         <span className="badge-icon badge-plugin" title={t("book.pluginTag")}>
           <IconPlugin size={12} />
@@ -154,7 +147,7 @@ export function ShelfBookCard({
   );
 }
 
-/** A series with ≥2 visible volumes, collapsed to one stacked card. */
+/** A series with ≥2 volumes, collapsed to one stacked card. */
 export function ShelfSeriesCard({
   series,
   volumes,
@@ -206,7 +199,6 @@ export function ShelfListRow({
   const { book, files } = entry;
   const percent = percentLabel(entry.progress);
   const chapterCount = files.reduce((n, f) => n + f.chapter_count, 0);
-  const anyPublic = files.some((f) => f.visibility === "public");
   const isPlugin = files.some((f) => f.source !== "local");
   const defaultMeta = `${authorsOf(book.authors, t("common.anonymous"))} · ${chapterCount} ${t(
     "common.chapters",
@@ -231,12 +223,6 @@ export function ShelfListRow({
             {t("series.volumeLabel", { volume: volumeNo })}
           </span>
         )}
-        <span
-          className={`badge-icon ${anyPublic ? "badge-public" : "badge-private"}`}
-          title={anyPublic ? t("book.publicTag") : t("book.privateTag")}
-        >
-          {anyPublic ? <IconPublic size={12} /> : <IconPrivate size={12} />}
-        </span>
         {isPlugin && (
           <span className="badge-icon badge-plugin" title={t("book.pluginTag")}>
             <IconPlugin size={12} />

@@ -5,19 +5,17 @@ import { MemoryRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { api } from "../src/api";
 import { SeriesBatchContentDialog } from "../src/components/SeriesBatchContentDialog";
 import { SeriesPage } from "../src/pages/SeriesPage";
-import type { BookEntry, FileMeta, PluginInstance, SeriesBrief, User } from "../src/types";
+import type { BookEntry, FileMeta, PluginInstance, SeriesBrief } from "../src/types";
 
 vi.mock("../src/api", async (importOriginal) => ({ ...await importOriginal<typeof import("../src/api")>(), api: vi.fn() }));
-vi.mock("../src/auth", () => ({ useAuth: () => ({ user: viewer }) }));
-let viewer: User | null;
 const date = "2026-10-01T00:00:00Z";
 const series: SeriesBrief = { id: "saved-series", title: "现有系列", authors: ["原作者"], description: "原简介", cover_url: null,
-  ext: {}, volume_count: 3, created_by: "reader", created_at: date };
+  ext: {}, volume_count: 3, created_at: date };
 const source: PluginInstance = { id: "wenku8", name: "文库", wasm_file: "wenku8.wasm", enabled: true,
   metadata: { status: "loaded", name: "文库", capabilities: ["lookup", "content"], source_info: { kind: "manual-id", id_kind: "" } } };
 function file(bookId: string): FileMeta {
   return { id: "file-" + bookId, book_id: bookId, source: "local", external_id: "file-" + bookId,
-    format: "txt", label: "已有版本", visibility: "private", owner_id: "reader", chapter_count: 1,
+    format: "txt", label: "已有版本", chapter_count: 1,
     content_mode: "file", created_at: date };
 }
 let books: BookEntry[];
@@ -29,11 +27,10 @@ const names = ["第1卷 · 卷一", "第2卷 · 卷二", "第3卷 · 卷三"];
 const match = (index: number) => screen.getByLabelText(names[index - 1] + "对应的内容");
 
 beforeEach(() => {
-  vi.clearAllMocks(); submitted = []; series.created_by = "reader"; series.ext = {};
-  viewer = { id: "reader", username: "读者", role: "user", created_at: date };
+  vi.clearAllMocks(); submitted = []; series.ext = {};
   books = ["卷一", "卷二", "卷三"].map((title, index) => ({
     book: { id: "local:" + (index + 1), title, authors: ["原作者"], description: "原简介", cover_url: null,
-      ext: { isbn: "9787302257646" }, has_metadata_source: false, created_by: "reader", created_at: date, series_id: series.id, volume_no: index + 1 },
+      ext: { isbn: "9787302257646" }, has_metadata_source: false, created_at: date, series_id: series.id, volume_no: index + 1 },
     files: index === 0 ? [file("local:1")] : [], series,
   }));
   handler = async (path, init) => {
@@ -49,9 +46,9 @@ beforeEach(() => {
       const form = init.body as FormData; submitted.push(form);
       const target = books.find((entry) => entry.book.id === form.get("book_id"))!;
       const edition = file(target.book.id);
-      edition.id = "edition-" + submitted.length + "-" + target.book.id; edition.external_id = edition.id; edition.owner_id = viewer?.id ?? null;
+      edition.id = "edition-" + submitted.length + "-" + target.book.id; edition.external_id = edition.id;
       if (form.has("plugin_source")) { edition.source = String(form.get("plugin_source")); edition.external_id = String(form.get("plugin_book_id")); edition.format = "plugin"; edition.content_mode = "chapters"; }
-      edition.visibility = form.get("visibility") === "public" ? "public" : "private"; edition.label = String(form.get("label") ?? "");
+      edition.label = String(form.get("label") ?? "");
       target.files = [...target.files, edition];
       return { series, books: [{ ...target, files: [edition] }] };
     }
@@ -83,7 +80,6 @@ it("selects empty volumes by default and attaches confirmed content using local 
   const before = structuredClone(books.map((entry) => entry.book));
   const user = await chooseContent();
   expect(screen.queryByLabelText("第2卷 · 卷二内容的可见性")).toBeNull();
-  expect(screen.getAllByText("插件源提供的书籍内容始终公开，所有登录用户均可阅读。")).toHaveLength(2);
   await user.type(screen.getByLabelText(names[1] + "内容的备注"), " 精校版 ");
   expect(submitted).toHaveLength(0);
   await user.click(screen.getByRole("button", { name: "添加 2 卷内容" }));
@@ -91,9 +87,8 @@ it("selects empty volumes by default and attaches confirmed content using local 
   expect(submitted.map((form) => [form.get("book_id"), form.get("plugin_source"), form.get("plugin_book_id")])).toEqual([
     ["local:2", "wenku8", "content:2"], ["local:3", "wenku8", "content:3"],
   ]);
-  expect(submitted[0].get("visibility")).toBe("public"); expect(submitted[0].get("label")).toBe("精校版");
-  expect(submitted[1].get("visibility")).toBe("public");
-  for (const form of submitted) for (const field of ["meta_plugin_source", "meta_plugin_book_id", "metadata_only", "title", "authors", "series_id"]) expect(form.has(field)).toBe(false);
+  expect(submitted[0].get("label")).toBe("精校版");
+  for (const form of submitted) for (const field of ["visibility", "meta_plugin_source", "meta_plugin_book_id", "metadata_only", "title", "authors", "series_id"]) expect(form.has(field)).toBe(false);
   expect(books.map((entry) => entry.book)).toEqual(before); expect(books[0].files).toHaveLength(1);
   expect(onChanged).toHaveBeenCalledOnce();
 });
@@ -176,23 +171,6 @@ it("prevents closing during submission and avoids implicit resubmission", async 
   expect(vi.mocked(api).mock.calls.filter(([path, init]) => path === "/books" && init?.method === "POST")).toHaveLength(1);
 });
 
-it("keeps unreadable foreign volumes disabled without shifting later matches", async () => {
-  books[1].book.created_by = "another-reader";
-  dialog();
-  expect((screen.getByRole("checkbox", { name: names[1] }) as HTMLInputElement).disabled).toBe(true);
-  const user = await chooseContent();
-  await user.click(screen.getByRole("button", { name: "添加 1 卷内容" }));
-  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-  expect(submitted[0].get("book_id")).toBe("local:3"); expect(submitted[0].get("plugin_book_id")).toBe("content:3");
-});
-
-it("allows an admin to attach content to another creator's books", async () => {
-  viewer!.role = "admin"; books.forEach((entry) => { entry.book.created_by = "another-reader"; });
-  dialog(); const user = await chooseContent();
-  await user.click(screen.getByRole("button", { name: "添加 2 卷内容" }));
-  await waitFor(() => expect(onClose).toHaveBeenCalledOnce()); expect(submitted).toHaveLength(2);
-});
-
 it("does nothing when no content is matched or the draft is closed before submission", async () => {
   dialog(); const user = userEvent.setup();
   expect((screen.getByRole("button", { name: "添加 0 卷内容" }) as HTMLButtonElement).disabled).toBe(true);
@@ -215,7 +193,7 @@ it("renders publication status from series extended metadata", async () => {
   expect((await screen.findByText("连载中")).classList.contains("ext-status-ongoing")).toBe(true);
 });
 
-it("opens the batch dialog from the series page and reloads its visible files after success", async () => {
+it("opens the batch dialog from the series page and reloads its files after success", async () => {
   page(); const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: "批量添加内容" }));
   await screen.findByRole("dialog", { name: "批量添加内容" }); await chooseContent();
@@ -225,32 +203,23 @@ it("opens the batch dialog from the series page and reloads its visible files af
   expect(books.every((entry) => entry.files.length === 1)).toBe(true);
 });
 
-it("does not expose batch attachment to a read-only visitor", async () => {
-  viewer!.id = "read-only"; books.forEach((entry) => { entry.files = []; });
+it("offers batch attachment and series editing even without any editions", async () => {
+  books.forEach((entry) => { entry.files = []; });
   page(); await screen.findByRole("heading", { name: "现有系列", level: 1 });
-  expect(screen.queryByRole("button", { name: "批量添加内容" })).toBeNull();
-  expect(vi.mocked(api).mock.calls.some(([path]) => path === "/plugins")).toBe(false);
+  expect(screen.getByRole("button", { name: "批量添加内容" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "编辑系列" })).toBeTruthy();
 });
 
-it("allows a reader to add an edition to a visible book without editing its metadata", async () => {
-  viewer!.id = "another-reader"; books[0].files[0].visibility = "public";
+it("allows a reader to add an edition to a book without editing its metadata", async () => {
   const before = structuredClone(books[0].book);
   page(); const user = userEvent.setup();
   await user.click(await screen.findByRole("button", { name: "批量添加内容" }));
-  expect((screen.getByRole("checkbox", { name: names[1] }) as HTMLInputElement).disabled).toBe(true);
+  await user.click(screen.getByRole("button", { name: "取消全选" }));
   await user.click(screen.getByRole("checkbox", { name: names[0] })); await chooseContent();
   await user.click(screen.getByRole("button", { name: "添加 1 卷内容" }));
   await waitFor(() => expect(screen.queryByRole("dialog", { name: "批量添加内容" })).toBeNull());
   expect(submitted).toHaveLength(1); expect(submitted[0].get("book_id")).toBe("local:1");
-  expect(books[0].book).toEqual(before); expect(books[0].files[1].owner_id).toBe(viewer.id);
-});
-
-it("allows a volume owner to batch attach without requiring ownership of the series", async () => {
-  series.created_by = "someone-else";
-  page(); const user = userEvent.setup();
-  await user.click(await screen.findByRole("button", { name: "批量添加内容" }));
-  await screen.findByRole("dialog", { name: "批量添加内容" });
-  expect(screen.queryByRole("button", { name: "编辑系列" })).toBeNull();
+  expect(books[0].book).toEqual(before); expect(books[0].files).toHaveLength(2);
 });
 
 it("starts a fresh draft after successful attachment and page refresh", async () => {
@@ -265,7 +234,7 @@ it("starts a fresh draft after successful attachment and page refresh", async ()
   expect(submitted).toHaveLength(2);
 });
 
-it("waits for refreshed file visibility before allowing another batch draft", async () => {
+it("waits for refreshed files before allowing another batch draft", async () => {
   let reads = 0; let resolve!: (value: unknown) => void; const original = handler;
   handler = (path, init) => path === "/series/" + series.id && ++reads === 2 ? new Promise((done) => { resolve = done; }) : original(path, init);
   page(); const user = userEvent.setup(); await user.click(await screen.findByRole("button", { name: "批量添加内容" }));

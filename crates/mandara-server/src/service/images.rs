@@ -25,7 +25,7 @@ impl DbImageStore {
 
     pub async fn get(&self, id: &Sha256Digest) -> Result<Option<(Vec<u8>, String)>, ApiError> {
         // The image row, not mere possession of a digest, makes an object
-        // available through the public endpoint. Originals can be private.
+        // available through the public endpoint. Originals require authentication.
         let Some(mime) = schema::images::table
             .find(id.as_str())
             .select(schema::images::mime)

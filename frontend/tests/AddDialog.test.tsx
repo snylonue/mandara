@@ -58,7 +58,7 @@ it("adds confirmed source content without searching a second time and keeps per-
   await user.type(note, "精校版");
   expect(document.activeElement).toBe(note);
   expect(screen.queryByLabelText("可见性")).toBeNull();
-  expect(screen.getByText("插件源提供的书籍内容始终公开，所有登录用户均可阅读。")).toBeTruthy();
+  expect(screen.getByText(/所有登录用户都能阅读/)).toBeTruthy();
   expect((screen.getByRole("button", { name: "已选择此内容" }) as HTMLButtonElement).disabled).toBe(true);
   await user.click(screen.getByRole("button", { name: "添加书籍" }));
   await waitFor(() => expect(onAdded).toHaveBeenCalledOnce());
@@ -67,7 +67,7 @@ it("adds confirmed source content without searching a second time and keeps per-
   expect(submitted[0].get("plugin_book_id")).toBe("3617:content1");
   expect(submitted[0].get("meta_plugin_source")).toBe(source.id);
   expect(submitted[0].get("plugin_source")).toBe(source.id);
-  expect(submitted[0].get("visibility")).toBe("public");
+  expect(submitted[0].has("visibility")).toBe(false);
   expect(submitted[0].get("label")).toBe("精校版");
   expect(vi.mocked(api).mock.calls.filter(([path]) => path.includes("/lookup?"))).toHaveLength(1);
 });
@@ -105,7 +105,7 @@ it("uses a local file as both metadata and content without manual entry", async 
   expect(submitted[0].get("file")).toBe(file);
   expect(submitted[0].has("title")).toBe(false);
   expect(submitted[0].has("meta_plugin_source")).toBe(false);
-  expect(submitted[0].get("visibility")).toBe("private");
+  expect(submitted[0].has("visibility")).toBe(false);
 });
 
 it("replaces automatically selected local content when choosing a different local source", async () => {

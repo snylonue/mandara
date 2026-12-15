@@ -36,8 +36,7 @@ impl SeriesBrief {
     }
 }
 
-/// Series detail: metadata + member books (ordered by volume number) with
-/// the files the caller can see.
+/// Series metadata and all editions of its member books, in volume order.
 #[derive(Serialize)]
 pub struct SeriesDetail {
     pub series: SeriesBrief,
@@ -60,7 +59,6 @@ mod tests {
                 description: None,
                 cover_url: None,
                 ext: SeriesExt::from_value(serde_json::json!({"status": "ongoing"})).unwrap(),
-                created_by: None,
                 created_at: chrono::Utc::now(),
             },
             volume_count: 3,
@@ -78,10 +76,10 @@ mod tests {
 // GET /api/series -----------------------------------------------------------
 
 pub async fn list_series(
-    AuthenticatedUser(user): AuthenticatedUser,
+    _: AuthenticatedUser,
     State(st): State<St>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let series_list = st.library().list_series(&user).await?;
+    let series_list = st.library().list_series().await?;
     let out: Vec<_> = series_list
         .into_iter()
         .map(|(metadata, volume_count)| SeriesBrief {
@@ -104,7 +102,7 @@ pub struct CreateSeries {
 }
 
 pub async fn create_series(
-    AuthenticatedUser(user): AuthenticatedUser,
+    _: AuthenticatedUser,
     State(st): State<St>,
     Json(req): Json<CreateSeries>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -115,7 +113,6 @@ pub async fn create_series(
     let series = st
         .library()
         .create_series(
-            &user,
             title,
             req.authors.as_ref(),
             req.description.as_deref(),
@@ -130,22 +127,15 @@ pub async fn create_series(
 
 // GET /api/series/{id} -------------------------------------------------------
 
-/// Load the series (visibility-checked) + its member books in volume order.
-async fn load_series_detail(
-    st: &St,
-    user: &mandara_core::model::User,
-    id: &str,
-) -> Result<SeriesDetail, ApiError> {
-    if !st.library().series_visible_to(user, id).await? {
-        return Err(ApiError::NotFound(format!("series `{id}` not found")));
-    }
+/// Load a series and its member books in volume order.
+async fn load_series_detail(st: &St, id: &str) -> Result<SeriesDetail, ApiError> {
     let series = st
         .library()
         .get_series(id)
         .await?
         .ok_or_else(|| ApiError::not_found("series"))?;
     let volume_count = st.library().series_volume_count(id).await?;
-    let books = st.library().list_series_books(&series, user).await?;
+    let books = st.library().list_series_books(&series).await?;
     Ok(SeriesDetail {
         series: SeriesBrief {
             metadata: series,
@@ -156,11 +146,11 @@ async fn load_series_detail(
 }
 
 pub async fn get_series_detail(
-    AuthenticatedUser(user): AuthenticatedUser,
+    _: AuthenticatedUser,
     State(st): State<St>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
-    Ok(Json(load_series_detail(&st, &user, &id).await?))
+    Ok(Json(load_series_detail(&st, &id).await?))
 }
 
 // PATCH /api/series/{id} -------------------------------------------------------
@@ -176,7 +166,7 @@ pub struct PatchSeries {
 }
 
 pub async fn patch_series(
-    AuthenticatedUser(user): AuthenticatedUser,
+    _: AuthenticatedUser,
     State(st): State<St>,
     Path(id): Path<String>,
     Json(req): Json<PatchSeries>,
@@ -184,7 +174,6 @@ pub async fn patch_series(
     let updated = st
         .library()
         .update_series(
-            &user,
             &id,
             req.title.as_deref(),
             req.authors.as_ref(),
@@ -207,24 +196,22 @@ pub struct PutMembers {
 }
 
 pub async fn put_series_members(
-    AuthenticatedUser(user): AuthenticatedUser,
+    _: AuthenticatedUser,
     State(st): State<St>,
     Path(id): Path<String>,
     Json(req): Json<PutMembers>,
 ) -> Result<impl IntoResponse, ApiError> {
-    st.library()
-        .set_series_members(&user, &id, &req.book_ids)
-        .await?;
-    Ok(Json(load_series_detail(&st, &user, &id).await?))
+    st.library().set_series_members(&id, &req.book_ids).await?;
+    Ok(Json(load_series_detail(&st, &id).await?))
 }
 
 // DELETE /api/series/{id} ------------------------------------------------------
 
 pub async fn delete_series(
-    AuthenticatedUser(user): AuthenticatedUser,
+    _: AuthenticatedUser,
     State(st): State<St>,
     Path(id): Path<String>,
 ) -> Result<impl IntoResponse, ApiError> {
-    st.library().delete_series(&user, &id).await?;
+    st.library().delete_series(&id).await?;
     Ok(StatusCode::NO_CONTENT)
 }

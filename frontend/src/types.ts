@@ -13,7 +13,6 @@ export type Health = Schemas["Health"];
 export type Role = Schemas["Role"];
 export type User = Schemas["User"];
 export type AuthResp = Schemas["AuthResponse"];
-export type Visibility = Schemas["Visibility"];
 export type BookMeta = Schemas["BookMeta"];
 export type FileMeta = Schemas["FileMeta"];
 export type BookEntry = Schemas["BookEntry"];

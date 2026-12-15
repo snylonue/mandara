@@ -133,7 +133,7 @@ pkgs.testers.runNixOSTest {
         upload = json.loads(machine.succeed(
             "curl -fsS -X POST http://127.0.0.1:8080/api/books "
             f"-H 'Authorization: Bearer {token}' "
-            "-F file=@/tmp/book.txt -F visibility=public -F title=测试书"
+            "-F file=@/tmp/book.txt -F title=测试书"
         ))
         detail = upload["books"][0]
         assert detail["book"]["title"] == "测试书", detail

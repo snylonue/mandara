@@ -191,17 +191,14 @@ pub struct ImportBook {
 }
 
 pub async fn import_book(
-    AuthenticatedUser(user): AuthenticatedUser,
+    _: AuthenticatedUser,
     State(st): State<St>,
     Path(id): Path<String>,
     Json(req): Json<ImportBook>,
 ) -> Result<impl IntoResponse, ApiError> {
     // Legacy endpoint (superseded by the unified acquisition endpoint);
     // each plugin book is one independently addressable volume.
-    let entry = st
-        .library()
-        .import_plugin_book(&user, &id, &req.book_id)
-        .await?;
+    let entry = st.library().import_plugin_book(&id, &req.book_id).await?;
     Ok((axum::http::StatusCode::CREATED, Json(entry)))
 }
 
@@ -243,14 +240,14 @@ pub struct ImportSeries {
 }
 
 pub async fn import_series(
-    AuthenticatedUser(user): AuthenticatedUser,
+    _: AuthenticatedUser,
     State(st): State<St>,
     Path(id): Path<String>,
     Json(req): Json<ImportSeries>,
 ) -> Result<impl IntoResponse, ApiError> {
     let series = st
         .library()
-        .import_plugin_series(&user, &id, &req.series_id, &req.book_ids)
+        .import_plugin_series(&id, &req.series_id, &req.book_ids)
         .await?;
     Ok((
         axum::http::StatusCode::CREATED,

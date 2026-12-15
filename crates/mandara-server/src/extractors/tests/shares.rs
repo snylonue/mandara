@@ -5,13 +5,13 @@ async fn fixture() -> Fixture {
     let f = Fixture::new().await;
     f.sql("INSERT INTO sources(id,kind,wasm_file) VALUES ('书源乙','plugin','reader.wasm');
         INSERT INTO books (id,title,cover_url) VALUES ('book','示例','https://example.test/cover.png'),('other-book','其他书',NULL);
-        INSERT INTO book_files (id,book_id,source,external_id,format,visibility,owner_id,chapter_count,label) VALUES
-        ('a','book','local','a','epub','private','user',1,'精校版'),
-        ('b','book','书源乙','b','plugin','public',NULL,1,'在线版'),
-        ('hidden','book','local','hidden','txt','private','other',1,''),
-        ('foreign-public','book','local','foreign-public','txt','public','other',1,''),
-        ('unselected','book','local','unselected','txt','public','user',1,''),
-        ('different','other-book','local','different','txt','public','user',1,'');
+        INSERT INTO book_files (id,book_id,source,external_id,format,chapter_count,label) VALUES
+        ('a','book','local','a','epub',1,'精校版'),
+        ('b','book','书源乙','b','plugin',1,'在线版'),
+        ('hidden','book','local','hidden','txt',1,''),
+        ('foreign-public','book','local','foreign-public','txt',1,''),
+        ('unselected','book','local','unselected','txt',1,''),
+        ('different','other-book','local','different','txt',1,'');
         INSERT INTO chapters (file_id,idx,title,content) VALUES ('a',0,'插图','<p>版本甲</p>'),('b',0,'序章','<p>版本乙</p>');").await;
     f.state
         .library()
@@ -131,11 +131,6 @@ async fn selection_checks_every_file_and_rejects_invalid_sets_without_creating_l
         (
             json!({"file_ids":["a","different"]}),
             StatusCode::BAD_REQUEST,
-        ),
-        (json!({"file_ids":["a","hidden"]}), StatusCode::FORBIDDEN),
-        (
-            json!({"file_ids":["a","foreign-public"]}),
-            StatusCode::FORBIDDEN,
         ),
         (json!({"file_ids":["a","missing"]}), StatusCode::NOT_FOUND),
         (

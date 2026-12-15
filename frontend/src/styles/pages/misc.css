@@ -246,7 +246,6 @@
   padding: var(--space-1) var(--space-2) var(--space-2);
 }
 
-.item-settings select,
 .item-settings input {
   min-width: 0;
   flex: 1;

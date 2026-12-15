@@ -2,7 +2,7 @@
 
 Self-hosted light-novel reading website: **Rust backend + web frontend**.
 Supports **epub / txt**, multiple users, unified storage of books and metadata,
-per-file public/private visibility, multi-session reading progress, sharing,
+multi-session reading progress, sharing,
 and a **wasm plugin system** for user-provided book and metadata sources.
 
 ## Features
@@ -10,16 +10,16 @@ and a **wasm plugin system** for user-provided book and metadata sources.
 - 📖 epub (HTML → plain text) and txt (UTF-8 / UTF-16 / GB18030 detection,
   CJK/western chapter-heading split) upload and reading
 - 👥 Multi-user with JWT + Argon2 auth; `admin` / `user` roles
-- 🔒 **Permission model**: every uploaded file is either `private` (visible
-  only to its uploader and admins) or `public` (visible to every logged-in
-  user) — the uploader chooses at upload time and can toggle it later.
+- 📚 **Shared library** for trusted groups: all signed-in users can read,
+  download, edit, share and delete any edition, book or series. Only admins
+  can manage plugin instances and their configuration.
   The first registered account becomes the `admin`.
 - 📚 **One metadata entry ↔ many files**: a book record (title, authors,
   description) can hold several files — different formats, editions or
   translations. Chapters, sessions and shares attach to files, since
   different files may split chapters differently.
-- 🗄️ Unified storage: all metadata, files and chapter content live in a
-  single SQLite database (`data/mandara.db`); backup = copy one file.
+- 🗄️ Unified storage: a single SQLite database and a shared object store.
+  Back up the database and `files/` together.
 - 🧩 wasm plugin system: `data/plugins/*.wasm` are loaded at startup as
   WebAssembly components (wasmtime + component model). Plugins implement the
   `mandara:plugin` world to offer their own catalogs; chapters are
@@ -225,10 +225,16 @@ Copy `.env.example` to `.env` to override defaults.
 
 ## Binary storage and upgrades
 
+**Breaking change (migration 0031):** formerly private files become accessible
+and editable by every account on the next server start. Review existing
+accounts and disable open registration before upgrading a trusted library.
+Back up the database and files first: ownership and per-file privacy settings
+are dropped. Upgrade the web client at the same time; requests specifying
+`visibility` are rejected rather than silently publishing an upload.
+
 Retained book files, local covers, and chapter images share one immutable
 SHA-256 object store at `files/<first-two-hex>/<sha256>` under
-`MANDARA_DATA_DIR`. SQLite keeps their references and metadata, including
-per-edition visibility. Back up the database and the `files/` directory together.
+`MANDARA_DATA_DIR`. SQLite keeps their references and metadata.
 
 Before upgrading, stop the old server and back up both. On startup the new
 server imports referenced originals and chapter images from their old paths
@@ -241,26 +247,21 @@ shared object; unreferenced objects are not automatically reclaimed.
 ## Data model & progress/share semantics
 
 ```
-users  ─┬─< books      (metadata: title, authors, ...)
-        │
-        └─< book_files (one file per format/edition; visibility per file)
-               │
-               ├─< chapters  (file_id, idx, title, content)
-               ├─< sessions  (user_id, file_id, label, position)
-               └─< shares    (token, kind=book|session, file_id, session_id)
+series ──< books ──< book_files ──< chapters
+                         ├────────< shares (creator, token, selected files, optional progress)
+                         └────────< sessions (per-file progress)
+users ──< reading_sessions ───────< sessions
 ```
 
 - **Position** = chapter index + char offset within the chapter + scroll
   fraction (0..1). The API accepts all three and clamps them to the file's
   chapter count.
-- **Sessions**: multiple named sessions per (user, file); unique constraint
-  `(user_id, file_id, label)` — reusing a label resumes that session.
-- **Shares**: `book` kind → anonymous read-only link to a file; `session`
-  kind → follow a session's live progress (percent + chapter + updated_at).
-- **Permissions**: file `private` → owner + admins only; `public` → all
-  logged-in users. Ownerless files (plugin catalogs) are public and
-  shareable by anyone, but only admins can manage them. Session/share
-  deletion follows the usual owner-or-admin rule.
+- **Sessions**: each reader manages their own named contexts. Each context
+  stores independent progress per file, including when readers share a file.
+- **Shares**: any signed-in user can create a link for selected editions of
+  one book. Only the reader can share their own progress. Anyone with the
+  token can read the selected content until expiry or revocation. The link
+  creator or an admin can revoke it.
 
 ## API overview
 
@@ -269,21 +270,22 @@ POST /api/auth/register|login            -> {token, user}
 GET  /api/auth/me
 GET  /api/health                         -> {allow_register, ...}
 
-GET  /api/books?q=&source=               -> [{book, files:[...visible files]}]
-POST /api/books                          <- multipart: file + visibility + label
+GET  /api/books?q=&source=               -> [{book, files, series}]
+POST /api/books                          <- multipart: file + optional label
                                            (new metadata + first file)
 GET  /api/books/{id}                     -> {book, files}
-PATCH/DELETE /api/books/{id}             (metadata creator/admin)
+PATCH/DELETE /api/books/{id}
 POST /api/books/{id}/files               <- multipart: attach another file
                                            (different format/edition)
 
 GET  /api/files/{id}                     -> {file, book, chapters}
-PATCH /api/files/{id}                    -> {visibility?, label?} (owner/admin)
-DELETE /api/files/{id}                   (owner/admin)
+PATCH /api/files/{id}                    <- {label}
+DELETE /api/files/{id}
 GET  /api/files/{id}/chapters/{idx}      -> chapter content (plugins lazily
                                            materialize on first read)
-GET/POST /api/files/{id}/sessions        -> my sessions / create {label}
-PUT/DELETE /api/sessions/{id}            -> update position / delete
+GET /api/files/{id}/sessions             -> my progress on this file
+GET/POST /api/sessions                   -> my reading contexts / create {label}
+DELETE /api/sessions/{id}                -> delete a context
 
 POST /api/files/{id}/shares              -> {kind:"book"|"session", session_id?,
                                            expires_days?}

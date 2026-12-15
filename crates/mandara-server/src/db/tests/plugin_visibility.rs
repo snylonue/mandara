@@ -20,17 +20,21 @@ fn migration_publicizes_only_plugin_content_and_preserves_dependents() {
         "../../../migrations/0027_public_plugin_content.sql"
     ))
     .unwrap();
-    let rows: Vec<(String, mandara_core::Visibility)> = book_files::table
+    // This historical migration predates the shared library schema.
+    let rows: Vec<(String, String)> = book_files::table
         .order(book_files::id)
-        .select((book_files::id, book_files::visibility))
+        .select((
+            book_files::id,
+            diesel::dsl::sql::<diesel::sql_types::Text>("visibility"),
+        ))
         .load(conn)
         .unwrap();
     assert_eq!(
         rows,
         vec![
-            ("parsed".into(), mandara_core::Visibility::Public),
-            ("plugin".into(), mandara_core::Visibility::Public),
-            ("upload".into(), mandara_core::Visibility::Private),
+            ("parsed".into(), "public".into()),
+            ("plugin".into(), "public".into()),
+            ("upload".into(), "private".into()),
         ]
     );
     assert_eq!(chapters::table.count().get_result::<i64>(conn).unwrap(), 1);

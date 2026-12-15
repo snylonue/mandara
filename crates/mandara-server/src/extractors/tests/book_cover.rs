@@ -41,12 +41,12 @@ async fn assert_cover(fixture: &Fixture, expected: &[u8]) {
 }
 
 #[tokio::test]
-async fn only_metadata_owner_or_admin_can_upload_or_replace_a_cover() {
+async fn authenticated_readers_can_upload_or_replace_a_cover() {
     let fixture = Fixture::new().await;
     fixture
-        .sql("INSERT INTO books (id, title, created_by, cover_url) VALUES ('book', 'Title', 'user', 'https://example.com/cover.png');")
+        .sql("INSERT INTO books (id, title, cover_url) VALUES ('book', 'Title', 'https://example.com/cover.png');")
         .await;
-    let owner = fixture.token("user", Role::User);
+    let reader = fixture.token("user", Role::User);
     let other = fixture.token("other", Role::User);
     let admin = fixture.token("admin", Role::Admin);
 
@@ -55,13 +55,13 @@ async fn only_metadata_owner_or_admin_can_upload_or_replace_a_cover() {
     assert_eq!(missing.headers()[header::CACHE_CONTROL], "no-store");
     for (uri, token, expected) in [
         (COVER, None, StatusCode::UNAUTHORIZED),
-        (COVER, Some(other.as_str()), StatusCode::FORBIDDEN),
+        (COVER, Some(other.as_str()), StatusCode::NO_CONTENT),
         (
             "/api/books/missing/cover",
-            Some(owner.as_str()),
+            Some(reader.as_str()),
             StatusCode::NOT_FOUND,
         ),
-        (COVER, Some(owner.as_str()), StatusCode::NO_CONTENT),
+        (COVER, Some(reader.as_str()), StatusCode::NO_CONTENT),
     ] {
         let response = put(fixture.app(), uri, token, &[GIF]).await;
         if response.status() != expected {
@@ -104,35 +104,21 @@ async fn book_mutations_reject_before_reading_the_body() {
     }
 
     let fixture = Fixture::new().await;
-    fixture
-        .sql("INSERT INTO books (id, title, created_by) VALUES ('book', 'Title', 'user');")
-        .await;
-    let owner = fixture.token("user", Role::User);
-    let other = fixture.token("other", Role::User);
     for (method, suffix, content_type) in [
         ("PUT", "/cover", "multipart/form-data; boundary=unused"),
         ("PATCH", "", "application/json"),
     ] {
-        for (id, token, expected) in [
-            ("book", None, StatusCode::UNAUTHORIZED),
-            ("book", Some(&other), StatusCode::FORBIDDEN),
-            ("missing", Some(&owner), StatusCode::NOT_FOUND),
-        ] {
-            let mut req = Request::builder()
-                .method(method)
-                .uri(format!("/api/books/{id}{suffix}"))
-                .header(header::CONTENT_TYPE, content_type);
-            if let Some(token) = token {
-                req = req.header(header::AUTHORIZATION, format!("Bearer {token}"));
-            }
-            let body = Body::from_stream(futures_util::stream::once(unexpected_body()));
-            let response = fixture
-                .app()
-                .oneshot(req.body(body).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(response.status(), expected, "{method} {id}{suffix}");
-        }
+        let req = Request::builder()
+            .method(method)
+            .uri(format!("/api/books/book{suffix}"))
+            .header(header::CONTENT_TYPE, content_type);
+        let body = Body::from_stream(futures_util::stream::once(unexpected_body()));
+        let response = fixture
+            .app()
+            .oneshot(req.body(body).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 }
 
@@ -140,7 +126,7 @@ async fn book_mutations_reject_before_reading_the_body() {
 async fn recognizes_all_supported_cover_formats_without_decoding() {
     let fixture = Fixture::new().await;
     fixture
-        .sql("INSERT INTO books (id, title, created_by) VALUES ('book', 'Title', 'user');")
+        .sql("INSERT INTO books (id, title) VALUES ('book', 'Title');")
         .await;
     let token = fixture.token("user", Role::User);
     let formats: [(&[u8], &str); 4] = [
@@ -168,7 +154,7 @@ async fn recognizes_all_supported_cover_formats_without_decoding() {
 async fn invalid_upload_leaves_existing_cover_unchanged() {
     let fixture = Fixture::new().await;
     fixture
-        .sql("INSERT INTO books (id, title, created_by) VALUES ('book', 'Title', 'user');")
+        .sql("INSERT INTO books (id, title) VALUES ('book', 'Title');")
         .await;
     let token = fixture.token("user", Role::User);
     assert_eq!(
@@ -196,7 +182,7 @@ async fn invalid_upload_leaves_existing_cover_unchanged() {
 async fn only_the_server_request_limit_applies_to_cover_size() {
     let fixture = Fixture::new().await;
     fixture
-        .sql("INSERT INTO books (id, title, created_by) VALUES ('book', 'Title', 'user');")
+        .sql("INSERT INTO books (id, title) VALUES ('book', 'Title');")
         .await;
     let token = fixture.token("user", Role::User);
     let mut cover = GIF.to_vec();

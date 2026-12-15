@@ -10,8 +10,8 @@ async fn chapter_retry_repairs_only_the_missing_body_and_persists_it() {
         .await
         .unwrap();
     fixture.sql("INSERT INTO books (id, title) VALUES ('book', '示例');
-        INSERT INTO book_files (id, book_id, source, external_id, format, visibility, owner_id, content_mode, chapter_count)
-        VALUES ('stored', 'book', 'fixture', 'hello-content-1', 'plugin', 'public', 'user', 'chapters', 3);
+        INSERT INTO book_files (id, book_id, source, external_id, format, content_mode, chapter_count)
+        VALUES ('stored', 'book', 'fixture', 'hello-content-1', 'plugin',  'chapters', 3);
         INSERT INTO chapters (file_id, idx, title, content) VALUES
             ('stored', 0, '保存的正文标题', '<p>保存的正文</p>'),
             ('stored', 1, '等待下载', NULL), ('stored', 2, '空章', '');
@@ -65,23 +65,16 @@ async fn chapter_retry_repairs_only_the_missing_body_and_persists_it() {
 }
 
 #[tokio::test]
-async fn chapter_retry_enforces_auth_visibility_and_stored_directory_bounds() {
+async fn chapter_retry_enforces_auth_and_stored_directory_bounds() {
     let fixture = Fixture::new().await;
     fixture.sql("INSERT INTO books (id, title) VALUES ('book', '示例');
-        INSERT INTO book_files (id, book_id, source, external_id, format, visibility, owner_id, content_mode, chapter_count)
-        VALUES ('private', 'book', 'local', 'private', 'txt', 'private', 'user', 'file', 1);
-        INSERT INTO chapters (file_id, idx, title, content) VALUES ('private', 0, '第一章', '');").await;
-    let uri = "/api/files/private/chapters/0/retry";
+        INSERT INTO book_files (id, book_id, source, external_id, format, content_mode, chapter_count)
+        VALUES ('stored', 'book', 'local', 'stored', 'txt',  'file', 1);
+        INSERT INTO chapters (file_id, idx, title, content) VALUES ('stored', 0, '第一章', '');").await;
+    let uri = "/api/files/stored/chapters/0/retry";
     assert_eq!(
         request(fixture.app(), "POST", uri, None, "").await.status(),
         StatusCode::UNAUTHORIZED
-    );
-    let other = fixture.token("other", Role::User);
-    assert_eq!(
-        request(fixture.app(), "POST", uri, Some(&other), "")
-            .await
-            .status(),
-        StatusCode::FORBIDDEN
     );
     for (id, role) in [("user", Role::User), ("admin", Role::Admin)] {
         let token = fixture.token(id, role);
@@ -94,7 +87,7 @@ async fn chapter_retry_enforces_auth_visibility_and_stored_directory_bounds() {
         let response = request(
             fixture.app(),
             "POST",
-            "/api/files/private/chapters/99/retry",
+            "/api/files/stored/chapters/99/retry",
             Some(&token),
             "",
         )
@@ -116,8 +109,8 @@ async fn chapter_retry_uses_retained_uploads_and_can_retry_a_failed_download() {
     let text = "第一章 示例\n修复后的正文。\n";
     let hash = crate::service::blobs::sha256_digest(text.as_bytes());
     fixture.sql(&format!("INSERT INTO books (id, title) VALUES ('book', '示例');
-        INSERT INTO book_files (id, book_id, source, external_id, format, visibility, owner_id, content_mode, chapter_count, orig_ext, orig_size, orig_sha256)
-        VALUES ('upload', 'book', 'local', 'upload', 'txt', 'private', 'user', 'file', 1, 'txt', {}, '{hash}');
+        INSERT INTO book_files (id, book_id, source, external_id, format, content_mode, chapter_count, orig_ext, orig_size, orig_sha256)
+        VALUES ('upload', 'book', 'local', 'upload', 'txt',  'file', 1, 'txt', {}, '{hash}');
         INSERT INTO chapters (file_id, idx, title, content) VALUES ('upload', 0, '第一章', NULL);", text.len())).await;
     let token = fixture.token("user", Role::User);
     let uri = "/api/files/upload/chapters/0/retry";

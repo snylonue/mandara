@@ -8,11 +8,11 @@ async fn shared_fixture() -> Fixture {
         .await
         .unwrap();
     f.sql("INSERT INTO books (id,title) VALUES ('book','示例'),('other-book','其他书');
-        INSERT INTO book_files (id,book_id,source,external_id,format,visibility,owner_id,content_mode,chapter_count) VALUES
-        ('default','book','local','default','txt','private','user','file',1),
-        ('selected','book','fixture','hello-content-1','plugin','public','user','chapters',3),
-        ('unselected','book','fixture','hello-content-1','plugin','public','user','chapters',3),
-        ('different','other-book','fixture','hello-content-1','plugin','public','user','chapters',3);
+        INSERT INTO book_files (id,book_id,source,external_id,format,content_mode,chapter_count) VALUES
+        ('default','book','local','default','txt','file',1),
+        ('selected','book','fixture','hello-content-1','plugin','chapters',3),
+        ('unselected','book','fixture','hello-content-1','plugin','chapters',3),
+        ('different','other-book','fixture','hello-content-1','plugin','chapters',3);
         INSERT INTO chapters (file_id,idx,title,content) VALUES
         ('default',0,'默认章节','<p>默认版本</p>'),
         ('selected',0,'保存的章节','<p>已保存正文</p>'),('selected',1,'等待下载',NULL),('selected',2,'空章',''),
@@ -136,8 +136,8 @@ async fn share_retries_reparse_retained_uploads_and_allow_retry_after_failure() 
     let text = "第一章 示例\n分享补下载的正文。\n";
     let hash = crate::service::blobs::sha256_digest(text.as_bytes());
     f.sql(&format!("INSERT INTO books (id,title) VALUES ('book','示例');
-        INSERT INTO book_files (id,book_id,source,external_id,format,visibility,owner_id,content_mode,chapter_count,orig_ext,orig_size,orig_sha256)
-        VALUES ('upload','book','local','upload','txt','private','user','file',1,'txt',{},'{hash}');
+        INSERT INTO book_files (id,book_id,source,external_id,format,content_mode,chapter_count,orig_ext,orig_size,orig_sha256)
+        VALUES ('upload','book','local','upload','txt','file',1,'txt',{},'{hash}');
         INSERT INTO chapters (file_id,idx,title,content) VALUES ('upload',0,'第一章',NULL);
         INSERT INTO shares (token,kind,file_id,created_by) VALUES ('share','book','upload','user');", text.len())).await;
     let retry = "/api/shares/share/chapters/0/retry";

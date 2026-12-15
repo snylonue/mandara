@@ -3,7 +3,6 @@
 use axum::extract::multipart::{Field, MultipartError, MultipartRejection};
 use axum::extract::{FromRequest, Multipart, Request};
 use axum::response::{IntoResponse, Response};
-use mandara_core::model::{Visibility, VisibilityParseError};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
@@ -13,7 +12,6 @@ use crate::{error::ApiError, state::St};
 pub struct BookUpload {
     pub fields: UploadFields,
     pub file: Option<(Vec<u8>, String)>,
-    pub visibility: Option<Visibility>,
     pub label: String,
 }
 
@@ -50,7 +48,8 @@ impl FromRequest<St> for BookUpload {
                     }
                     upload.file = Some((bytes, filename));
                 }
-                Some("visibility") => upload.visibility = Some(field_text(field).await?.parse()?),
+                // Never silently publish an upload from a client expecting privacy.
+                Some("visibility") => return Err(BookUploadError::LegacyVisibility),
                 Some("label") => upload.label = field_text(field).await?,
                 Some("book_id") => fields.book_id = Some(field_text(field).await?),
                 Some("plugin_source") => fields.plugin_source = Some(field_text(field).await?),
@@ -117,8 +116,8 @@ pub enum BookUploadError {
     Multipart(#[from] MultipartError),
     #[error("invalid JSON")]
     Json(#[from] serde_json::Error),
-    #[error(transparent)]
-    Visibility(#[from] VisibilityParseError),
+    #[error("visibility is no longer supported; all uploads are shared")]
+    LegacyVisibility,
 }
 
 impl IntoResponse for BookUploadError {

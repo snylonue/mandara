@@ -54,7 +54,7 @@ async fn assert_graph(conn: &mut SqliteConnection) {
     ) AND (SELECT count(*) FROM share_files WHERE token='t' AND file_id IN ('f','l'))=2
       AND EXISTS (SELECT 1 FROM chapters WHERE file_id='f' AND idx=0 AND content='已缓存')
       AND EXISTS (SELECT 1 FROM chapters WHERE file_id='f' AND idx=1 AND content IS NULL AND linear=0)
-      AND EXISTS (SELECT 1 FROM book_files WHERE id='l' AND source='local' AND visibility='private'
+      AND EXISTS (SELECT 1 FROM book_files WHERE id='l' AND source='local'
                   AND label='校对版' AND orig_ext='txt' AND orig_sha256='digest' AND orig_size=13)
       AND EXISTS (SELECT 1 FROM plugin_state WHERE instance_id='a' AND value=X'00FF')
       AND NOT EXISTS (SELECT 1 FROM pragma_foreign_key_check)")
@@ -81,13 +81,14 @@ async fn upgrade_preserves_the_library_graph_and_backs_up_only_once() {
     run_migrations(&path).await.unwrap();
     let mut conn = open(&path).await;
     assert_graph(&mut conn).await;
+    let obsolete: i64 = sqlx::query_scalar("SELECT count(*) FROM sqlite_schema t, pragma_table_info(t.name) c WHERE t.name IN ('series','books','book_files') AND c.name IN ('visibility','owner_id','created_by')").fetch_one(&mut conn).await.unwrap();
+    assert_eq!(obsolete, 0);
     let count: i64 = sqlx::query_scalar(r#"SELECT count(*) FROM sources WHERE kind='plugin' AND name='同名'
         AND id='a' AND wasm_file='missing.wasm' AND config='{"k":1}' AND enabled=0 AND created_at='2024-01-01T00:00:00Z'"#)
         .fetch_one(&mut conn).await.unwrap();
     assert_eq!(count, 1);
     for invalid in [
         "UPDATE book_files SET orig_size=NULL WHERE id='l'",
-        "UPDATE book_files SET visibility='private' WHERE id='f'",
         "UPDATE books SET meta_source='local'",
         "UPDATE series SET meta_source='local'",
         "INSERT INTO plugin_state VALUES ('local', 'k', X'00')",

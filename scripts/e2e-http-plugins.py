@@ -89,7 +89,7 @@ def main():
             acquire({"plugin_source": reader, "plugin_book_id": "r-9"}, expected=400)
             print("ok: series lookup exposes real book IDs, not one combined book")
 
-            result = acquire({"plugin_source": reader, "plugin_book_id": "r-beta", "meta_plugin_source": wiki, "meta_plugin_book_id": "w-beta", "visibility": "public"})
+            result = acquire({"plugin_source": reader, "plugin_book_id": "r-beta", "meta_plugin_source": wiki, "meta_plugin_book_id": "w-beta"})
             assert len(result["books"]) == 1 and result["series"] is not None
             detail = result["books"][0]
             book_id, file = detail["book"]["id"], detail["files"][0]
@@ -109,7 +109,7 @@ def main():
             print("ok: selected metadata/content books stay independent; chapter zero is volume-local")
 
             hello = register("hello", {"site-name": "独立内容源"})
-            attached = acquire({"plugin_source": hello, "plugin_book_id": "hello-content-2", "book_id": book_id, "visibility": "public"})["books"][0]
+            attached = acquire({"plugin_source": hello, "plugin_book_id": "hello-content-2", "book_id": book_id})["books"][0]
             assert attached["book"]["id"] == book_id
             assert attached["book"]["title"] == detail["book"]["title"]
             content_only = next(f for f in attached["files"] if f["source"] == hello)
@@ -139,13 +139,13 @@ def main():
             request("POST", f'/files/{file["id"]}/content-source', {"content_source": reader}, expected=405)
             print("ok: multiple content items are independently selectable, refreshable and deletable")
 
-            uploaded = acquire({"visibility": "public"}, upload=True)["books"][0]
+            uploaded = acquire({}, upload=True)["books"][0]
             local = uploaded["files"][0]
             assert local["content_mode"] == "file"
             before = request("GET", f'/files/{local["id"]}/chapters/0')
             request("POST", f'/files/{local["id"]}/rebuild')
             assert request("GET", f'/files/{local["id"]}/chapters/0') == before
-            attached = acquire({"book_id": uploaded["book"]["id"], "visibility": "public"}, upload=True)
+            attached = acquire({"book_id": uploaded["book"]["id"]}, upload=True)
             assert attached["books"][0]["book"]["id"] == uploaded["book"]["id"]
             plugin = acquire({"plugin_source": reader, "plugin_book_id": "r-2", "book_id": uploaded["book"]["id"]})
             assert plugin["books"][0]["files"][0]["format"] == "epub"

@@ -19,12 +19,12 @@ use crate::service::{blobs::BlobStore, images::DbImageStore, plugins::PluginRegi
 use crate::state::{AppState, St};
 use crate::test_support::tempdir;
 
+mod acquisition;
 mod book_cover;
 mod chapter_retry;
 mod content_store;
 mod library_mutations;
 mod numbers;
-mod plugin_visibility;
 mod sessions;
 mod share_chapter_retry;
 mod shares;
@@ -303,11 +303,11 @@ async fn book_list_attaches_series_without_dropping_standalone_books() {
     fixture
         .sql(
             "INSERT INTO series (id, title) VALUES ('a', '甲系列'), ('b', '乙系列');
-         INSERT INTO books (id, title, created_by, series_id, volume_no) VALUES
-         ('a-first', '甲系列第一卷', 'user', 'a', 1),
-         ('a-second', '甲系列第二卷', 'user', 'a', 2),
-         ('b-only', '乙系列第一卷', 'user', 'b', 1),
-         ('standalone', '独立书籍', 'user', NULL, 0);",
+         INSERT INTO books (id, title, series_id, volume_no) VALUES
+         ('a-first', '甲系列第一卷', 'a', 1),
+         ('a-second', '甲系列第二卷', 'a', 2),
+         ('b-only', '乙系列第一卷', 'b', 1),
+         ('standalone', '独立书籍', NULL, 0);",
         )
         .await;
     let token = fixture.token("user", Role::User);
@@ -343,17 +343,16 @@ async fn book_and_series_responses_keep_streamed_groups_aligned_across_batches()
     let fixture = Fixture::new().await;
     fixture
         .sql(
-            "INSERT INTO series (id, title, created_by) VALUES ('a', '甲系列', 'user');
+            "INSERT INTO series (id, title) VALUES ('a', '甲系列');
          WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i + 1 FROM n WHERE i < 500)
-         INSERT INTO books (id, title, created_by, series_id, volume_no)
-         SELECT printf('book-%04d', i), '系列分卷', 'user', 'a', i FROM n;
-         INSERT INTO books (id, title, created_by) VALUES ('standalone', '独立书籍', 'user');
-         INSERT INTO book_files (id, book_id, source, external_id, visibility, created_at)
-         SELECT 'file-' || id, id, 'local', 'file-' || id, 'public', '2024-01-01T00:00:00Z'
+         INSERT INTO books (id, title, series_id, volume_no)
+         SELECT printf('book-%04d', i), '系列分卷', 'a', i FROM n;
+         INSERT INTO books (id, title) VALUES ('standalone', '独立书籍');
+         INSERT INTO book_files (id, book_id, source, external_id, created_at)
+         SELECT 'file-' || id, id, 'local', 'file-' || id, '2024-01-01T00:00:00Z'
          FROM books WHERE id LIKE 'book-%' AND id != 'book-0250';
-         INSERT INTO book_files (id, book_id, source, external_id, visibility, created_at)
-         VALUES ('newer', 'book-0500', 'local', 'newer', 'public', '2025-01-01T00:00:00Z'),
-                ('hidden', 'book-0000', 'local', 'hidden', 'private', '2025-01-01T00:00:00Z');",
+         INSERT INTO book_files (id, book_id, source, external_id, created_at)
+         VALUES ('newer', 'book-0500', 'local', 'newer', '2025-01-01T00:00:00Z');",
         )
         .await;
     let token = fixture.token("user", Role::User);
@@ -726,8 +725,8 @@ async fn protected_routes_authenticate_before_parsing_request_data() {
 async fn chapter_detail_endpoints_return_only_stored_directories() {
     let fixture = Fixture::with_plugin(true).await;
     fixture.sql("INSERT INTO books (id, title) VALUES ('book', '示例');
-        INSERT INTO book_files (id, book_id, source, external_id, format, visibility, owner_id, content_mode, chapter_count)
-        VALUES ('stored', 'book', 'fixture', 'hello-content-1', 'plugin', 'public', 'user', 'chapters', 2);
+        INSERT INTO book_files (id, book_id, source, external_id, format, content_mode, chapter_count)
+        VALUES ('stored', 'book', 'fixture', 'hello-content-1', 'plugin',  'chapters', 2);
         INSERT INTO chapters (file_id, idx, title, content) VALUES ('stored', 0, '保存的目录标题', NULL);
         INSERT INTO shares (token, kind, file_id, created_by) VALUES ('share', 'book', 'stored', 'user');").await;
     let token = fixture.token("user", Role::User);
@@ -772,8 +771,8 @@ async fn chapter_detail_endpoints_return_only_stored_directories() {
 async fn chapter_read_endpoints_do_not_download_missing_bodies() {
     let fixture = Fixture::with_plugin(true).await;
     fixture.sql("INSERT INTO books (id, title) VALUES ('book', '示例');
-        INSERT INTO book_files (id, book_id, source, external_id, format, visibility, owner_id, content_mode, chapter_count)
-        VALUES ('stored', 'book', 'fixture', 'hello-content-1', 'plugin', 'public', 'user', 'chapters', 3);
+        INSERT INTO book_files (id, book_id, source, external_id, format, content_mode, chapter_count)
+        VALUES ('stored', 'book', 'fixture', 'hello-content-1', 'plugin',  'chapters', 3);
         INSERT INTO chapters (file_id, idx, title, content) VALUES
             ('stored', 0, '保存的正文标题', '<p>保存的正文</p>'),
             ('stored', 1, '等待下载', NULL), ('stored', 2, '空章', '');
@@ -896,47 +895,34 @@ async fn guards_preserve_bodies_and_do_not_run_denied_handlers() {
 }
 
 #[tokio::test]
-async fn resource_permissions_and_public_routes_are_unchanged() {
+async fn library_is_shared_but_link_revocation_is_restricted() {
     let fixture = Fixture::new().await;
     fixture.sql("INSERT INTO books (id, title) VALUES ('book', '示例');
-        INSERT INTO book_files (id, book_id, source, external_id, format, visibility, owner_id, content_mode)
-        VALUES ('private', 'book', 'local', 'private', 'txt', 'private', 'user', 'file'),
-               ('public', 'book', 'local', 'public', 'txt', 'public', 'user', 'file');
-        INSERT INTO shares (token, kind, file_id, created_by) VALUES ('share', 'book', 'public', 'user');").await;
-    let owner = fixture.token("user", Role::User);
+        INSERT INTO book_files (id, book_id, source, external_id, format, content_mode)
+        VALUES ('edition', 'book', 'local', 'edition', 'txt', 'file');
+        INSERT INTO shares (token, kind, file_id, created_by) VALUES ('share', 'book', 'edition', 'user');").await;
+    let creator = fixture.token("user", Role::User);
     let other = fixture.token("other", Role::User);
     let admin = fixture.token("admin", Role::Admin);
-    for token in [&owner, &admin] {
+    for token in [&creator, &other, &admin] {
         assert_eq!(
-            request(fixture.app(), "GET", "/api/files/private", Some(token), "")
+            request(fixture.app(), "GET", "/api/files/edition", Some(token), "")
                 .await
                 .status(),
             StatusCode::OK
         );
     }
     assert_eq!(
-        request(fixture.app(), "GET", "/api/files/private", Some(&other), "")
-            .await
-            .status(),
-        StatusCode::FORBIDDEN
-    );
-    assert_eq!(
-        request(fixture.app(), "GET", "/api/files/public", Some(&other), "")
-            .await
-            .status(),
-        StatusCode::OK
-    );
-    assert_eq!(
         request(
             fixture.app(),
             "PATCH",
-            "/api/files/public",
+            "/api/files/edition",
             Some(&other),
-            "{}"
+            r#"{"label":"修订版"}"#
         )
         .await
         .status(),
-        StatusCode::FORBIDDEN
+        StatusCode::OK
     );
     assert_eq!(
         request(

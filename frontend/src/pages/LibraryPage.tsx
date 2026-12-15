@@ -1,5 +1,5 @@
 // Library / shelf: one flat grid of books and collapsed series (a series
-// stays one card even with a single visible volume; clicking it opens the series
+// stays one card even with a single volume; clicking it opens the series
 // page). Sort / group / view live in the URL; the last used combination is
 // remembered in localStorage and adopted by the next plain shelf visit.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -9,7 +9,6 @@ import { useSelectedProgress } from "../readingSessions";
 import { api } from "../api";
 import { shelfBookTitle } from "../shelfTitle";
 import { groupBySeries, type ShelfItem } from "../shelfGroups";
-import { useAuth } from "../auth";
 import { AddDialog, type AddMode } from "../components/AddDialog";
 import {
   ShelfBookCard,
@@ -73,7 +72,6 @@ function sortEntries(list: ShelfEntry[], sort: SortKey): ShelfEntry[] {
 }
 
 export function LibraryPage() {
-  const { user } = useAuth();
   const { t } = useTranslation();
   const navigate = useNavigate();
   const instances = usePluginInstances();
@@ -238,11 +236,6 @@ export function LibraryPage() {
           value={q}
           onChange={(e) => setQ(e.target.value)}
         />
-        {user?.role === "admin" && (
-          <span className="admin-chip" title={t("library.adminHint")}>
-            {t("library.adminShort")}
-          </span>
-        )}
         <button
           className="btn"
           onClick={() => {

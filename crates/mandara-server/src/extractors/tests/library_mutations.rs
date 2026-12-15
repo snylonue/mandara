@@ -6,8 +6,8 @@ async fn failed_rebuild_keeps_the_last_readable_chapter() {
     f.sql(
         "INSERT INTO sources (id, kind, wasm_file) VALUES ('missing', 'plugin', 'missing.wasm');
          INSERT INTO books (id, title) VALUES ('book', '示例');
-         INSERT INTO book_files (id, book_id, source, external_id, format, visibility, owner_id, content_mode, chapter_count)
-         VALUES ('file', 'book', 'missing', 'volume', 'plugin', 'public', 'user', 'chapters', 1);
+         INSERT INTO book_files (id, book_id, source, external_id, format, content_mode, chapter_count)
+         VALUES ('file', 'book', 'missing', 'volume', 'plugin', 'chapters', 1);
          INSERT INTO chapters (file_id, idx, title, content) VALUES ('file', 0, '序章', '<p>旧正文</p>');",
     ).await;
     let token = f.token("user", Role::User);
@@ -131,7 +131,7 @@ async fn deleting_a_book_cannot_cascade_over_a_concurrent_attachment() {
     use diesel_async::AsyncConnection as _;
 
     let f = Fixture::new().await;
-    f.sql("INSERT INTO books (id, title, created_by) VALUES ('book', '示例', 'user');")
+    f.sql("INSERT INTO books (id, title) VALUES ('book', '示例');")
         .await;
     // WAL lets the deletion read the old snapshot while the attachment is uncommitted.
     let mut writer =
@@ -140,8 +140,8 @@ async fn deleting_a_book_cannot_cascade_over_a_concurrent_attachment() {
         .batch_execute(
             "PRAGMA foreign_keys = ON;
          BEGIN IMMEDIATE;
-         INSERT INTO book_files (id, book_id, source, external_id, owner_id)
-         VALUES ('attached', 'book', 'local', 'upload', 'user');",
+         INSERT INTO book_files (id, book_id, source, external_id)
+         VALUES ('attached', 'book', 'local', 'upload');",
         )
         .unwrap();
 
@@ -183,7 +183,7 @@ async fn attachment_cannot_commit_after_book_deletion() {
     use diesel::{Connection as _, SqliteConnection};
 
     let f = Fixture::new().await;
-    f.sql("INSERT INTO books (id, title, created_by) VALUES ('book', '示例', 'user');")
+    f.sql("INSERT INTO books (id, title) VALUES ('book', '示例');")
         .await;
     let mut writer =
         SqliteConnection::establish(f.dir.path().join("test.db").to_str().unwrap()).unwrap();
@@ -192,8 +192,8 @@ async fn attachment_cannot_commit_after_book_deletion() {
     let response = request(f.app(), "DELETE", "/api/books/book", Some(&token), "").await;
     assert_eq!(response.status(), StatusCode::NO_CONTENT);
     let result = writer.batch_execute(
-        "INSERT INTO book_files (id, book_id, source, external_id, owner_id)
-         VALUES ('attached', 'book', 'local', 'upload', 'user');",
+        "INSERT INTO book_files (id, book_id, source, external_id)
+         VALUES ('attached', 'book', 'local', 'upload');",
     );
     assert!(
         matches!(
@@ -218,9 +218,9 @@ async fn attachment_cannot_commit_after_book_deletion() {
 async fn book_in_series() -> Fixture {
     let f = Fixture::new().await;
     f.sql(
-        "INSERT INTO series (id, title, created_by) VALUES ('series', '系列', 'user');
-         INSERT INTO books (id, title, created_by, series_id, volume_no)
-         VALUES ('book', '第二卷', 'user', 'series', 2);",
+        "INSERT INTO series (id, title) VALUES ('series', '系列');
+         INSERT INTO books (id, title, series_id, volume_no)
+         VALUES ('book', '第二卷', 'series', 2);",
     )
     .await;
     f

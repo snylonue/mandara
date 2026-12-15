@@ -25,7 +25,6 @@ pub fn book_columns() -> _ {
         books::description,
         books::cover_url,
         books::ext,
-        books::created_by,
         books::created_at,
         books::series_id,
         books::volume_no,
@@ -66,8 +65,6 @@ pub fn file_columns() -> _ {
         book_files::external_id,
         book_files::format,
         label,
-        book_files::visibility,
-        book_files::owner_id,
         book_files::chapter_count,
         book_files::created_at,
         book_files::content_mode,
@@ -92,7 +89,6 @@ pub const SERIES_COLUMNS: (
     series::description,
     series::cover_url,
     series::ext,
-    series::created_by,
     series::created_at,
 ) = (
     series::id,
@@ -101,7 +97,6 @@ pub const SERIES_COLUMNS: (
     series::description,
     series::cover_url,
     series::ext,
-    series::created_by,
     series::created_at,
 );
 pub const READING_SESSION_COLUMNS: (

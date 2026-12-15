@@ -19,7 +19,7 @@ async fn post_multipart(
     fields: &[(&str, &str)],
     upload: bool,
 ) -> Response {
-    let boundary = "mandara-visibility-test";
+    let boundary = "mandara-acquisition-test";
     let mut body = String::new();
     for (name, value) in fields {
         body.push_str(&format!(
@@ -172,12 +172,13 @@ async fn refresh_requires_a_metadata_source_not_a_plugin_file() {
     let f = Fixture::with_plugin(true).await;
     let token = f.token("user", Role::User);
     f.sql(
-        "INSERT INTO books (id, title, created_by, meta_source, meta_external_id) VALUES
-            ('metadata', '旧书名', 'user', 'fixture', 'hello-1'),
-            ('manual', '手动书名', 'user', NULL, NULL);
-         INSERT INTO book_files (id, book_id, source, external_id, owner_id, content_mode, visibility)
-            VALUES ('file', 'manual', 'fixture', 'hello-content-1', 'user', 'chapters', 'public');",
-    ).await;
+        "INSERT INTO books (id, title, meta_source, meta_external_id) VALUES
+            ('metadata', '旧书名', 'fixture', 'hello-1'),
+            ('manual', '手动书名', NULL, NULL);
+         INSERT INTO book_files (id, book_id, source, external_id, content_mode)
+            VALUES ('file', 'manual', 'fixture', 'hello-content-1', 'chapters');",
+    )
+    .await;
 
     for (id, has_source, status) in [
         ("metadata", true, StatusCode::OK),
@@ -334,15 +335,15 @@ async fn series_alone_protects_an_unloaded_plugin_until_removed() {
 #[tokio::test]
 async fn file_attachment_uses_the_shared_multipart_extractor() {
     let f = Fixture::new().await;
-    f.sql("INSERT INTO books(id,title,created_by) VALUES('book','书籍','user');")
+    f.sql("INSERT INTO books(id,title) VALUES('book','书籍');")
         .await;
     let token = f.token("user", Role::User);
     let uri = "/api/books/book/files";
     for (field, value, error) in [
         (
             "visibility",
-            "invalid",
-            "visibility must be 'public' or 'private'",
+            "private",
+            "visibility is no longer supported; all uploads are shared",
         ),
         ("ext", "[]", "invalid JSON"),
         ("ext", "{", "invalid JSON"),
@@ -357,57 +358,30 @@ async fn file_attachment_uses_the_shared_multipart_extractor() {
     assert_eq!(response.status(), StatusCode::CREATED);
     let file = response_json(response).await;
     assert_eq!(file["book_id"], "book");
-    assert_eq!(file["visibility"], "private");
     assert_eq!(file["label"], "另一版本");
 }
 
 #[tokio::test]
-async fn plugin_content_defaults_public_and_rejects_private_before_writing() {
+async fn readers_can_rename_plugin_content_added_by_another_user() {
     let f = Fixture::with_plugin(true).await;
     f.state
         .plugins()
         .set_config("fixture", json!({"site-name":"示例"}))
         .await
         .unwrap();
-    f.sql("INSERT INTO books(id,title,created_by) VALUES('book','书籍','user');")
+    f.sql("INSERT INTO books(id,title) VALUES('book','书籍');")
         .await;
-    let owner = f.token("user", Role::User);
+    let uploader = f.token("user", Role::User);
     let other = f.token("other", Role::User);
     let fields = [
         ("book_id", "book"),
         ("plugin_source", "fixture"),
         ("plugin_book_id", "hello-content-1"),
     ];
-    let mut private = fields.to_vec();
-    private.push(("visibility", "private"));
-    let response = acquire(&f, &owner, &private, false).await;
-    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        response_json(response).await["error"],
-        "plugin content must be public"
-    );
-    assert!(
-        f.state
-            .library()
-            .files_of_book(
-                "book",
-                &User {
-                    id: "user".into(),
-                    username: "user".into(),
-                    role: Role::Admin,
-                    created_at: Utc::now(),
-                }
-            )
-            .await
-            .unwrap()
-            .is_empty()
-    );
-
-    let response = acquire(&f, &owner, &fields, false).await;
+    let response = acquire(&f, &uploader, &fields, false).await;
     assert_eq!(response.status(), StatusCode::CREATED);
     let body = response_json(response).await;
     let file = &body["books"][0]["files"][0];
-    assert_eq!(file["visibility"], "public");
     let id = file["id"].as_str().unwrap();
     let uri = format!("/api/files/{id}");
     assert_eq!(
@@ -416,61 +390,92 @@ async fn plugin_content_defaults_public_and_rejects_private_before_writing() {
             .status(),
         StatusCode::OK
     );
-    // Owners and administrators cannot hide plugin content or partly apply a patch.
-    for token in [&owner, &f.token("admin", Role::Admin)] {
-        let response = request(
-            f.app(),
-            "PATCH",
-            &uri,
-            Some(token),
-            r#"{"visibility":"private","label":"不应保存"}"#,
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        let unchanged = f.state.library().get_file(id).await.unwrap().unwrap();
-        assert_eq!(unchanged.visibility, mandara_core::Visibility::Public);
-        assert_ne!(unchanged.label, "不应保存");
-    }
-    assert_eq!(
-        request(f.app(), "PATCH", &uri, Some(&other), r#"{"label":"他人"}"#)
-            .await
-            .status(),
-        StatusCode::FORBIDDEN
-    );
     let response = request(
         f.app(),
         "PATCH",
         &uri,
-        Some(&owner),
-        r#"{"visibility":"public","label":"公开版本"}"#,
+        Some(&other),
+        r#"{"label":"校对版"}"#,
     )
     .await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response_json(response).await["label"], "公开版本");
-
-    // A parsed plugin EPUB is still plugin content, not a local upload.
-    f.sql("UPDATE book_files SET format='epub',content_mode='file';")
-        .await;
-    assert_eq!(
-        request(
-            f.app(),
-            "PATCH",
-            &uri,
-            Some(&owner),
-            r#"{"visibility":"private"}"#
-        )
-        .await
-        .status(),
-        StatusCode::BAD_REQUEST
-    );
+    assert_eq!(response_json(response).await["label"], "校对版");
 }
 
 #[tokio::test]
-async fn uploads_use_local_metadata_and_keep_private_default() {
-    let f = Fixture::with_plugin(true).await;
-    let owner = f.token("user", Role::User);
+async fn another_reader_can_organize_and_delete_empty_library_entries() {
+    let f = Fixture::new().await;
+    let first = f.token("user", Role::User);
     let other = f.token("other", Role::User);
-    let response = acquire(&f, &owner, &[], true).await;
+    let response = acquire(
+        &f,
+        &first,
+        &[("metadata_only", "1"), ("title", "第一卷")],
+        false,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let result = response_json(response).await;
+    let book = &result["books"][0]["book"];
+    assert!(book.get("created_by").is_none());
+    let id = book["id"].as_str().unwrap();
+    let response = request(
+        f.app(),
+        "POST",
+        "/api/series",
+        Some(&first),
+        r#"{"title":"示例系列"}"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let series = response_json(response).await;
+    assert!(series.get("created_by").is_none());
+    let series_uri = format!("/api/series/{}", series["id"].as_str().unwrap());
+    let book_uri = format!("/api/books/{id}");
+    for uri in [&book_uri, &series_uri] {
+        assert_eq!(
+            request(f.app(), "GET", uri, None, "").await.status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            request(f.app(), "GET", uri, Some(&other), "")
+                .await
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            request(f.app(), "PATCH", uri, Some(&other), r#"{"title":"新标题"}"#)
+                .await
+                .status(),
+            StatusCode::OK
+        );
+    }
+    let response = request(
+        f.app(),
+        "PUT",
+        &format!("{series_uri}/members"),
+        Some(&other),
+        &json!({"book_ids":[id]}).to_string(),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response_json(response).await["books"][0]["book"]["id"], id);
+    for uri in [&series_uri, &book_uri] {
+        assert_eq!(
+            request(f.app(), "DELETE", uri, Some(&other), "")
+                .await
+                .status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+}
+
+#[tokio::test]
+async fn uploads_use_local_metadata_and_are_shared_with_other_readers() {
+    let f = Fixture::with_plugin(true).await;
+    let uploader = f.token("user", Role::User);
+    let other = f.token("other", Role::User);
+    let response = acquire(&f, &uploader, &[], true).await;
     let status = response.status();
     let body = response_json(response).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
@@ -484,30 +489,27 @@ async fn uploads_use_local_metadata_and_keep_private_default() {
     assert_eq!(metadata_source, None);
     let file = &body["books"][0]["files"][0];
     assert_eq!(file["source"], "local");
-    assert_eq!(file["visibility"], "private");
+    assert!(file.get("visibility").is_none() && file.get("owner_id").is_none());
     let uri = format!("/api/files/{}", file["id"].as_str().unwrap());
     assert_eq!(
         request(f.app(), "GET", &uri, Some(&other), "")
             .await
             .status(),
-        StatusCode::FORBIDDEN
+        StatusCode::OK
     );
-    for visibility in ["public", "private"] {
-        let response = request(
-            f.app(),
-            "PATCH",
-            &uri,
-            Some(&owner),
-            &json!({"visibility":visibility}).to_string(),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(response_json(response).await["visibility"], visibility);
-    }
-    let response = acquire(&f, &owner, &[("visibility", "public")], true).await;
-    assert_eq!(response.status(), StatusCode::CREATED);
+    let share = request(
+        f.app(),
+        "POST",
+        &format!("{uri}/shares"),
+        Some(&other),
+        "{}",
+    )
+    .await;
+    assert_eq!(share.status(), StatusCode::CREATED);
     assert_eq!(
-        response_json(response).await["books"][0]["files"][0]["visibility"],
-        "public"
+        request(f.app(), "DELETE", &uri, Some(&other), "")
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
     );
 }
