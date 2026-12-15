@@ -88,7 +88,7 @@ fn split_chapters(text: &str, filename: &str) -> (String, Vec<ParsedChapter>) {
     let mut body = String::new();
     for line in text.lines() {
         let trimmed = line.trim();
-        if is_heading(trimmed) && char_count(trimmed) <= 60 {
+        if is_heading(trimmed) {
             // Preserve empty titled chapters, but not a blank preamble.
             if heading.is_some() || !body.trim().is_empty() {
                 chapters.push(ParsedChapter {
@@ -110,10 +110,6 @@ fn split_chapters(text: &str, filename: &str) -> (String, Vec<ParsedChapter>) {
         content: htmlize::text_to_html(&body),
     });
     (title, chapters)
-}
-
-fn char_count(s: &str) -> usize {
-    s.chars().count()
 }
 
 /// Heuristic for "does this line look like a chapter heading?"
@@ -186,6 +182,17 @@ mod tests {
         assert_eq!(chapters[0].content, "<p>正文一<br/>正文二</p>\n");
         assert_eq!(chapters[1].title, "第十二章 结束");
         assert_eq!(chapters[1].content, "<p>正文三</p>\n");
+    }
+
+    #[test]
+    fn long_headings_start_chapters_and_survive_in_the_toc() {
+        let heading = format!("第二章 {}", "漫长的旅途".repeat(20));
+        let text = format!("第一章 出发\n正文一\n{heading}\n正文二");
+        let book = parse(text.as_bytes(), "旅途.txt").unwrap();
+        assert_eq!(book.chapters.len(), 2);
+        assert_eq!(book.chapters[1].title, heading);
+        assert_eq!(book.toc[1].title, heading);
+        assert_eq!(book.chapters[1].content, "<p>正文二</p>\n");
     }
 
     #[test]
