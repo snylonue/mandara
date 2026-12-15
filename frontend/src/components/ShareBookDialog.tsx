@@ -54,7 +54,7 @@ export function ShareBookDialog({ files, initialFileId, onClose, onCreated }: {
       {error && <p className="error" role="alert">{error}</p>}
       <div className="detail-actions">
         <button className="btn" disabled={busy} onClick={onClose}>{t("library.cancel")}</button>
-        <button className="btn primary" disabled={busy || selected.length === 0 || selected.length > 100} onClick={() => void create()}>
+        <button className="btn primary" disabled={busy || selected.length === 0} onClick={() => void create()}>
           {busy ? t("share.creating") : t("share.createLink")}
         </button>
       </div>

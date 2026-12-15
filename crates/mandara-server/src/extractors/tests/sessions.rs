@@ -230,7 +230,7 @@ async fn shared_files_do_not_grant_access_to_another_users_sessions() {
             "/api/sessions".into(),
             &token,
             json!({"label":"长".repeat(65)}),
-            StatusCode::BAD_REQUEST,
+            StatusCode::CREATED,
         ),
     ] {
         assert_eq!(

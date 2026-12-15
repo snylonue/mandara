@@ -121,6 +121,24 @@ async fn selected_versions_are_public_but_unselected_content_never_leaks() {
 }
 
 #[tokio::test]
+async fn book_shares_can_include_more_than_a_hundred_files() {
+    let f = fixture().await;
+    f.sql(
+        "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 100)
+           INSERT INTO book_files (id,book_id,source,external_id,format)
+           SELECT 'file-' || i,'book','local','file-' || i,'txt' FROM n;",
+    )
+    .await;
+    let mut ids = vec!["a".to_owned()];
+    ids.extend((1..=100).map(|i| format!("file-{i}")));
+    let token = create(&f, json!({"file_ids":ids})).await;
+    let view =
+        response_json(request(f.app(), "GET", &format!("/api/shares/{token}"), None, "").await)
+            .await;
+    assert_eq!(view["files"].as_array().unwrap().len(), ids.len());
+}
+
+#[tokio::test]
 async fn selection_checks_every_file_and_rejects_invalid_sets_without_creating_links() {
     let f = fixture().await;
     let token = f.token("user", Role::User);

@@ -71,8 +71,8 @@ pub async fn create_session(
 ) -> Result<impl IntoResponse, ApiError> {
     let label = req.label.unwrap_or_else(|| "default".into());
     let label = label.trim();
-    if label.is_empty() || label.chars().count() > 64 {
-        return Err(ApiError::bad_request("label must contain 1 to 64 chars"));
+    if label.is_empty() {
+        return Err(ApiError::bad_request("label must not be blank"));
     }
     let mut conn = st.diesel_db.get().await?;
     diesel::insert_into(reading_sessions::table)

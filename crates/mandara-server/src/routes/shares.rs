@@ -96,14 +96,12 @@ pub async fn create_share(
     let kind = req.kind.unwrap_or(ShareKind::Book);
     let file_ids = req.file_ids.unwrap_or_else(|| vec![file_id.clone()]);
     let unique: std::collections::HashSet<_> = file_ids.iter().collect();
-    if file_ids.is_empty()
-        || file_ids.len() > 100
-        || unique.len() != file_ids.len()
-        || !file_ids.contains(&file_id)
+    if unique.len() != file_ids.len()
+        || !unique.contains(&file_id)
         || (kind == ShareKind::Session && file_ids.len() != 1)
     {
         return Err(ApiError::bad_request(
-            "select 1..100 distinct files including the default file; session shares allow one file",
+            "select distinct files including the default file; session shares allow one file",
         ));
     }
     for id in file_ids.iter().filter(|id| **id != file_id) {

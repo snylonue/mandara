@@ -49,7 +49,6 @@ function AuthForm({ mode }: { mode: "login" | "register" }) {
             onChange={(e) => setUsername(e.target.value)}
             autoComplete="username"
             required
-            minLength={3}
           />
         </label>
         <label>

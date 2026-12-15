@@ -131,16 +131,14 @@ pub async fn me(AuthenticatedUser(user): AuthenticatedUser) -> Result<impl IntoR
     Ok(Json(user))
 }
 
-/// A username validated at construction (`3..=32` chars, letters/digits/`_`/`-`
-/// only). The validation result is carried in the type, so a `Username` can
-/// only ever hold a rule-valid value.
+/// A nonempty username containing only ASCII letters, digits, `_` and `-`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Username(String);
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum UsernameError {
-    #[error("username must be 3-32 characters")]
-    Length,
+    #[error("username must not be empty")]
+    Empty,
     #[error("username may only contain letters, digits, '_' and '-'")]
     Characters,
 }
@@ -149,9 +147,8 @@ impl std::str::FromStr for Username {
     type Err = UsernameError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let len = s.chars().count();
-        if !(3..=32).contains(&len) {
-            return Err(UsernameError::Length);
+        if s.is_empty() {
+            return Err(UsernameError::Empty);
         }
         if !s
             .chars()
@@ -172,5 +169,20 @@ impl AsRef<str> for Username {
 impl std::fmt::Display for Username {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(&self.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn username_validates_characters_without_length_bounds() {
+        for name in ["a", "_-", &"x".repeat(128)] {
+            assert_eq!(name.parse::<Username>().unwrap().as_ref(), name);
+        }
+        for invalid in ["", "a b", "a@b"] {
+            assert!(invalid.parse::<Username>().is_err());
+        }
     }
 }
