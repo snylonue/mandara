@@ -1,0 +1,258 @@
+use super::*;
+use crate::test_support::tempdir;
+use diesel_async::SimpleAsyncConnection;
+
+async fn fixture() -> (tempfile::TempDir, DieselDb) {
+    let dir = tempdir("mandara-state-");
+    crate::db::run_migrations(&dir.path().join("test.db"))
+        .await
+        .unwrap();
+    let db = crate::db::connect_diesel(&dir.path().join("test.db")).unwrap();
+    db.get().await.unwrap().batch_execute(
+        "INSERT INTO sources (id, kind, wasm_file) VALUES ('first','plugin','hello.wasm'), ('second','plugin','hello.wasm');",
+    ).await.unwrap();
+    (dir, db)
+}
+
+#[tokio::test]
+async fn state_is_binary_scoped_and_durable() {
+    let (dir, db) = fixture().await;
+    let first = DbPluginState::new(db.clone(), "first".into());
+    let second = DbPluginState::new(db.clone(), "second".into());
+    assert_eq!(first.get("目录").await.unwrap(), None);
+    first.set("目录", &[0, 255, 128]).await.unwrap();
+    assert_eq!(first.get("目录").await.unwrap(), Some(vec![0, 255, 128]));
+    assert_eq!(second.get("目录").await.unwrap(), None);
+    second.set("目录", &[]).await.unwrap();
+    assert_eq!(second.get("目录").await.unwrap(), Some(vec![]));
+    first.set("目录", &[254, 0]).await.unwrap();
+    for key in [String::new(), "目录".repeat(1024)] {
+        first.set(&key, &[42]).await.unwrap();
+        assert_eq!(first.get(&key).await.unwrap(), Some(vec![42]));
+        assert!(first.delete(&key).await.unwrap());
+    }
+    drop(db);
+    // A new pool and state handle simulate opening the persisted DB again.
+    let db = crate::db::connect_diesel(&dir.path().join("test.db")).unwrap();
+    let first = DbPluginState::new(db.clone(), "first".into());
+    let second = DbPluginState::new(db.clone(), "second".into());
+    assert_eq!(first.get("目录").await.unwrap(), Some(vec![254, 0]));
+    assert_eq!(second.get("目录").await.unwrap(), Some(vec![]));
+    assert!(first.delete("目录").await.unwrap());
+    assert!(!first.delete("目录").await.unwrap());
+    assert_eq!(first.get("目录").await.unwrap(), None);
+    drop(db);
+}
+
+#[tokio::test]
+async fn state_accepts_large_values_and_many_entries() {
+    let (_dir, db) = fixture().await;
+    let state = DbPluginState::new(db.clone(), "first".into());
+    db.get()
+        .await
+        .unwrap()
+        .batch_execute(
+            "WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i < 4096)
+             INSERT INTO plugin_state SELECT 'first', 'key:' || i, zeroblob(4096) FROM n;",
+        )
+        .await
+        .unwrap();
+    let bytes = vec![42; 256 * 1024 + 1];
+    state.set("extra", &bytes).await.unwrap();
+    assert_eq!(state.get("extra").await.unwrap(), Some(bytes));
+}
+
+struct NoImages;
+#[async_trait::async_trait]
+impl mandara_plugin::ImageStore for NoImages {
+    async fn store_image(
+        &self,
+        _: Vec<u8>,
+        _: String,
+    ) -> Result<String, mandara_plugin::ImageStoreError> {
+        panic!("state test does not store images")
+    }
+}
+
+async fn service(db: &DieselDb) -> super::super::plugins::PluginRegistry {
+    let runtime = Arc::new(
+        mandara_plugin::PluginRuntime::new(
+            mandara_plugin::FetchPolicy::default(),
+            Arc::new(NoImages),
+        )
+        .unwrap(),
+    );
+    let wasm = runtime
+        .compile(
+            "hello.wasm",
+            include_bytes!("../../../../mandara-plugin/tests/fixtures/hello.wasm"),
+        )
+        .unwrap();
+    // A valid component with no Mandara exports fails introspection.
+    let incompatible = runtime
+        .compile("incompatible.wasm", b"(component)")
+        .unwrap();
+    super::super::plugins::PluginRegistry::load(db, runtime, vec![wasm, incompatible])
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn registration_inserts_the_final_name_without_a_follow_up_write() {
+    use crate::schema::sources;
+    use crate::service::plugins::InstanceMetadata;
+
+    let (_dir, db) = fixture().await;
+    let registry = service(&db).await;
+    let plugins = registry.service(&db);
+    db.get()
+        .await
+        .unwrap()
+        .batch_execute(
+            "CREATE TRIGGER reject_blank_name BEFORE INSERT ON sources WHEN NEW.name = ''
+             BEGIN SELECT RAISE(ABORT, 'blank name'); END;
+             CREATE TRIGGER reject_rename BEFORE UPDATE OF name ON sources
+             BEGIN SELECT RAISE(ABORT, 'unexpected rename'); END;",
+        )
+        .await
+        .unwrap();
+    for (file, requested, expected) in [
+        ("hello.wasm", None, "hello"),
+        ("hello.wasm", Some("   "), "hello"),
+        ("hello.wasm", Some(" 自定义 "), "自定义"),
+        ("incompatible.wasm", None, "incompatible.wasm"),
+        ("incompatible.wasm", Some("保留名称"), "保留名称"),
+    ] {
+        let info = plugins.register(file, requested).await.unwrap();
+        assert_eq!(info.name, expected);
+        assert_eq!(
+            matches!(info.metadata, InstanceMetadata::Loaded { .. }),
+            file == "hello.wasm"
+        );
+        let stored = sources::table
+            .find(&info.id)
+            .select(sources::name)
+            .first::<String>(&mut db.get().await.unwrap())
+            .await
+            .unwrap();
+        assert_eq!(stored, expected);
+    }
+    assert_eq!(
+        plugin_state::table
+            .count()
+            .get_result::<i64>(&mut db.get().await.unwrap())
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn introspection_is_independent_of_instance_state() {
+    let (_dir, db) = fixture().await;
+    let registry = service(&db).await;
+    let plugins = registry.service(&db);
+    let first = DbPluginState::new(db.clone(), "first".into());
+    first.set("demo:name", b"not a plugin name").await.unwrap();
+    first.set("demo:no-default", &[]).await.unwrap();
+    for info in plugins.infos().await.unwrap() {
+        assert!(matches!(info.metadata,
+            super::super::plugins::InstanceMetadata::Loaded { name, .. } if name == "hello"
+        ));
+    }
+    let (fields, config) = plugins.config_schema("first").await.unwrap();
+    assert_eq!(config, serde_json::json!({}));
+    assert!(fields[0].required);
+    assert_eq!(fields[0].default.as_deref(), Some("Mandara 示例库"));
+    plugins
+        .set_config("first", serde_json::json!({"site-name": "测试站点"}))
+        .await
+        .unwrap();
+    let book = plugins.get_book("first", "hello-1").await.unwrap().unwrap();
+    assert!(book.title.contains("测试站点"));
+    assert_eq!(first.get("demo:metadata-called").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn service_binds_instance_state_and_unregister_cascades() {
+    let (_dir, db) = fixture().await;
+    let registry = service(&db).await;
+    let plugins = registry.service(&db);
+    assert_eq!(
+        plugins
+            .get_chapter("first", "state:key", 1)
+            .await
+            .unwrap()
+            .unwrap()
+            .content,
+        "Ok(())"
+    );
+    assert_eq!(
+        plugins
+            .get_chapter("second", "state:key", 0)
+            .await
+            .unwrap()
+            .unwrap()
+            .content,
+        "Ok(None)"
+    );
+    let expected = plugins
+        .get_chapter("first", "state:key", 0)
+        .await
+        .unwrap()
+        .unwrap()
+        .content;
+    assert!(expected.starts_with("Ok(Some("));
+    plugins
+        .set_config("first", serde_json::json!({"site-name":"新的配置"}))
+        .await
+        .unwrap();
+    plugins.set_enabled("first", false).await.unwrap();
+    assert_eq!(
+        plugins
+            .get_chapter("first", "state:key", 0)
+            .await
+            .unwrap()
+            .unwrap()
+            .content,
+        expected
+    );
+    // Loading a replacement compiled component keeps the instance namespace.
+    let registry = service(&db).await;
+    let plugins = registry.service(&db);
+    assert_eq!(
+        plugins
+            .get_chapter("first", "state:key", 0)
+            .await
+            .unwrap()
+            .unwrap()
+            .content,
+        expected
+    );
+    let stale = DbPluginState::new(db.clone(), "first".into());
+    plugins.unregister("first").await.unwrap();
+    assert_eq!(stale.get("key").await.unwrap(), None);
+    assert!(stale.set("key", &[1]).await.is_err());
+    assert_eq!(
+        plugin_state::table
+            .filter(plugin_state::instance_id.eq("first"))
+            .count()
+            .get_result::<i64>(&mut db.get().await.unwrap())
+            .await
+            .unwrap(),
+        0
+    );
+    let replacement = plugins.register("hello.wasm", Some("first")).await.unwrap();
+    assert_ne!(replacement.id, "first");
+    assert!(stale.set("key", &[1]).await.is_err());
+    assert_eq!(
+        plugins
+            .get_chapter(&replacement.id, "state:key", 0)
+            .await
+            .unwrap()
+            .unwrap()
+            .content,
+        "Ok(None)"
+    );
+    drop(db);
+}
