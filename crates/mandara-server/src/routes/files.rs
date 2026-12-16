@@ -29,12 +29,11 @@ pub async fn get_file(
 ) -> Result<impl IntoResponse, ApiError> {
     let library = st.library();
     let file = library.load_file(&id).await?;
-    let chapters = library.chapter_titles(&file.id).await?;
+    let (chapters, toc) = library.chapter_directory(&file).await?;
     let book = library
         .get_book(&file.book_id)
         .await?
         .ok_or_else(|| ApiError::not_found("book"))?;
-    let toc = library.file_toc(&file.id).await?;
     Ok(Json(FileDetail {
         file,
         book,

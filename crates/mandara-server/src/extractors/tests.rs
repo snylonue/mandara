@@ -796,6 +796,29 @@ async fn chapter_detail_endpoints_return_only_stored_directories() {
     }
 }
 
+/// File-mode content uses its stored navigation tree, not a reconstruction from titles.
+#[tokio::test]
+async fn file_directory_keeps_authored_navigation_separate_from_chapters() {
+    let fixture = Fixture::new().await;
+    fixture.sql(r#"INSERT INTO books (id, title) VALUES ('book', '示例');
+        INSERT INTO book_files (id, book_id, source, external_id, format, content_mode, chapter_count, toc)
+        VALUES ('f', 'book', 'local', 'f', 'epub', 'file', 1,
+                '[{"idx":0,"title":"目录标题","frag":"section","children":[]}]');
+        INSERT INTO chapters (file_id, idx, title, content) VALUES ('f', 0, '章节标题', '正文');"#).await;
+    let library = fixture.state.library();
+    let file = library.load_file("f").await.unwrap();
+    let (chapters, toc) = library.chapter_directory(&file).await.unwrap();
+    assert_eq!(chapters[0].title, "章节标题");
+    assert_eq!(toc[0].title, "目录标题");
+    assert_eq!(toc[0].frag.as_deref(), Some("section"));
+    fixture
+        .sql("UPDATE book_files SET toc = 'invalid' WHERE id = 'f';")
+        .await;
+    let (chapters, toc) = library.chapter_directory(&file).await.unwrap();
+    assert_eq!(chapters.len(), 1);
+    assert!(toc.is_empty());
+}
+
 /// A normal chapter GET reports a missing body instead of starting a provider download.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn chapter_read_endpoints_do_not_download_missing_bodies() {

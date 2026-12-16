@@ -1824,31 +1824,36 @@ impl<'resources> Library<'resources> {
         Ok(rows)
     }
 
-    /// The file's hierarchical TOC. Files stored without one (plugin
-    /// books, legacy uploads) get a flat tree synthesized from the chapter
-    /// title rows.
-    pub async fn file_toc(&self, file_id: &str) -> Result<Vec<TocNode>, ApiError> {
-        let raw: String = schema::book_files::table
-            .find(file_id)
-            .select(schema::book_files::toc)
-            .first(&mut self.diesel_db.get().await?)
-            .await?;
-        if !raw.trim().is_empty()
-            && let Ok(toc) = serde_json::from_str::<Vec<TocNode>>(&raw)
-        {
-            return Ok(toc);
-        }
-        Ok(self
-            .chapter_titles(file_id)
-            .await?
-            .into_iter()
-            .map(|chapter| TocNode {
-                title: chapter.title,
-                idx: Some(chapter.idx),
-                frag: None,
-                children: Vec::new(),
-            })
-            .collect())
+    /// Chapter providers declare a flat directory. File providers store the parsed TOC.
+    pub async fn chapter_directory(
+        &self,
+        file: &FileMeta,
+    ) -> Result<(Vec<ChapterMeta>, Vec<TocNode>), ApiError> {
+        let chapters = self.chapter_titles(&file.id).await?;
+        let toc = match file.content_mode {
+            ContentMode::Chapters => chapters
+                .iter()
+                .map(|chapter| TocNode {
+                    title: chapter.title.clone(),
+                    idx: Some(chapter.idx),
+                    frag: None,
+                    children: Vec::new(),
+                })
+                .collect(),
+            ContentMode::File => {
+                let raw: String = schema::book_files::table
+                    .find(&file.id)
+                    .select(schema::book_files::toc)
+                    .first(&mut self.diesel_db.get().await?)
+                    .await?;
+                // A damaged navigation tree must not block access to the chapters.
+                serde_json::from_str(&raw).unwrap_or_else(|error| {
+                    tracing::warn!(file_id = %file.id, %error, "invalid stored table of contents");
+                    Vec::new()
+                })
+            }
+        };
+        Ok((chapters, toc))
     }
 
     /// Read only persisted content; never contact the source or wait for a download.

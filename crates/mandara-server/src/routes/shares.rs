@@ -367,8 +367,7 @@ pub async fn share_book(
         .get_book(&file.book_id)
         .await?
         .ok_or_else(|| ApiError::not_found("book"))?;
-    let chapters = st.library().chapter_titles(&file.id).await?;
-    let toc = st.library().file_toc(&file.id).await?;
+    let (chapters, toc) = st.library().chapter_directory(&file).await?;
     Ok(Json(ShareBookResponse {
         book: book.into(),
         file: file.into(),
