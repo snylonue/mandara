@@ -50,6 +50,8 @@ fn in_chapter_wire_format() {
     assert!(serde_json::from_str::<InChapter>("0.5").is_err());
     assert!(serde_json::from_str::<InChapter>(r#"{"nope":1}"#).is_err());
 
+    assert!(serde_json::from_str::<Position>(r#"{"chapter_idx":3}"#).is_err());
+    assert!(serde_json::from_str::<Position>(r#"{"in_chapter":{"fraction":0.25}}"#).is_err());
     let pos: Position = serde_json::from_str(r#"{"chapter_idx":3,"in_chapter":{"fraction":0.25}}"#)
         .expect("position accepted");
     assert_eq!(pos.chapter_idx, 3);

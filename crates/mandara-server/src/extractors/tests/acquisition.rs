@@ -156,6 +156,28 @@ async fn plugin_metadata_requires_explicit_metadata_fields() {
     }
 }
 
+/// Omitting the configuration must not silently reset a plugin to its defaults.
+#[tokio::test]
+async fn plugin_updates_require_an_explicit_config() {
+    let f = Fixture::with_plugin(true).await;
+    let admin = f.token("admin", Role::Admin);
+    let response = request(
+        f.app(),
+        "PUT",
+        "/api/plugins/fixture/config",
+        Some(&admin),
+        "{}",
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        response_json(response).await["error"]
+            .as_str()
+            .unwrap()
+            .contains("config")
+    );
+}
+
 /// An empty library still has a permanent local source that cannot be managed as a plugin.
 #[tokio::test]
 async fn local_is_permanent_and_not_a_plugin_even_in_an_empty_library() {
@@ -175,7 +197,7 @@ async fn local_is_permanent_and_not_a_plugin_even_in_an_empty_library() {
             r#"{"enabled":false}"#,
         ),
         ("GET", "/api/plugins/local/config-schema", ""),
-        ("PUT", "/api/plugins/local/config", "{}"),
+        ("PUT", "/api/plugins/local/config", r#"{"config":{}}"#),
         ("DELETE", "/api/plugins/instances/local", ""),
     ] {
         assert_eq!(

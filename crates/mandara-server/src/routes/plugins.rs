@@ -46,10 +46,6 @@ pub struct RegisterInstance {
     pub wasm_file: String,
 }
 
-fn default_config() -> serde_json::Value {
-    serde_json::json!({})
-}
-
 pub async fn register_instance(
     AdminUser(_admin): AdminUser,
     State(st): State<St>,
@@ -120,7 +116,6 @@ pub async fn plugin_config_schema(
 
 #[derive(Deserialize)]
 pub struct PutConfig {
-    #[serde(default = "default_config")]
     pub config: serde_json::Value,
 }
 
@@ -128,8 +123,9 @@ pub async fn put_plugin_config(
     AdminUser(_admin): AdminUser,
     State(st): State<St>,
     Path(id): Path<String>,
-    Json(req): Json<PutConfig>,
+    body: Result<Json<PutConfig>, axum::extract::rejection::JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let Json(req) = body.map_err(ApiError::JsonRejection)?;
     let info = st.plugins().set_config(&id, req.config).await?;
     Ok(Json(info))
 }

@@ -1832,6 +1832,8 @@ export interface operations {
             };
             400: components["responses"]["ValidationError"];
             404: components["responses"]["NotFound"];
+            /** @description The JSON request must include the config field */
+            422: components["responses"]["Error"];
         };
     };
     listPluginContent: {

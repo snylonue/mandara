@@ -326,7 +326,6 @@ pub struct TocNode {
     /// Leading fragment of the source href (`file.html#section`), when
     /// this entry points into the middle of its chapter. The web reader
     /// scrolls to the element with that id after loading the chapter.
-    #[serde(default)]
     pub frag: Option<String>,
     pub children: Vec<TocNode>,
 }
@@ -339,17 +338,6 @@ pub struct Chapter {
     pub idx: u32,
     pub title: String,
     pub content: String,
-}
-
-impl ShareKind {
-    /// The share view mode implied by the kind (`"read"` for file shares,
-    /// `"progress"` for session shares).
-    pub fn mode(self) -> &'static str {
-        match self {
-            ShareKind::Book => "read",
-            ShareKind::Session => "progress",
-        }
-    }
 }
 
 impl AsRef<str> for ShareKind {
@@ -443,7 +431,6 @@ impl Default for InChapter {
 /// `chapter_idx` selects the chapter; `in_chapter` is the progress inside
 /// it (scroll fraction or character offset — see [`InChapter`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
 pub struct Position {
     pub chapter_idx: u32,
     pub in_chapter: InChapter,
