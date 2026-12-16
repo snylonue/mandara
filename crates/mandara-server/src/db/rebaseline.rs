@@ -1,4 +1,10 @@
-//! One-time handoff from the pre-squash SQLx history to baseline 0034.
+//! TEMPORARY(0034): one-time handoff for libraries at 0032 or 0033.
+//!
+//! Retire once every deployed database records a successful 0034 in
+//! `_sqlx_migrations` and direct upgrades from 0032/0033 are no longer needed.
+//! Remove this module and its tests, restore the direct `migrator.run` call in
+//! `run_migrations`, and update the README upgrade instructions. Keep the
+//! 0034 baseline SQL and its restart test.
 
 use anyhow::ensure;
 use sqlx::{Connection, Executor, SqliteConnection, migrate::Migrator};
