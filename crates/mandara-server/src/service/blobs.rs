@@ -18,10 +18,6 @@ impl BlobStore {
         Self { root }
     }
 
-    pub(super) fn root(&self) -> &Path {
-        &self.root
-    }
-
     fn path(&self, digest: &Sha256Digest) -> PathBuf {
         let hex = digest.as_str();
         self.root.join(&hex[..2]).join(hex)
@@ -40,34 +36,6 @@ impl BlobStore {
         let digest = sha256_digest(bytes);
         self.publish(&digest, bytes).await?;
         Ok(digest)
-    }
-
-    /// Copy a legacy file only if it matches the digest already in SQLite.
-    pub(super) async fn import(&self, legacy: &Path, digest: &Sha256Digest) -> anyhow::Result<()> {
-        let bytes = tokio::fs::read(legacy)
-            .await
-            .with_context(|| format!("read legacy file {}", legacy.display()))?;
-        anyhow::ensure!(
-            &sha256_digest(&bytes) == digest,
-            "legacy file {} does not match digest {digest}",
-            legacy.display()
-        );
-        self.import_bytes(digest, &bytes).await
-    }
-
-    /// Persist verified bytes before removing their legacy copy. Check an
-    /// existing object too, so it cannot mask damage during an upgrade.
-    pub(super) async fn import_bytes(
-        &self,
-        digest: &Sha256Digest,
-        bytes: &[u8],
-    ) -> anyhow::Result<()> {
-        if let Some(existing) = self.get(digest).await? {
-            anyhow::ensure!(existing == bytes, "object {digest} is corrupt");
-            sync_object_path(&self.path(digest)).await
-        } else {
-            self.publish(digest, bytes).await
-        }
     }
 
     async fn publish(&self, digest: &Sha256Digest, bytes: &[u8]) -> anyhow::Result<()> {

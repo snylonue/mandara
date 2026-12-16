@@ -60,9 +60,6 @@ async fn main() -> anyhow::Result<()> {
     let diesel_db = db::connect_diesel(&cfg.db)?;
 
     let blobs = BlobStore::new(data_dir.join("files"));
-    service::blob_migration::migrate(&diesel_db, &blobs)
-        .await
-        .context("migrate legacy binary content")?;
     let images = service::images::DbImageStore::new(diesel_db.clone(), blobs.clone());
 
     // One-shot upgrade migration (`--reparse-originals`): re-parse every

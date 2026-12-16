@@ -1,10 +1,59 @@
 use super::*;
 use crate::test_support::tempdir;
+use sqlx::{Connection as _, Executor as _, SqliteConnection};
 
 mod original_metadata;
 mod plugin_instance_names;
 mod plugin_visibility;
 mod source_foreign_keys;
+
+async fn open(path: &Path) -> SqliteConnection {
+    SqliteConnection::connect_with(
+        &SqliteConnectOptions::new()
+            .filename(path)
+            .create_if_missing(true)
+            .foreign_keys(true),
+    )
+    .await
+    .unwrap()
+}
+
+/// A pending cover must survive an aborted cleanup; an empty staging table can be dropped.
+#[tokio::test]
+async fn cover_cleanup_requires_a_completed_import() {
+    let dir = tempdir("mandara-cover-staging-");
+    let path = dir.path().join("library.db");
+    let mut conn = open(&path).await;
+    sqlx::migrate!("./migrations")
+        .run_to(32, &mut conn)
+        .await
+        .unwrap();
+    conn.execute(
+        "INSERT INTO books(id,title) VALUES ('v','卷');
+                  INSERT INTO legacy_book_covers VALUES ('v',X'FF01');",
+    )
+    .await
+    .unwrap();
+    let error = run_migrations(&path).await.unwrap_err();
+    assert!(format!("{error:#}").contains("finish_cover_import_before_upgrade"));
+    let bytes: Vec<u8> =
+        sqlx::query_scalar("SELECT bytes FROM legacy_book_covers WHERE book_id='v'")
+            .fetch_one(&mut conn)
+            .await
+            .unwrap();
+    assert_eq!(bytes, [0xff, 0x01]);
+    conn.execute("DELETE FROM legacy_book_covers")
+        .await
+        .unwrap();
+    run_migrations(&path).await.unwrap();
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='legacy_book_covers')",
+    )
+    .fetch_one(&mut conn)
+    .await
+    .unwrap();
+    assert!(!exists);
+}
 
 /// Migrating chapter bodies preserves dependent rows and
 /// distinguishes remote gaps from stored blanks.

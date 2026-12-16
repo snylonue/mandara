@@ -1,16 +1,4 @@
 use super::*;
-use sqlx::{Connection as _, Executor as _, SqliteConnection};
-
-async fn open(path: &Path) -> SqliteConnection {
-    SqliteConnection::connect_with(
-        &SqliteConnectOptions::new()
-            .filename(path)
-            .create_if_missing(true)
-            .foreign_keys(true),
-    )
-    .await
-    .unwrap()
-}
 
 async fn populated_0029(path: &Path) -> SqliteConnection {
     let mut conn = open(path).await;
@@ -27,7 +15,6 @@ async fn populated_0029(path: &Path) -> SqliteConnection {
         INSERT INTO series(id, title, meta_source, meta_external_id) VALUES ('s', '系列', 'a', 'external-s');
         INSERT INTO books(id, title, meta_source, meta_external_id, series_id, cover_mime, cover_sha256)
             VALUES ('v', '第一卷', 'a', 'external-v', 's', 'image/png', 'cover');
-        INSERT INTO legacy_book_covers VALUES ('v', X'FF01');
         INSERT INTO book_files(id, book_id, source, external_id, label, visibility, chapter_count) VALUES
             ('f', 'v', 'b', 'external-f', '正文', 'public', 2),
             ('l', 'v', 'local', 'l', '校对版', 'private', 0);
@@ -46,11 +33,11 @@ async fn assert_graph(conn: &mut SqliteConnection) {
         SELECT 1 FROM shares h JOIN sessions p ON p.id=h.session_id
         JOIN reading_sessions r ON r.id=p.reading_session_id
         JOIN book_files f ON f.id=p.file_id JOIN books v ON v.id=f.book_id
-        JOIN series s ON s.id=v.series_id JOIN legacy_book_covers c ON c.book_id=v.id
+        JOIN series s ON s.id=v.series_id
         WHERE h.token='t' AND p.id='p' AND p.offset=42 AND p.chapter_idx=1 AND p.position_kind='offset'
           AND r.user_id='u' AND f.source='b' AND f.external_id='external-f'
           AND v.meta_source='a' AND v.meta_external_id='external-v' AND v.cover_sha256='cover'
-          AND s.meta_source='a' AND s.meta_external_id='external-s' AND c.bytes=X'FF01'
+          AND s.meta_source='a' AND s.meta_external_id='external-s'
     ) AND (SELECT count(*) FROM share_files WHERE token='t' AND file_id IN ('f','l'))=2
       AND EXISTS (SELECT 1 FROM chapters WHERE file_id='f' AND idx=0 AND content='已缓存')
       AND EXISTS (SELECT 1 FROM chapters WHERE file_id='f' AND idx=1 AND content IS NULL AND linear=0)
@@ -62,19 +49,9 @@ async fn assert_graph(conn: &mut SqliteConnection) {
     assert!(intact);
 }
 
-fn only_backup(dir: &Path) -> std::path::PathBuf {
-    let backups: Vec<_> = std::fs::read_dir(dir)
-        .unwrap()
-        .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|ext| ext == "bak"))
-        .collect();
-    assert_eq!(backups.len(), 1);
-    backups.into_iter().next().unwrap()
-}
-
-/// The source migration preserves linked library records and avoids duplicate backups on restart.
+/// The source migration preserves linked library records across restarts.
 #[tokio::test]
-async fn upgrade_preserves_the_library_graph_and_backs_up_only_once() {
+async fn upgrade_preserves_the_library_graph() {
     let dir = tempdir("mandara-sources-");
     let path = dir.path().join("library.db");
     populated_0029(&path).await.close().await.unwrap();
@@ -99,12 +76,6 @@ async fn upgrade_preserves_the_library_graph_and_backs_up_only_once() {
         assert!(conn.execute(invalid).await.is_err(), "{invalid}");
     }
     assert_graph(&mut conn).await;
-    let mut backup = open(&only_backup(dir.path())).await;
-    assert_graph(&mut backup).await;
-    backup
-        .execute("SELECT id FROM plugin_instances")
-        .await
-        .unwrap();
 }
 
 /// Report all orphaned source IDs before changing the legacy schema or its contents.
@@ -116,9 +87,6 @@ async fn orphans_report_all_affected_ids_and_leave_0029_untouched() {
     conn.execute("UPDATE book_files SET source='lost-file' WHERE id='f';
                   UPDATE books SET meta_source='lost-book'; UPDATE series SET meta_source='lost-series';").await.unwrap();
     let error = run_migrations(&path).await.unwrap_err();
-    let backup = only_backup(dir.path());
-    run_migrations(&path).await.unwrap_err();
-    assert_eq!(only_backup(dir.path()), backup);
     let message = format!("{error:#}");
     for reference in [
         "book_files:f -> lost-file",
@@ -148,7 +116,6 @@ async fn orphans_report_all_affected_ids_and_leave_0029_untouched() {
     .unwrap();
     run_migrations(&path).await.unwrap();
     assert_graph(&mut conn).await;
-    assert!(backup.exists());
 }
 
 /// A trigger that silently drops copied chapters must cause

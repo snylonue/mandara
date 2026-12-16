@@ -71,14 +71,10 @@ a consistent result across statements.
   `PRAGMA foreign_keys`. This protects persisted references, not cross-process
   synchronization of compiled plugins.
 
-## Upgrade from migration 0029
+## Migration 0030
 
-1. Stop other writers and allow space for a backup, the temporary table copies
-   and SQLite's journal. On startup the server uses `VACUUM INTO` to snapshot
-   an existing database containing `plugin_instances` beside the database as
-   `<database>.pre-0030-<sha256>.bak`. Identical snapshots share a filename
-   across retries. This includes committed WAL data but not external blobs.
-   Protect the backup like the original database.
+1. Stop other writers and back up the database and object store together.
+   Allow space for the temporary table copies and SQLite's journal.
 2. The migration checks every non-local file source, non-null metadata source
    and state owner against registrations, not the Wasm directory. It aborts
    with affected child and source IDs on invalid references. Restore the
