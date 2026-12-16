@@ -18,11 +18,10 @@ fn digest_accepts_only_lowercase_sha256_hex() {
     }
 }
 
-/// Older chapter metadata defaults to linear reading, while an explicit auxiliary flag round-trips.
+/// Chapter metadata requires an explicit reading-order flag.
 #[test]
-fn chapter_metadata_defaults_to_linear() {
-    let meta: ChapterMeta = serde_json::from_str(r#"{"idx":0,"title":"正文"}"#).unwrap();
-    assert!(meta.linear);
+fn chapter_metadata_requires_linear() {
+    assert!(serde_json::from_str::<ChapterMeta>(r#"{"idx":0,"title":"正文"}"#).is_err());
     let aux: ChapterMeta =
         serde_json::from_str(r#"{"idx":1,"title":"注释","linear":false}"#).unwrap();
     assert!(!aux.linear);

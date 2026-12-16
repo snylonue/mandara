@@ -72,7 +72,6 @@ pub fn router(state: St, max_upload_mb: u64, frontend_dir: &Path) -> std::io::Re
             "/api/plugins/{id}/series",
             get(plugins::lookup_series).post(plugins::import_series),
         )
-        .route("/api/plugins/{id}/books", post(plugins::import_book))
         .route(
             "/api/series",
             get(series::list_series).post(series::create_series),

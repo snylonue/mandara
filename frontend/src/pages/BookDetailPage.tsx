@@ -24,6 +24,7 @@ import type {
   AcquireResult,
   BookEntry,
   BookMeta,
+  CreateShare,
   FileMeta,
   ReadingProgress,
   SeriesBrief,
@@ -309,7 +310,7 @@ export function BookDetailPage() {
     try {
       const info = await api<ShareInfo>(`/files/${fileId}/shares`, {
         method: "POST",
-        body: JSON.stringify({ kind, session_id: sessionId }),
+        body: JSON.stringify({ kind, file_ids: [fileId], session_id: sessionId } satisfies CreateShare),
       });
       setShare(info);
     } catch (err) {
@@ -379,7 +380,7 @@ export function BookDetailPage() {
     if (!book) return;
     setExtSaving(true);
     try {
-      const patch = extMergePatch((book.ext ?? {}) as ExtRecord, extDraft);
+      const patch = extMergePatch(book.ext as ExtRecord, extDraft);
       if (patch) {
         await api<BookMeta>(`/books/${book.id}`, {
           method: "PATCH",
@@ -507,7 +508,7 @@ export function BookDetailPage() {
             <button
               className="btn ghost"
               onClick={() => {
-                setExtDraft({ ...(book.ext ?? {}) });
+                setExtDraft({ ...book.ext });
                 setExtOpen(true);
               }}
             >

@@ -129,7 +129,7 @@ async fn global_sessions_keep_file_progress_independent_and_sync_exactly_one_fil
         "POST",
         "/api/files/first/shares",
         &token,
-        json!({"kind":"session", "session_id":synced["id"]}),
+        json!({"kind":"session", "file_ids":["first"], "session_id":synced["id"]}),
     )
     .await;
     let share_uri = format!("/api/shares/{}", share["token"].as_str().unwrap());
@@ -282,7 +282,8 @@ async fn shared_files_do_not_grant_access_to_another_users_sessions() {
     .await;
     assert_eq!(progress.as_array().unwrap().len(), 1);
     assert_eq!(progress[0]["file_id"], "shared");
-    let payload = json!({"kind":"session", "session_id":progress[0]["id"]}).to_string();
+    let payload = json!({"kind":"session", "file_ids":["shared"], "session_id":progress[0]["id"]})
+        .to_string();
     for auth in [&other, &f.token("admin", Role::Admin)] {
         assert_eq!(
             request(

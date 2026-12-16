@@ -356,37 +356,6 @@ impl<'resources> Library<'resources> {
             .try_flatten()
     }
 
-    /// Import exactly one book of a plugin source into the library
-    /// (convenience used by `POST /api/plugins/{id}/books`; equivalent to
-    /// the unified acquisition endpoint with plugin content + new
-    /// metadata).
-    pub async fn import_plugin_book(
-        &self,
-        instance: &str,
-        book_id_in_source: &str,
-    ) -> Result<BookEntry, ApiError> {
-        let outcome = self
-            .acquire_book(
-                AcquireContent::Plugin {
-                    source: instance,
-                    book_id_in_source,
-                },
-                AcquireMetadata::New {
-                    overrides: &MetadataOverrides::default(),
-                },
-                "",
-            )
-            .await?;
-        let AcquireOutcome { book, file, .. } = outcome;
-        file.ok_or_else(|| ApiError::bad_request("metadata-only acquisition produced no file"))?;
-        let files = self.files_of_book(&book.id).await?;
-        Ok(BookEntry {
-            book,
-            files,
-            series: None,
-        })
-    }
-
     async fn prepare_file(&self, bytes: &[u8], filename: &str) -> Result<PreparedFile, ApiError> {
         let mut parsed = mandara_formats::parse(bytes, filename)?;
         store_parsed_images(&self.images, &mut parsed).await?;

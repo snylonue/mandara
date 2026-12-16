@@ -28,7 +28,7 @@ export function BookHero({ book, fileCount, series, actions, coverRevision }: {
           <span>·</span>
           <span>{t("book.metaCount", { count: fileCount })}</span>
         </div>
-        <ExtMetaTable kind="book" value={(book.ext ?? {}) as ExtRecord} />
+        <ExtMetaTable kind="book" value={book.ext as ExtRecord} />
         {book.description && <p className={`detail-desc ${expanded ? "expanded" : ""}`}>{book.description}</p>}
         {(book.description?.length ?? 0) > 120 && (
           <button className="btn link sm" onClick={() => setExpanded((value) => !value)}>

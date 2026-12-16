@@ -179,29 +179,6 @@ pub async fn search_plugins(
     Ok(Json(result))
 }
 
-// POST /api/plugins/{id}/books ---------------------------------------------------------
-//
-// Import exactly one book of a searchable source into the library
-// (metadata + content item + declared chapters; missing bodies are queued
-// for background download).
-
-#[derive(Deserialize)]
-pub struct ImportBook {
-    pub book_id: String,
-}
-
-pub async fn import_book(
-    _: AuthenticatedUser,
-    State(st): State<St>,
-    Path(id): Path<String>,
-    Json(req): Json<ImportBook>,
-) -> Result<impl IntoResponse, ApiError> {
-    // Legacy endpoint (superseded by the unified acquisition endpoint);
-    // each plugin book is one independently addressable volume.
-    let entry = st.library().import_plugin_book(&id, &req.book_id).await?;
-    Ok((axum::http::StatusCode::CREATED, Json(entry)))
-}
-
 #[derive(Serialize)]
 pub struct SeriesLookupResponse {
     pub series: SearchItem,

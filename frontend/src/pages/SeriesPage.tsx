@@ -282,7 +282,7 @@ export function SeriesPage() {
                 <span className={`tag ext-status-${series.ext.status}`}>{t(`ext.${series.ext.status}`)}</span>
               </>
             )}
-            {series?.ext?.total_volumes != null && (
+            {series?.ext.total_volumes != null && (
               <>
                 <span>·</span>
                 <span>{t("ext.totalVolumesLine", { count: series.ext.total_volumes })}</span>
@@ -290,7 +290,7 @@ export function SeriesPage() {
             )}
           </div>
           {series?.description && <p className="detail-desc">{series.description}</p>}
-          <ExtMetaTable kind="series" value={(series?.ext ?? {}) as ExtRecord} />
+          {series && <ExtMetaTable kind="series" value={series.ext as ExtRecord} />}
           <div className="detail-actions">
             {continueTarget && (
               <Link className="btn primary" to={continueTarget.href}>
@@ -423,7 +423,7 @@ function EditSeriesDialog({
       setTitle(series.title);
       setAuthors(series.authors.join("，"));
       setDescription(series.description ?? "");
-      setExt({ ...(series.ext ?? {}) });
+      setExt({ ...series.ext });
       setError(null);
     }
   }, [open, series]);
@@ -437,7 +437,7 @@ function EditSeriesDialog({
       if (title.trim()) body.title = title.trim();
       if (authors.trim()) body.authors = authors.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
       if (description.trim()) body.description = description.trim();
-      const extPatch = extMergePatch((series.ext ?? {}) as ExtRecord, ext);
+      const extPatch = extMergePatch(series.ext as ExtRecord, ext);
       if (extPatch) body.ext = extPatch;
       await api<SeriesBrief>(`/series/${series.id}`, { method: "PATCH", body: JSON.stringify(body) });
       toast.push("success", t("series.saved"));

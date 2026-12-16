@@ -1576,6 +1576,9 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+        "422":
+          description: Invalid share request, for example a missing file_ids array
+          $ref: "#/components/responses/Error"
 
   /api/shares/{token}:
     get:
@@ -2065,7 +2068,7 @@ components:
 
     ChapterMeta:
       type: object
-      required: [idx, title]
+      required: [idx, title, linear]
       properties:
         idx:
           type: integer
@@ -2073,12 +2076,11 @@ components:
           type: string
         linear:
           type: boolean
-          default: true
           description: >
             False for auxiliary EPUB documents. They remain addressable by
             TOC/internal links but are excluded from default previous/next
-            navigation and reading-progress denominators. Missing means true
-            for older servers. Linear documents come first in spine order.
+            navigation and reading-progress denominators. Linear documents
+            come first in spine order.
 
     TocNode:
       type: object
@@ -2115,8 +2117,8 @@ components:
         content:
           type: string
           description: |
-            Sanitized HTML. Text/plugin chapters and legacy EPUB imports
-            are fragments. Newly parsed EPUB chapters are full documents
+            Sanitized HTML. Text/plugin chapters are fragments.
+            EPUB chapters are full documents
             beginning with <!doctype html>, with passive publication CSS,
             SVG/MathML and rewritten local resources. Render full documents
             only in a sandboxed frame with allow-same-origin, WITHOUT
@@ -2309,7 +2311,7 @@ components:
       properties:
         id:
           type: string
-          description: Stable per-file progress id, also used by legacy progress shares.
+          description: Stable per-file progress id, also used by progress shares.
         session_id:
           type: string
           description: User-wide reading context id.
@@ -2382,6 +2384,7 @@ components:
 
     CreateShare:
       type: object
+      required: [file_ids]
       properties:
         file_ids:
           type: array
@@ -2389,7 +2392,7 @@ components:
           uniqueItems: true
           items:
             type: string
-          description: Explicit content selection including the path file. Omit for a single-file link. Session shares allow only their own file.
+          description: Explicit content selection including the path file. Session shares allow only their own file.
         kind:
           $ref: "#/components/schemas/ShareKind"
         session_id:

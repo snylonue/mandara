@@ -1069,10 +1069,7 @@ export interface components {
         ChapterMeta: {
             idx: number;
             title: string;
-            /**
-             * @description False for auxiliary EPUB documents. They remain addressable by TOC/internal links but are excluded from default previous/next navigation and reading-progress denominators. Missing means true for older servers. Linear documents come first in spine order.
-             * @default true
-             */
+            /** @description False for auxiliary EPUB documents. They remain addressable by TOC/internal links but are excluded from default previous/next navigation and reading-progress denominators. Linear documents come first in spine order. */
             linear: boolean;
         };
         /** @description One node of the hierarchical table of contents. `idx` is the chapter index this entry points to (`null` for pure group nodes); leaf entries reference entries of the `chapters` list. */
@@ -1087,8 +1084,8 @@ export interface components {
             idx: number;
             title: string;
             /**
-             * @description Sanitized HTML. Text/plugin chapters and legacy EPUB imports
-             *     are fragments. Newly parsed EPUB chapters are full documents
+             * @description Sanitized HTML. Text/plugin chapters are fragments.
+             *     EPUB chapters are full documents
              *     beginning with <!doctype html>, with passive publication CSS,
              *     SVG/MathML and rewritten local resources. Render full documents
              *     only in a sandboxed frame with allow-same-origin, WITHOUT
@@ -1181,7 +1178,7 @@ export interface components {
             created_at: string;
         };
         ReadingProgress: {
-            /** @description Stable per-file progress id, also used by legacy progress shares. */
+            /** @description Stable per-file progress id, also used by progress shares. */
             id: string;
             /** @description User-wide reading context id. */
             session_id: string;
@@ -1215,8 +1212,8 @@ export interface components {
         /** @enum {string} */
         ShareKind: "book" | "session";
         CreateShare: {
-            /** @description Explicit content selection including the path file. Omit for a single-file link. Session shares allow only their own file. */
-            file_ids?: string[];
+            /** @description Explicit content selection including the path file. Session shares allow only their own file. */
+            file_ids: string[];
             kind?: components["schemas"]["ShareKind"];
             /** @description Per-file ReadingProgress.id (not the context id), required when kind is "session" */
             session_id?: string;
@@ -2976,6 +2973,8 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            /** @description Invalid share request, for example a missing file_ids array */
+            422: components["responses"]["Error"];
         };
     };
     getShare: {

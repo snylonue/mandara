@@ -73,28 +73,28 @@ async fn load_share(st: &St, token: &str) -> Result<Share, ApiError> {
 
 #[derive(Deserialize)]
 pub struct CreateShare {
-    /// `book` (default) or `session`. Invalid values are rejected at
-    /// deserialization (400) rather than parsed by hand.
+    /// `book` (default) or `session`.
     pub kind: Option<ShareKind>,
     /// Required when kind == "session".
     pub session_id: Option<String>,
     /// Expiry in days from now (optional).
     pub expires_days: Option<u32>,
-    /// Explicit content selection; omission preserves single-file links.
-    pub file_ids: Option<Vec<String>>,
+    /// Explicit content selection including the default file.
+    pub file_ids: Vec<String>,
 }
 
 pub async fn create_share(
     AuthenticatedUser(user): AuthenticatedUser,
     State(st): State<St>,
     Path(file_id): Path<String>,
-    Json(req): Json<CreateShare>,
+    body: Result<Json<CreateShare>, axum::extract::rejection::JsonRejection>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let Json(req) = body.map_err(ApiError::JsonRejection)?;
     let library = st.library();
     let file = library.load_file(&file_id).await?;
 
     let kind = req.kind.unwrap_or(ShareKind::Book);
-    let file_ids = req.file_ids.unwrap_or_else(|| vec![file_id.clone()]);
+    let file_ids = req.file_ids;
     let unique: std::collections::HashSet<_> = file_ids.iter().collect();
     if unique.len() != file_ids.len()
         || !unique.contains(&file_id)
@@ -163,10 +163,10 @@ pub async fn create_share(
             ))
             .execute(&mut *conn)
             .await?;
-        for id in &file_ids {
+        // The share_default_file trigger inserts the path file.
+        for id in file_ids.iter().filter(|id| **id != file_id) {
             diesel::insert_into(share_files::table)
                 .values((share_files::token.eq(&token), share_files::file_id.eq(id)))
-                .on_conflict_do_nothing()
                 .execute(&mut *conn)
                 .await?;
         }

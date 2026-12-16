@@ -105,7 +105,6 @@ pub struct SeriesMeta {
     pub description: Option<String>,
     pub cover_url: Option<String>,
     /// Extended metadata (publisher/status/tags/…; see [`SeriesExt`]).
-    #[serde(default = "SeriesExt::default")]
     pub ext: SeriesExt,
     pub created_at: DateTime<Utc>,
 }
@@ -122,7 +121,6 @@ pub struct BookMeta {
     pub description: Option<String>,
     pub cover_url: Option<String>,
     /// Extended metadata (ISBN/publisher/…; see [`BookExt`]).
-    #[serde(default = "BookExt::default")]
     pub ext: BookExt,
     pub created_at: DateTime<Utc>,
     /// Series this book is a volume of (`None` = standalone).
@@ -313,12 +311,7 @@ pub struct ChapterMeta {
     pub idx: u32,
     pub title: String,
     /// Auxiliary EPUB documents are addressable, but excluded from default navigation.
-    #[serde(default = "default_linear")]
     pub linear: bool,
-}
-
-fn default_linear() -> bool {
-    true
 }
 
 /// One node of a hierarchical table of contents.

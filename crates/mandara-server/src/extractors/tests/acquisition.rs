@@ -507,7 +507,7 @@ async fn uploads_use_local_metadata_and_are_shared_with_other_readers() {
         "POST",
         &format!("{uri}/shares"),
         Some(&other),
-        "{}",
+        &serde_json::json!({"file_ids":[file["id"]]}).to_string(),
     )
     .await;
     assert_eq!(share.status(), StatusCode::CREATED);

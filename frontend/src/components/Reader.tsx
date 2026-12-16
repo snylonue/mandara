@@ -257,7 +257,7 @@ export function Reader({
   }, [chapter, idx, isDocument, trackFraction]);
 
   const { cur, linearChapters, linearRank, prev, next } = useMemo(() => {
-    const linearChapters = chapters.filter(c => c.linear !== false);
+    const linearChapters = chapters.filter(c => c.linear);
     return {
       cur: chapters.find(c => c.idx === idx),
       linearChapters,

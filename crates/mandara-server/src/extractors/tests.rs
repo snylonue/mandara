@@ -657,7 +657,6 @@ async fn protected_routes_authenticate_before_parsing_request_data() {
         ("GET", "/api/auth/me"),
         ("GET", "/api/plugins"),
         ("GET", "/api/plugins/id/search?limit=invalid"),
-        ("POST", "/api/plugins/id/books"),
         ("GET", "/api/plugins/id/series"),
         ("POST", "/api/plugins/id/series"),
         ("GET", "/api/plugins/id/lookup"),

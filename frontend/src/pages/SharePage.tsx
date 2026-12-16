@@ -34,7 +34,7 @@ function PublicShare({ token }: { token: string }) {
   if (error) return <InvalidShare message={error} />;
   if (!view) return <div className="page-loading">{t("common.loading")}</div>;
   const fileId = search.get("file_id") ?? view.file.id;
-  if (!(view.files ?? [view.file]).some((file) => file.id === fileId)) {
+  if (!view.files.some((file) => file.id === fileId)) {
     return <InvalidShare message={t("share.unsharedFile")} />;
   }
   // Changing sources must drop both pending requests and the reader's chapter cache.
@@ -59,7 +59,7 @@ function SharedContent({ token, fileId, view }: { token: string; fileId: string;
   if (error) return <InvalidShare message={error} />;
   if (!book) return <div className="page-loading">{t("common.loading")}</div>;
 
-  const files = view.files ?? [view.file];
+  const { files } = view;
   const overviewHref = `/share/${token}${fileQuery}`;
   const readHref = `/share/${token}/read${fileQuery}`;
   const chapterHref = (idx: number) => `${readHref}${fileQuery ? "&" : "?"}chapter=${idx}`;

@@ -148,6 +148,7 @@ async fn selection_checks_every_file_and_rejects_invalid_sets_without_creating_l
     let f = fixture().await;
     let token = f.token("user", Role::User);
     for (body, status) in [
+        (json!({}), StatusCode::UNPROCESSABLE_ENTITY),
         (json!({"file_ids":[]}), StatusCode::BAD_REQUEST),
         (json!({"file_ids":["b"]}), StatusCode::BAD_REQUEST),
         (json!({"file_ids":["a","a"]}), StatusCode::BAD_REQUEST),
@@ -182,12 +183,11 @@ async fn selection_checks_every_file_and_rejects_invalid_sets_without_creating_l
     );
 }
 
-/// Legacy single-file requests stay scoped to that edition,
-/// and expiry applies to every selected file.
+/// Single-file links stay scoped to the selected edition until expiry.
 #[tokio::test]
-async fn legacy_single_file_creation_remains_scoped_and_expiry_guards_every_version() {
+async fn single_file_shares_enforce_selection_and_expiry() {
     let f = fixture().await;
-    let token = create(&f, json!({})).await;
+    let token = create(&f, json!({"file_ids":["a"]})).await;
     let base = format!("/api/shares/{token}");
     let view = response_json(request(f.app(), "GET", &base, None, "").await).await;
     assert_eq!(view["files"].as_array().unwrap().len(), 1);
