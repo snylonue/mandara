@@ -34,7 +34,7 @@ async fn baseline_preserves_the_library_across_restarts() {
     run_migrations(&path).await.unwrap();
     let intact: bool = sqlx::query_scalar(
         "SELECT
-        (SELECT min(version) FROM _sqlx_migrations)=34
+        (SELECT description FROM _sqlx_migrations ORDER BY version LIMIT 1)='create library schema'
         AND (SELECT count(*) FROM sources WHERE kind='local')=1
         AND (SELECT count(*) FROM reading_sessions WHERE user_id='u')=1
         AND EXISTS (SELECT 1 FROM chapters WHERE file_id='f' AND idx=0 AND content='' AND linear=1)

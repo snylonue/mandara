@@ -6,8 +6,10 @@ use crate::schema::book_files;
 fn connection() -> SqliteConnection {
     let mut conn = SqliteConnection::establish(":memory:").unwrap();
     conn.batch_execute("PRAGMA foreign_keys=ON;").unwrap();
-    conn.batch_execute(include_str!("../../../migrations/0034_baseline.sql"))
-        .unwrap();
+    conn.batch_execute(include_str!(
+        "../../../migrations/20261216100553_create_library_schema.sql"
+    ))
+    .unwrap();
     conn.batch_execute(
         "INSERT INTO books(id,title) VALUES ('b','书籍');
          INSERT INTO book_files(id,book_id,source,external_id,orig_ext,orig_sha256,orig_size)

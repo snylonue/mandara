@@ -1,15 +1,15 @@
-//! TEMPORARY(0034): one-time handoff for libraries at 0032 or 0033.
+//! TEMPORARY(rebaseline): one-time handoff for libraries at 0032, 0033 or 0034.
 //!
-//! Retire once every deployed database records a successful 0034 in
-//! `_sqlx_migrations` and direct upgrades from 0032/0033 are no longer needed.
+//! Retire once every deployed database records a successful `create library schema`
+//! in `_sqlx_migrations` and direct upgrades from those versions are no longer needed.
 //! Remove this module and its tests, restore the direct `migrator.run` call in
 //! `run_migrations`, and update the README upgrade instructions. Keep the
-//! 0034 baseline SQL and its restart test.
+//! initial schema migration and its restart test.
 
 use anyhow::ensure;
 use sqlx::{Connection, Executor, SqliteConnection, migrate::Migrator};
 
-const BASELINE: i64 = 34;
+const BASELINE: i64 = 20261216100553;
 
 pub(super) async fn adopt(conn: &mut SqliteConnection, migrator: &Migrator) -> anyhow::Result<()> {
     let mut tx = conn.begin_with("BEGIN IMMEDIATE").await?;
@@ -22,16 +22,16 @@ pub(super) async fn adopt(conn: &mut SqliteConnection, migrator: &Migrator) -> a
         // Another server completed the switch while we waited for the write lock.
         return Ok(tx.rollback().await?);
     }
-    let version = history.len();
-    ensure!(
-        matches!(version, 32 | 33),
-        "expected migration history through 0032 or 0033"
-    );
-    for (i, (id, success, checksum)) in history.iter().enumerate() {
+    // 0034 was a standalone migration, not an addition to the 0001–0033 chain.
+    let (first, version) = match history.as_slice() {
+        [(34, _, _)] => (34, 34),
+        rows if matches!(rows.len(), 32 | 33) => (1, rows.len()),
+        _ => anyhow::bail!("expected migration history through 0032/0033 or standalone 0034"),
+    };
+    for (expected, (id, success, checksum)) in (first..=version).zip(&history) {
         ensure!(
-            *id == (i + 1) as i64 && *success == 1 && checksum == CHECKSUMS[i],
-            "unexpected SQLx migration record at version {:04}",
-            i + 1
+            *id == expected as i64 && *success == 1 && checksum == CHECKSUMS[expected - 1],
+            "unexpected SQLx migration record at version {expected:04}"
         );
     }
 
@@ -51,7 +51,7 @@ pub(super) async fn adopt(conn: &mut SqliteConnection, migrator: &Migrator) -> a
     migrator.run_to(BASELINE, &mut reference).await?;
     ensure!(
         schema(&mut tx).await? == schema(&mut reference).await?,
-        "library schema differs from baseline 0034"
+        "library schema differs from the initial schema"
     );
     let local: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM sources WHERE id='local' AND kind='local')",
@@ -71,7 +71,11 @@ pub(super) async fn adopt(conn: &mut SqliteConnection, migrator: &Migrator) -> a
     // Let SQLx record its own checksum. Later migrations must run normally.
     migrator.skip(&mut *tx, Some(BASELINE)).await?;
     tx.commit().await?;
-    tracing::info!(version, "adopted SQLite baseline 0034");
+    tracing::info!(
+        version,
+        baseline = BASELINE,
+        "adopted the initial library schema"
+    );
     Ok(())
 }
 
@@ -100,8 +104,8 @@ async fn schema(conn: &mut SqliteConnection) -> sqlx::Result<Vec<String>> {
 #[cfg(test)]
 mod tests;
 
-// SQLx SHA-384 checksums for versions 0001 through 0033, in order.
-const CHECKSUMS: [&str; 33] = [
+// SQLx SHA-384 checksums for versions 0001 through 0034, in order.
+const CHECKSUMS: [&str; 34] = [
     "83A643E61D5E1D4C6DD213762DFFC44B572D909C19E666AC023EB4FD93B0AD919835D4EB39DC8DF3C5F2C02C2509A8EC",
     "27E0628B962599BAD336BEF356A49D8C1F340D42A37FB0D1B78BB524289FCDADB01610FA72810D8E4AFC5574C62CF549",
     "05AF8390EFBD5E1B104E87C734D707799A5DAD8D54812B6895628F276D02F970626E1E903AD216108DE05B9D3E63A1BF",
@@ -135,4 +139,5 @@ const CHECKSUMS: [&str; 33] = [
     "378E24E8583A8957BA0636C737D0C98F8FD700DA5512C4EF206B7A21126428D17A31B80C8CF14C70F6C9B1BBCD318D19",
     "B2E2B977ACAD28B12C2B3AFC48659C50998424250BAE48511B184C888B47B8D3CB0D9669C573BC8855EF04282F4A1723",
     "FED2540359896E24A683B741F0E204522142C025F0A2FCE4D372734BB34D5CAC32334949778E3046E0E061BFE81731DB",
+    "46405CA573209D2AEE6899C29E84D245AC42AC7281548A70C07B02811B2D5A8A9F98F9F0230E167EDC10E1E2EAF12D5F",
 ];

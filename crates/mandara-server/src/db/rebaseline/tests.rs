@@ -2,7 +2,7 @@ use super::*;
 use crate::{db::run_migrations, test_support::tempdir};
 use std::path::Path;
 
-// Both releases have the baseline business tables. Only 0032 has cover staging.
+// All three versions have the same business tables. Only 0032 has cover staging.
 async fn library(path: &Path, version: usize) -> SqliteConnection {
     let mut conn = crate::db::tests::open(path).await;
     sqlx::migrate!("./migrations")
@@ -24,13 +24,14 @@ async fn library(path: &Path, version: usize) -> SqliteConnection {
         .await
         .unwrap();
     }
-    for (i, checksum) in CHECKSUMS.iter().take(version).enumerate() {
+    let first = if version == 34 { 34 } else { 1 };
+    for id in first..=version {
         sqlx::query(
             "INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time)
                      VALUES (?, 'fixture', 1, unhex(?), 0)",
         )
-        .bind((i + 1) as i64)
-        .bind(*checksum)
+        .bind(id as i64)
+        .bind(CHECKSUMS[id - 1])
         .execute(&mut conn)
         .await
         .unwrap();
@@ -39,8 +40,8 @@ async fn library(path: &Path, version: usize) -> SqliteConnection {
 }
 
 #[tokio::test]
-async fn startup_adopts_both_histories_once_and_validates_the_baseline() {
-    for version in [32, 33] {
+async fn startup_adopts_known_histories_once_and_validates_the_baseline() {
+    for version in [32, 33, 34] {
         let dir = tempdir("mandara-adopt-");
         let path = dir.path().join("library.db");
         let mut conn = library(&path, version).await;
@@ -48,15 +49,18 @@ async fn startup_adopts_both_histories_once_and_validates_the_baseline() {
         run_migrations(&path).await.unwrap();
         let intact: bool = sqlx::query_scalar(
             "SELECT
-            (SELECT min(version) FROM _sqlx_migrations)=34
+            (SELECT min(version) FROM _sqlx_migrations)=?
             AND NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name='legacy_book_covers')
             AND EXISTS (SELECT 1 FROM chapters WHERE file_id='f' AND content='正文')",
         )
+        .bind(BASELINE)
         .fetch_one(&mut conn)
         .await
         .unwrap();
         assert!(intact);
-        conn.execute("UPDATE _sqlx_migrations SET checksum=zeroblob(48) WHERE version=34")
+        sqlx::query("UPDATE _sqlx_migrations SET checksum=zeroblob(48) WHERE version=?")
+            .bind(BASELINE)
+            .execute(&mut conn)
             .await
             .unwrap();
         assert!(run_migrations(&path).await.is_err());

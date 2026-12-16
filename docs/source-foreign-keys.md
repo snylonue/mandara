@@ -1,6 +1,6 @@
 # Source identity and deletion in SQLite
 
-The [baseline](<../crates/mandara-server/migrations/0034_baseline.sql>) stores
+The [baseline](<../crates/mandara-server/migrations/20261216100553_create_library_schema.sql>) stores
 all content and metadata origins in `sources`. SQLite enforces both directions:
 a referenced source cannot be deleted, and a deleted source cannot acquire new
 references. The HTTP contract is unchanged.

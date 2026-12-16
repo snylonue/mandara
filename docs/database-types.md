@@ -62,6 +62,10 @@ size are values, not NULL.
 
 ## Schema generation
 
+Name migrations `YYYYMMDDHHMMSS_description.sql` using a unique UTC timestamp
+later than the last migration. SQLx orders by numeric version; fixed-width
+prefixes keep the filename order used by `just schema` identical.
+
 Run `just schema` after every migration. The recipe applies all SQL migrations
 on a scratch database and runs diesel print-schema. The server's diesel.toml
 uses the official print_schema.patch_file setting to apply schema.patch. The

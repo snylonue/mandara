@@ -225,8 +225,8 @@ Copy `.env.example` to `.env` to override defaults.
 
 ## Binary storage and upgrades
 
-New installations start at [baseline 0034](crates/mandara-server/migrations/0034_baseline.sql).
-Existing libraries at 0032 or 0033 switch to this baseline automatically on
+New installations use [the initial library schema](crates/mandara-server/migrations/20261216100553_create_library_schema.sql).
+Existing libraries at 0032, 0033 or standalone 0034 switch automatically on
 first startup. No manual SQL or script is required. For older libraries,
 first upgrade to 0032 with the previous release.
 
