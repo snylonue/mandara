@@ -248,32 +248,3 @@ async fn content_membership_failure_rolls_back_the_entire_share() {
         0
     );
 }
-
-/// Existing links survive the membership migration and
-/// revoking them removes their file associations.
-#[tokio::test]
-async fn membership_migration_preserves_legacy_links_and_cascades_on_revocation() {
-    use diesel::connection::SimpleConnection as _;
-    use diesel::{Connection as _, RunQueryDsl as _};
-    let mut conn = diesel::sqlite::SqliteConnection::establish(":memory:").unwrap();
-    conn.batch_execute(
-        "PRAGMA foreign_keys=ON;
-        CREATE TABLE book_files(id TEXT PRIMARY KEY);
-        CREATE TABLE shares(token TEXT PRIMARY KEY,file_id TEXT REFERENCES book_files(id));
-        INSERT INTO book_files VALUES ('a');
-        INSERT INTO shares VALUES ('legacy','a');",
-    )
-    .unwrap();
-    conn.batch_execute(include_str!("../../../migrations/0026_share_files.sql"))
-        .unwrap();
-    let selected: Vec<(String, String)> =
-        crate::schema::share_files::table.load(&mut conn).unwrap();
-    assert_eq!(selected, vec![("legacy".into(), "a".into())]);
-    conn.batch_execute("DELETE FROM shares;").unwrap();
-    assert!(
-        crate::schema::share_files::table
-            .load::<(String, String)>(&mut conn)
-            .unwrap()
-            .is_empty()
-    );
-}

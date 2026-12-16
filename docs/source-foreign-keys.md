@@ -1,7 +1,7 @@
 # Source identity and deletion in SQLite
 
-[Migration 0030](<../crates/mandara-server/migrations/0030_source_foreign_keys.sql>)
-replaces `plugin_instances` with `sources`. SQLite enforces both directions:
+The [baseline](<../crates/mandara-server/migrations/0034_baseline.sql>) stores
+all content and metadata origins in `sources`. SQLite enforces both directions:
 a referenced source cannot be deleted, and a deleted source cannot acquire new
 references. The HTTP contract is unchanged.
 
@@ -71,23 +71,7 @@ a consistent result across statements.
   `PRAGMA foreign_keys`. This protects persisted references, not cross-process
   synchronization of compiled plugins.
 
-## Migration 0030
-
-1. Stop other writers and back up the database and object store together.
-   Allow space for the temporary table copies and SQLite's journal.
-2. The migration checks every non-local file source, non-null metadata source
-   and state owner against registrations, not the Wasm directory. It aborts
-   with affected child and source IDs on invalid references. Restore the
-   original registrations from a trusted backup before retrying. Do not guess
-   by display name, erase provenance or reclassify a file as a local upload.
-3. In one transaction, copy registrations without changing IDs and snapshot
-   the dependent graph. Empty unchanged child tables leaf-first before dropping
-   the four referencing tables. Restore parents first, including original-file
-   references, covers, cached chapters, progress, shares and membership. Keep
-   foreign keys enabled throughout. Recreate the automatic share membership
-   trigger only after restoring explicit memberships.
-4. Compare counts and complete rows, including IDs, against the snapshots.
-   Any mismatch or `foreign_key_check` result rolls back the migration.
+For existing databases, follow the [offline switch instructions](<../README.md#binary-storage-and-upgrades>).
 
 ## Acceptance cases
 

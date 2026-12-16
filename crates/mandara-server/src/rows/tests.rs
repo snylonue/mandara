@@ -45,10 +45,6 @@ fn connection() -> SqliteConnection {
             '2026-08-26 12:34:56.789+00:00');"#,
     )
     .unwrap();
-    conn.batch_execute(include_str!(
-        "../../migrations/0025_original_metadata_atomic.sql"
-    ))
-    .unwrap();
     conn
 }
 
@@ -343,32 +339,6 @@ fn rejects_invalid_json_timestamps_and_enum_values() {
             Err(DeserializationError(_))
         ));
     }
-}
-
-/// Renaming the extended metadata column preserves existing values across the migration.
-#[test]
-fn metadata_column_rename_preserves_values() {
-    use crate::schema::{books, series};
-    let conn = &mut connection();
-    conn.batch_execute("ALTER TABLE books RENAME COLUMN ext TO ext_meta; ALTER TABLE series RENAME COLUMN ext TO ext_meta;").unwrap();
-    conn.batch_execute(
-        r#"UPDATE series SET ext_meta='{"status":"completed","future":{"nested":true}}'"#,
-    )
-    .unwrap();
-    conn.batch_execute(include_str!("../../migrations/0024_metadata_ext_name.sql"))
-        .unwrap();
-    let book = books::table
-        .select(books::ext)
-        .first::<BookExt>(conn)
-        .unwrap();
-    assert_eq!(book.publisher(), Some("出版社"));
-    assert_eq!(book.extra()["future"]["nested"], true);
-    let series = series::table
-        .select(series::ext)
-        .first::<SeriesExt>(conn)
-        .unwrap();
-    assert_eq!(series.status(), Some(mandara_core::SeriesStatus::Completed));
-    assert_eq!(series.extra()["future"]["nested"], true);
 }
 
 /// Out-of-range database integers must fail decoding instead of wrapping into valid domain values.

@@ -56,15 +56,9 @@ migration is introduced.
 
 ## Optional original metadata
 
-Migration 0025 requires original extension, hash, and size to be present or
-absent together. Insert and update triggers enforce this invariant without
-rebuilding book_files, a parent table with foreign-key dependents. SQLite
-cannot add a table-level CHECK directly to an existing table.
-
-The migration checks existing records first and fails if any are partial; it
-does not discard metadata, invent missing values, or alter valid records.
-Empty strings and a zero size are values, not NULL. OriginalInfo no longer
-needs a custom partial-state decoder.
+Insert and update triggers on `book_files` require the original extension,
+hash and size to be present or absent together. Empty strings and a zero
+size are values, not NULL.
 
 ## Schema generation
 

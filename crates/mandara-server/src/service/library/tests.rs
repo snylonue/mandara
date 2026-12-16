@@ -957,47 +957,6 @@ async fn explicit_series_groups_books_by_instance_and_opaque_series_id() {
     assert_eq!(count, 0);
 }
 
-/// Legacy chapters stay linear after migration, and new
-/// auxiliary chapters retain their exclusion flag.
-#[tokio::test]
-async fn chapter_linear_migration_preserves_legacy_rows_and_auxiliary_flags() {
-    use diesel_async::SimpleAsyncConnection as _;
-    let dir = tempdir("mandara-linear-test-");
-    let db = crate::db::connect_diesel(&dir.path().join("test.db")).unwrap();
-    let mut conn = db.get().await.unwrap();
-    conn.batch_execute("CREATE TABLE chapters (file_id TEXT NOT NULL, idx INTEGER NOT NULL, title TEXT NOT NULL, content TEXT NOT NULL, PRIMARY KEY(file_id,idx)); INSERT INTO chapters VALUES ('f',0,'正文','<p>正文</p>');").await.unwrap();
-    conn.batch_execute(include_str!("../../../migrations/0015_chapter_linear.sql"))
-        .await
-        .unwrap();
-    diesel::insert_into(schema::chapters::table)
-        .values((
-            schema::chapters::file_id.eq("f"),
-            schema::chapters::idx.eq(1_i64),
-            schema::chapters::title.eq("注释"),
-            schema::chapters::content.eq("<p>注释</p>"),
-            schema::chapters::linear.eq(false),
-        ))
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    let metas: Vec<ChapterMeta> = schema::chapters::table
-        .order(schema::chapters::idx.asc())
-        .select(CHAPTER_META_COLUMNS)
-        .load(&mut conn)
-        .await
-        .unwrap();
-    assert!(metas[0].linear);
-    assert!(!metas[1].linear);
-    assert_eq!(metas[0].title, "正文");
-    assert!(
-        conn.batch_execute("UPDATE chapters SET linear=2 WHERE idx=1")
-            .await
-            .is_err()
-    );
-    drop(conn);
-    drop(db);
-}
-
 /// Ingestion stores extracted illustration bytes and replaces
 /// chapter placeholders with stored image URLs.
 #[tokio::test]

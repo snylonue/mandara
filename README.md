@@ -225,21 +225,33 @@ Copy `.env.example` to `.env` to override defaults.
 
 ## Binary storage and upgrades
 
-**Breaking change (migration 0031):** formerly private files become accessible
-and editable by every account on the next server start. Review existing
-accounts and disable open registration before upgrading a trusted library.
-Back up the database and files first: ownership and per-file privacy settings
-are dropped. Upgrade the web client at the same time.
+New installations start at [baseline 0034](crates/mandara-server/migrations/0034_baseline.sql).
+**Existing libraries at 0032 or 0033 require a one-time offline switch** before
+starting this server. The server does not replay or ignore old migrations.
+
+1. Finish pending cover imports with the previous release. Stop all writers
+   and back up the SQLite database and object store together.
+2. From this checkout, run the [switch script](scripts/rebaseline.py) as the
+   database owner, passing the actual database path (the default is shown):
+
+   ```sh
+   python3 scripts/rebaseline.py data/mandara.db
+   ```
+
+3. On success, start the new server with the matching frontend and rebuilt
+   plugins. To roll back to the previous release, restore the backup first.
+
+The script verifies the SQLx history, schema, local source and foreign keys.
+It replaces only the migration records and removes the empty cover staging
+area in one transaction. A failed check rolls back all changes. For older
+libraries, first upgrade to 0032 with the previous release. Do not clear
+`_sqlx_migrations` manually.
 
 Retained book files, local covers, and chapter images share one immutable
 SHA-256 object store at `files/<first-two-hex>/<sha256>` under
-`MANDARA_DATA_DIR`. SQLite keeps their references and metadata.
-
-Back up the database and object store together before upgrading. Only the
-object layout above is supported. Complete any pending imports with the
-previous server before upgrading; migration 0033 refuses to discard staged
-cover bytes. Deleting an edition removes its reference, not the
-shared object; unreferenced objects are not automatically reclaimed.
+`MANDARA_DATA_DIR`. SQLite keeps their references and metadata. Deleting an
+edition removes its reference, not the shared object; unreferenced objects
+are not automatically reclaimed.
 
 ## Data model & progress/share semantics
 

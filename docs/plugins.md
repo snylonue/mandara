@@ -506,9 +506,7 @@ source-local book ids. Plugins never reference another instance. A book
 holds multiple independent content items, each with its own immutable
 source and book ID, chapter cache, reading sessions and shares. Users select
 an item to read; deleting one does not affect the others. There is no global
-content-source setting or source-rebinding endpoint. Migration 0017 folds
-legacy overrides into each item's recorded source, retaining item IDs, caches,
-sessions, shares and archived original bytes. Colliding legacy items are kept.
+content-source setting or source-rebinding endpoint.
 
 ## Example plugins
 
