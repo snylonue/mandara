@@ -226,26 +226,20 @@ Copy `.env.example` to `.env` to override defaults.
 ## Binary storage and upgrades
 
 New installations start at [baseline 0034](crates/mandara-server/migrations/0034_baseline.sql).
-**Existing libraries at 0032 or 0033 require a one-time offline switch** before
-starting this server. The server does not replay or ignore old migrations.
+Existing libraries at 0032 or 0033 switch to this baseline automatically on
+first startup. No manual SQL or script is required. For older libraries,
+first upgrade to 0032 with the previous release.
 
-1. Finish pending cover imports with the previous release. Stop all writers
-   and back up the SQLite database and object store together.
-2. From this checkout, run the [switch script](scripts/rebaseline.py) as the
-   database owner, passing the actual database path (the default is shown):
+Before upgrading, finish pending cover imports with the previous server,
+stop all writers and back up the database and object store together. Deploy
+the matching frontend and rebuilt plugins. To roll back to the previous
+release, restore the backup first.
 
-   ```sh
-   python3 scripts/rebaseline.py data/mandara.db
-   ```
-
-3. On success, start the new server with the matching frontend and rebuilt
-   plugins. To roll back to the previous release, restore the backup first.
-
-The script verifies the SQLx history, schema, local source and foreign keys.
-It replaces only the migration records and removes the empty cover staging
-area in one transaction. A failed check rolls back all changes. For older
-libraries, first upgrade to 0032 with the previous release. Do not clear
-`_sqlx_migrations` manually.
+The server checks the SQLx history and checksums, schema, local source and
+foreign keys before accepting the baseline. It removes the empty cover
+staging table and replaces the migration records in one transaction without
+rebuilding library tables. A failed check rolls back the switch and stops
+startup. Do not clear `_sqlx_migrations` manually.
 
 Retained book files, local covers, and chapter images share one immutable
 SHA-256 object store at `files/<first-two-hex>/<sha256>` under

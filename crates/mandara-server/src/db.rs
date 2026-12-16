@@ -63,12 +63,22 @@ pub async fn run_migrations(db: &Path) -> anyhow::Result<()> {
     let mut conn = sqlx::SqliteConnection::connect_with(&opts)
         .await
         .context("connect to sqlite")?;
-    sqlx::migrate!("./migrations")
-        .run(&mut conn)
-        .await
-        .context("run migrations")?;
-    Ok(())
+    let migrator = sqlx::migrate!("./migrations");
+    match migrator.run(&mut conn).await {
+        // Only the retired migration chain starts with 0001. Leave all other
+        // errors, including changed baseline checksums, to SQLx.
+        Err(sqlx::migrate::MigrateError::VersionMissing(1)) => {
+            rebaseline::adopt(&mut conn, &migrator)
+                .await
+                .context("adopt SQLite baseline 0034")?;
+            migrator.run(&mut conn).await
+        }
+        result => result,
+    }
+    .context("run migrations")
 }
+
+mod rebaseline;
 
 #[cfg(test)]
 mod tests;

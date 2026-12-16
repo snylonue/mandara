@@ -71,7 +71,7 @@ a consistent result across statements.
   `PRAGMA foreign_keys`. This protects persisted references, not cross-process
   synchronization of compiled plugins.
 
-For existing databases, follow the [offline switch instructions](<../README.md#binary-storage-and-upgrades>).
+For existing databases, follow the [upgrade instructions](<../README.md#binary-storage-and-upgrades>).
 
 ## Acceptance cases
 

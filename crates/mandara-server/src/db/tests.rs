@@ -5,7 +5,7 @@ use sqlx::{Connection as _, Executor as _, SqliteConnection};
 mod original_metadata;
 mod source_foreign_keys;
 
-async fn open(path: &Path) -> SqliteConnection {
+pub(super) async fn open(path: &Path) -> SqliteConnection {
     SqliteConnection::connect_with(
         &SqliteConnectOptions::new()
             .filename(path)
