@@ -58,7 +58,9 @@ impl FromRequest<St> for BookUpload {
                 Some("meta_plugin_book_id") => {
                     fields.meta_plugin_book_id = Some(field_text(field).await?)
                 }
-                Some("metadata_only") => fields.metadata_only = true,
+                Some("metadata_only") => {
+                    fields.metadata_only = field_text(field).await?.parse()?;
+                }
                 Some("title") => fields.title = Some(field_text(field).await?),
                 Some("authors") => {
                     if let Some(authors) = parse_optional_json(&field_text(field).await?)? {
@@ -112,6 +114,8 @@ pub enum BookUploadError {
     Request(#[from] MultipartRejection),
     #[error("multipart: {0}")]
     Multipart(#[from] MultipartError),
+    #[error("`metadata_only` must be true or false")]
+    MetadataOnly(#[from] std::str::ParseBoolError),
     #[error("invalid JSON")]
     Json(#[from] serde_json::Error),
 }

@@ -49,65 +49,44 @@ impl<'a> AcquisitionRequest<'a> {
         overrides: &'a MetadataOverrides,
         label: String,
     ) -> Result<Self, ApiError> {
-        let content = if fields.metadata_only {
-            AcquireContent::None
-        } else if let Some((bytes, filename)) = &file {
-            AcquireContent::File { bytes, filename }
-        } else if let (Some(source), Some(book_id_in_source)) =
-            (&fields.plugin_source, &fields.plugin_book_id)
-        {
-            AcquireContent::Plugin {
+        let content = match (
+            fields.metadata_only,
+            file,
+            fields.plugin_source.as_deref(),
+            fields.plugin_book_id.as_deref(),
+        ) {
+            (true, None, None, None) => AcquireContent::None,
+            (false, Some((bytes, filename)), None, None) => {
+                AcquireContent::File { bytes, filename }
+            }
+            (false, None, Some(source), Some(book_id_in_source)) => AcquireContent::Plugin {
                 source,
                 book_id_in_source,
+            },
+            _ => {
+                return Err(ApiError::bad_request(
+                    "choose exactly one of `file`, `plugin_source` with `plugin_book_id`, or `metadata_only`",
+                ));
             }
-        } else {
-            AcquireContent::None
         };
 
-        let metadata = if let Some(book_id) = &fields.book_id {
-            AcquireMetadata::Attach { book_id }
-        } else if let Some(source) = &fields.meta_plugin_source {
-            // Explicit metadata source: independent of where the content
-            // comes from (metadata from plugin A + content from plugin B is
-            // valid).
-            let book_id_in_source = fields.meta_plugin_book_id.as_deref().ok_or_else(|| {
-                ApiError::bad_request(
-                    "`meta_plugin_book_id` is required together with `meta_plugin_source`",
-                )
-            })?;
-            AcquireMetadata::Plugin {
+        let metadata = match (
+            fields.book_id.as_deref(),
+            fields.meta_plugin_source.as_deref(),
+            fields.meta_plugin_book_id.as_deref(),
+        ) {
+            (Some(book_id), None, None) => AcquireMetadata::Attach { book_id },
+            (None, Some(source), Some(book_id_in_source)) => AcquireMetadata::Plugin {
                 source,
                 book_id_in_source,
                 overrides,
+            },
+            (None, None, None) => AcquireMetadata::New { overrides },
+            _ => {
+                return Err(ApiError::bad_request(
+                    "provide `meta_plugin_source` and `meta_plugin_book_id` together without `book_id`",
+                ));
             }
-        } else if fields.meta_plugin_book_id.is_some() {
-            return Err(ApiError::bad_request(
-                "`meta_plugin_book_id` requires `meta_plugin_source`",
-            ));
-        } else if let Some(source) = &fields.plugin_source {
-            // Self-describing form: `plugin_source` names the metadata source
-            // only when it does not name the content (an upload whose metadata
-            // comes from a plugin, or a metadata-only catalog entry). When it
-            // names the content, the metadata is that plugin's own entry — auto.
-            let book_id_in_source = fields.plugin_book_id.as_deref().ok_or_else(|| {
-                ApiError::bad_request("`plugin_book_id` is required together with `plugin_source`")
-            })?;
-            let names_content = !fields.metadata_only && file.is_none();
-            if names_content {
-                AcquireMetadata::New { overrides }
-            } else {
-                AcquireMetadata::Plugin {
-                    source,
-                    book_id_in_source,
-                    overrides,
-                }
-            }
-        } else if fields.plugin_book_id.is_some() {
-            return Err(ApiError::bad_request(
-                "`plugin_book_id` requires `plugin_source`",
-            ));
-        } else {
-            AcquireMetadata::New { overrides }
         };
 
         Ok(AcquisitionRequest {

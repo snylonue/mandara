@@ -47,8 +47,7 @@ export function AddDialog({
   onClose: () => void;
   instances: PluginInstance[];
   onAdded: () => void;
-  /** Optional: navigate to a freshly created series (like the old
-   *  CreateSeriesDialog did). */
+  /** Navigate to a freshly created series. */
   onSeriesCreated?: (s: SeriesBrief) => void;
   /** Which entry kind the dialog opens with (添加书籍 vs 新建系列). */
   initialMode?: AddMode;
@@ -238,8 +237,6 @@ export function AddDialog({
       // Creating submission (must succeed — the entry must exist). With
       // no content at all this is a metadata-only entry (`metadata_only`).
       const firstItem = submittedContents[0] ?? null;
-      let bookId: string | null = null;
-      let firstTitle = "";
       const first = await acquire(firstItem?.label, (form) => {
         appendMetadataFields(form);
         if (firstItem) {
@@ -253,25 +250,8 @@ export function AddDialog({
         }
       });
       setUploadDone(firstItem ? 1 : 0);
-      // A multi-volume plugin book splits into a series + one book per
-      // 卷 — a complete acquisition; further content cannot be attached
-      // to a meaningful single entry, so close.
-      if (first.series && first.books.length > 1) {
-        toast.push(
-          "success",
-          t("library.seriesAdded", {
-            title: first.series.title,
-            count: first.books.length,
-          }),
-        );
-        onSeriesCreated?.(first.series);
-        reset();
-        onClose();
-        return;
-      }
-      bookId = first.books[0]?.book.id ?? null;
-      firstTitle = first.books[0]?.book.title ?? "";
-      if (!bookId) throw new Error(t("library.uploadFailed"));
+      const book = first.books[0]?.book;
+      if (!book) throw new Error(t("library.uploadFailed"));
 
       // Attach the remaining content; failures are collected and
       // reported, the rest still lands.
@@ -280,7 +260,7 @@ export function AddDialog({
         const entry = submittedContents[i];
         try {
           await acquire(entry.label, (form) => {
-            form.append("book_id", bookId!);
+            form.append("book_id", book.id);
             if (entry.kind === "file") form.append("file", entry.file!);
             else {
               form.append("plugin_source", entry.pick!.instance.id);
@@ -303,12 +283,12 @@ export function AddDialog({
         toast.push(
           "success",
           t("library.addedBatch", {
-            title: firstTitle,
+            title: book.title,
             count: contentCount,
           }),
         );
       } else {
-        toast.push("success", t("library.added", { title: firstTitle }));
+        toast.push("success", t("library.added", { title: book.title }));
       }
       reset();
       onClose();

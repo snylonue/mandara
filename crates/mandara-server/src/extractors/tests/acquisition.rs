@@ -119,6 +119,43 @@ async fn hello_is_imported_only_when_acquired() {
     assert_eq!(stored.label, "新名称");
 }
 
+/// Content source fields cannot double as metadata selectors for uploads or bare entries.
+#[tokio::test]
+async fn plugin_metadata_requires_explicit_metadata_fields() {
+    let f = Fixture::with_plugin(true).await;
+    let user = f.token("user", Role::User);
+    for upload in [true, false] {
+        let metadata_only = if upload { "false" } else { "true" };
+        let fields = [
+            ("metadata_only", metadata_only),
+            ("plugin_source", "fixture"),
+            ("plugin_book_id", "hello-1"),
+        ];
+        assert_eq!(
+            acquire(&f, &user, &fields, upload).await.status(),
+            StatusCode::BAD_REQUEST
+        );
+        let fields = [
+            ("metadata_only", metadata_only),
+            ("meta_plugin_source", "fixture"),
+            (
+                "meta_plugin_book_id",
+                if upload { "hello-1" } else { "hello-2" },
+            ),
+        ];
+        let response = acquire(&f, &user, &fields, upload).await;
+        assert_eq!(response.status(), StatusCode::CREATED);
+        let body = response_json(response).await;
+        let books = body["books"].as_array().unwrap();
+        assert_eq!(books.len(), 1);
+        assert_eq!(books[0]["book"]["has_metadata_source"], true);
+        assert_eq!(
+            books[0]["files"].as_array().unwrap().len(),
+            usize::from(upload)
+        );
+    }
+}
+
 /// An empty library still has a permanent local source that cannot be managed as a plugin.
 #[tokio::test]
 async fn local_is_permanent_and_not_a_plugin_even_in_an_empty_library() {
@@ -414,7 +451,7 @@ async fn another_reader_can_organize_and_delete_empty_library_entries() {
     let response = acquire(
         &f,
         &first,
-        &[("metadata_only", "1"), ("title", "第一卷")],
+        &[("metadata_only", "true"), ("title", "第一卷")],
         false,
     )
     .await;

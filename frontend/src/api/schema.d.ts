@@ -2048,9 +2048,8 @@ export interface operations {
                      * @description Epub or txt file — the content. Mutually exclusive
                      *     with `plugin_source` + `plugin_book_id` (plugin
                      *     content) and with `metadata_only`: exactly one content
-                     *     source is used. When given together with
-                     *     `plugin_source`, the file is the content and the
-                     *     plugin only supplies the metadata.
+                     *     source is used. Use `meta_plugin_source` and
+                     *     `meta_plugin_book_id` for plugin metadata.
                      */
                     file?: string;
                     /**
@@ -2112,8 +2111,7 @@ export interface operations {
         };
         responses: {
             /**
-             * @description The created series (when a multi-volume source book was
-             *     parent grouping) and the acquired book, with its first file
+             * @description The acquired book, its optional parent series and its first file
              *     (empty files array for a metadata-only addition).
              */
             201: {

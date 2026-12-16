@@ -99,7 +99,6 @@
     "requestFailed": "请求失败",
     "uploadFailed": "添加失败",
     "emptyTitle": "书架还是空的",
-    "seriesAdded": "已创建系列《{{title}}》并拆分为 {{count}} 卷",
     "added": "已添加《{{title}}》",
     "addedBatch": "已添加《{{title}}》及 {{count}} 项书籍内容",
     "addContents": "添加 {{count}} 项内容",
