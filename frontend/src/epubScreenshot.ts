@@ -1,6 +1,6 @@
 import { prepareScreenshotImages, rasterizeScreenshot, waitForScreenshotImage } from "./screenshotImage";
 import { screenshotStep, screenshotTask, waitForScreenshot } from "./screenshotTask";
-import { screenshotRange, screenshotRoot, restoreScreenshotScroll, type ScreenshotCapture } from "./screenshotSelection";
+import { screenshotRange, screenshotRoot, restoreScreenshotScroll, type ScreenshotSnapshot } from "./screenshotSelection";
 
 function fontFamilies(value: string): string[] {
   return value.split(",").map(family => family.trim().replace(/^['"]|['"]$/g, "").toLowerCase());
@@ -79,8 +79,9 @@ async function fontFaces(doc: Document, signal: AbortSignal, elements: Element[]
 }
 
 /** Keep publisher CSS isolated, including while measuring and rasterizing an excerpt. */
-export function renderEpubScreenshot(source: string, width: number, maxHeight: number, viewportHeight = 600, parent?: AbortSignal, capture?: ScreenshotCapture): Promise<HTMLCanvasElement> {
+export function renderEpubScreenshot({ document: source, viewport, capture }: ScreenshotSnapshot, maxHeight: number, parent?: AbortSignal): Promise<HTMLCanvasElement> {
   return screenshotTask(async signal => {
+    const { width, height: viewportHeight } = viewport;
     const frame = document.createElement("iframe");
     frame.setAttribute("sandbox", "allow-same-origin");
     frame.setAttribute("aria-hidden", "true");
@@ -96,18 +97,18 @@ export function renderEpubScreenshot(source: string, width: number, maxHeight: n
         document.body.append(frame);
       }), signal);
       const doc = frame.contentDocument!;
-      const range = capture ? screenshotRange(doc, capture) : null;
-      let selected = range?.commonAncestorContainer || doc.body;
+      const range = screenshotRange(doc, capture);
+      let selected = range.commonAncestorContainer;
       if (selected.nodeType !== Node.ELEMENT_NODE) selected = selected.parentNode!;
       let whole: Element | null = null;
-      if (range && range.startContainer === range.endContainer && range.startContainer.nodeType === Node.ELEMENT_NODE) {
+      if (range.startContainer === range.endContainer && range.startContainer.nodeType === Node.ELEMENT_NODE) {
         const container = range.startContainer as Element;
         if (range.startOffset === 0 && range.endOffset === container.childNodes.length) whole = container;
         else if (range.endOffset === range.startOffset + 1 && container.childNodes[range.startOffset]?.nodeType === Node.ELEMENT_NODE) whole = container.childNodes[range.startOffset] as Element;
       }
       const target = whole || selected as Element;
-      const elements = [target, ...target.querySelectorAll("*")].filter(node => !range || range.intersectsNode(node));
-      const scope = capture ? screenshotRoot(doc, capture) : doc.body;
+      const elements = [target, ...target.querySelectorAll("*")].filter(node => range.intersectsNode(node));
+      const scope = screenshotRoot(doc, capture);
       // Unselected inline siblings still shape and wrap the selected text. Embed
       // fonts for the retained paint context, not only the disclosure range.
       const fontRoot = scope === doc.documentElement ? doc.body : scope;
@@ -148,28 +149,17 @@ export function renderEpubScreenshot(source: string, width: number, maxHeight: n
         ]);
         return prepareScreenshotImages(resourceElements, signal);
       }, signal);
-      const root = doc.documentElement;
-      root.setAttribute("xmlns:epub", "http://www.idpf.org/2007/ops");
-      if (capture) restoreScreenshotScroll(doc, capture);
-      else {
-        // Legacy callers without a selection descriptor export the complete supplied document.
-        const vertical = getComputedStyle(doc.body).writingMode.startsWith("vertical");
-        root.style.setProperty("transform", "none", "important");
-        root.style.setProperty("overflow", "visible", "important");
-        root.style.setProperty("width", width + "px", "important");
-        root.style.setProperty("height", vertical ? viewportHeight + "px" : "auto", "important");
-      }
-      const bounds = range
-        ? [whole ? whole.getBoundingClientRect() : range.getBoundingClientRect()]
-        : [root, ...doc.body.querySelectorAll("*")].map(node => node.getBoundingClientRect());
-      const left = Math.floor(Math.min(...bounds.map(rect => rect.left), ...(range ? [] : [0])));
-      const top = Math.floor(Math.min(...bounds.map(rect => rect.top), ...(range ? [] : [0])));
-      const right = Math.ceil(Math.max(...bounds.map(rect => rect.right), ...(range ? [] : [width, root.scrollWidth])));
-      const bottom = Math.ceil(Math.max(...bounds.map(rect => rect.bottom), ...(range ? [] : [1, doc.body.scrollHeight, root.scrollHeight > viewportHeight ? root.scrollHeight : 0])));
+      doc.documentElement.setAttribute("xmlns:epub", "http://www.idpf.org/2007/ops");
+      restoreScreenshotScroll(doc, capture);
+      const bounds = (whole ?? range).getBoundingClientRect();
+      const left = Math.floor(bounds.left);
+      const top = Math.floor(bounds.top);
+      const right = Math.ceil(bounds.right);
+      const bottom = Math.ceil(bounds.bottom);
       const captureWidth = right - left;
       const captureHeight = bottom - top;
       if (!(captureWidth > 0 && captureHeight > 0) || captureWidth > maxHeight || captureHeight > maxHeight || captureWidth * captureHeight > width * maxHeight) throw new Error("selection-size");
-      const mask = range && !whole ? Array.from(range.getClientRects(), rect => ({ x: rect.left - left, y: rect.top - top, width: rect.width, height: rect.height })) : undefined;
+      const mask = !whole ? Array.from(range.getClientRects(), rect => ({ x: rect.left - left, y: rect.top - top, width: rect.width, height: rect.height })) : undefined;
       if (mask) {
         // Unselected boxes may still paint backgrounds inside the rectangular crop.
         // Embed those CSS resources without loading unrelated foreground images.
@@ -184,10 +174,9 @@ export function renderEpubScreenshot(source: string, width: number, maxHeight: n
       }
       // Keep the publication paint tree, including every ancestor effect. The TXT
       // application shell is outside this boundary; crop only after presentation freezes.
-      const paintRoot = range ? scope : root;
       const backdrop: string[] = [];
-      for (let ancestor = paintRoot.parentElement; ancestor; ancestor = ancestor.parentElement) backdrop.unshift(getComputedStyle(ancestor).backgroundColor);
-      return await screenshotStep("rasterize", () => rasterizeScreenshot(paintRoot as HTMLElement, {
+      for (let ancestor = scope.parentElement; ancestor; ancestor = ancestor.parentElement) backdrop.unshift(getComputedStyle(ancestor).backgroundColor);
+      return await screenshotStep("rasterize", () => rasterizeScreenshot(scope as HTMLElement, {
         signal,
         width: captureWidth, height: captureHeight,
         clip: { x: left + (doc.defaultView?.scrollX || 0), y: top + (doc.defaultView?.scrollY || 0), width: captureWidth, height: captureHeight },

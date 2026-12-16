@@ -1,3 +1,4 @@
+import { bodySnapshot } from "./screenshotFixture";
 import { fireEvent } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { screenshotRange } from "../src/screenshotSelection";
@@ -79,8 +80,8 @@ async function loadCapture(width = 772, height = 400) {
   for (const [target, original] of [[doc.documentElement, parsed.documentElement], [doc.body, parsed.body]]) {
     for (const attribute of Array.from(original.attributes)) target.setAttribute(attribute.name, attribute.value);
   }
-  Object.defineProperties(doc.documentElement, { scrollWidth: { value: width }, scrollHeight: { value: height } });
-  vi.spyOn(doc.documentElement, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, width, height));
+  vi.spyOn(frame.contentWindow!, "scrollTo").mockImplementation(() => {});
+  vi.spyOn(doc.body, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, width, height));
   fireEvent.load(frame);
   return { frame, doc };
 }
@@ -90,7 +91,7 @@ const source = '<!doctype html><html><head><style>@font-face{font-family:book;sr
 it("rasterizes in a sandbox with embedded font CSS and removes the temporary frame", async () => {
   const canvas = document.createElement("canvas");
   vi.mocked(rasterizeScreenshot).mockResolvedValueOnce(canvas);
-  const rendering = renderEpubScreenshot(source, 772, 12000);
+  const rendering = renderEpubScreenshot(bodySnapshot(source, 772), 12000);
   const { frame, doc } = await loadCapture();
   expect(frame.getAttribute("sandbox")).toBe("allow-same-origin");
   expect(frame.srcdoc).toContain("script-src 'none'");
@@ -115,7 +116,7 @@ it.each([false, true])("serializes EPUB semantic attributes as valid XML with an
     expect(parsed.querySelector("body")!.getAttributeNS(namespace, "type")).toBe("bodymatter");
     return canvas;
   });
-  const rendering = renderEpubScreenshot(chapter, 390, 12000);
+  const rendering = renderEpubScreenshot(bodySnapshot(chapter, 390), 12000);
   await loadCapture(390, 400);
   expect(await rendering).toBe(canvas);
 });
@@ -125,7 +126,7 @@ it("allows and embeds self-hosted reader fonts before rasterizing", async () => 
   vi.mocked(rasterizeScreenshot).mockResolvedValueOnce(document.createElement("canvas"));
   const fetchFont = vi.fn().mockResolvedValue({ ok: true, blob: async () => new Blob(["font"], { type: "font/woff2" }) });
   vi.stubGlobal("fetch", fetchFont);
-  const rendering = renderEpubScreenshot(source.replace("data:font/woff2;base64,AA==", "/assets/reader.woff2"), 772, 12000);
+  const rendering = renderEpubScreenshot(bodySnapshot(source.replace("data:font/woff2;base64,AA==", "/assets/reader.woff2"), 772), 12000);
   const loaded = loadCapture();
   const capture = document.querySelector<HTMLIFrameElement>('iframe[aria-hidden="true"]')!;
   // jsdom drops the font-face src descriptor from CSSOM serialization.
@@ -144,7 +145,7 @@ it("allows and embeds self-hosted reader fonts before rasterizing", async () => 
 // Keep a tall document's layout intact and let the rasterizer manage the output pixel budget.
 it("passes long CSS dimensions to the budgeted rasterizer without resizing layout", async () => {
   vi.mocked(rasterizeScreenshot).mockResolvedValueOnce(document.createElement("canvas"));
-  const rendering = renderEpubScreenshot(source, 772, 12000);
+  const rendering = renderEpubScreenshot(bodySnapshot(source, 772), 12000);
   await loadCapture(772, 11000);
   await rendering;
   const options = vi.mocked(rasterizeScreenshot).mock.lastCall![1]!;
@@ -156,7 +157,7 @@ it("passes long CSS dimensions to the budgeted rasterizer without resizing layou
 it("loads book illustrations without waiting for a pending SVG decode", async () => {
   const canvas = document.createElement("canvas");
   vi.mocked(rasterizeScreenshot).mockResolvedValueOnce(canvas);
-  const rendering = renderEpubScreenshot(source.replace("</p>", '<img src="data:image/svg+xml,%3Csvg%2F%3E"></p>'), 390, 12000);
+  const rendering = renderEpubScreenshot(bodySnapshot(source.replace("</p>", '<img src="data:image/svg+xml,%3Csvg%2F%3E"></p>'), 390), 12000);
   const loaded = loadCapture(390, 400);
   const image = document.querySelector<HTMLIFrameElement>('iframe[aria-hidden="true"]')!.contentDocument!.querySelector("img")!;
   Object.defineProperties(image, { complete: { value: true }, naturalWidth: { value: 16 } });
@@ -184,7 +185,7 @@ it.each(["href", "xlink:href", "both"])("prepares SVG %s resources without chang
     expect(new DOMParser().parseFromString(xml, "application/xhtml+xml").querySelector("parsererror")).toBeNull();
     return canvas;
   });
-  const rendering = renderEpubScreenshot(source.replace("</p>", picture + "</p>"), 390, 12000);
+  const rendering = renderEpubScreenshot(bodySnapshot(source.replace("</p>", picture + "</p>"), 390), 12000);
   await loadCapture(390, 400);
   expect(await rendering).toBe(canvas);
   expect(fetchImage).toHaveBeenCalledExactlyOnceWith(location.origin + "/api/images/note", { signal: expect.any(AbortSignal) });
@@ -192,7 +193,7 @@ it.each(["href", "xlink:href", "both"])("prepares SVG %s resources without chang
 
 // Reject dimensions beyond the export limit before allocating pixels or silently clipping the passage.
 it("rejects excessive dimensions without truncating or allocating a canvas", async () => {
-  const rendering = renderEpubScreenshot(source, 772, 12000);
+  const rendering = renderEpubScreenshot(bodySnapshot(source, 772), 12000);
   const rejected = expect(rendering).rejects.toThrow("selection-size");
   const { frame } = await loadCapture(772, 12001);
   await rejected;
@@ -203,10 +204,10 @@ it("rejects excessive dimensions without truncating or allocating a canvas", asy
 // Vertical text can extend left of the viewport; include that overflow without changing line breaks.
 it("includes leftward vertical overflow without changing the measured layout", async () => {
   vi.mocked(rasterizeScreenshot).mockResolvedValueOnce(document.createElement("canvas"));
-  const rendering = renderEpubScreenshot(source, 772, 12000);
+  const rendering = renderEpubScreenshot(bodySnapshot(source, 772), 12000);
   const loaded = loadCapture();
   const frame = document.querySelector<HTMLIFrameElement>('iframe[aria-hidden="true"]')!;
-  vi.spyOn(frame.contentDocument!.querySelector("p")!, "getBoundingClientRect").mockReturnValue(new DOMRect(-300, 0, 500, 400));
+  vi.mocked(frame.contentDocument!.body.getBoundingClientRect).mockReturnValue(new DOMRect(-300, 0, 1072, 400));
   await loaded;
   await rendering;
   expect(rasterizeScreenshot).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ width: 1072, clip: { x: -300, y: 0, width: 1072, height: 400 } }));
@@ -215,7 +216,7 @@ it("includes leftward vertical overflow without changing the measured layout", a
 // A failed rasterizer must not leave a hidden capture document attached to the page.
 it("removes the temporary frame if rasterization fails", async () => {
   vi.mocked(rasterizeScreenshot).mockRejectedValueOnce(new Error("render-failed"));
-  const rendering = renderEpubScreenshot(source, 772, 12000);
+  const rendering = renderEpubScreenshot(bodySnapshot(source, 772), 12000);
   const rejected = expect(rendering).rejects.toThrow("render-failed");
   const { frame } = await loadCapture();
   await rejected;
@@ -235,7 +236,8 @@ it("embeds unselected context families and subsets without expanding the disclos
   const excerpt = selectedEpubContent(doc, doc.getSelection());
   expect(excerpt.text).toBe("中");
   vi.mocked(rasterizeScreenshot).mockResolvedValueOnce(document.createElement("canvas"));
-  const rendering = renderEpubScreenshot(excerpt.document!, 390, 12000, 740, undefined, excerpt.capture);
+  if (!excerpt.document) throw new Error("Missing selection");
+  const rendering = renderEpubScreenshot(excerpt, 12000);
   const loaded = loadCapture(390, 400);
   const frame = document.querySelector<HTMLIFrameElement>('iframe[aria-hidden="true"]')!;
   const rect = new DOMRect(80, 20, 17, 25);
@@ -244,7 +246,6 @@ it("embeds unselected context families and subsets without expanding the disclos
     getClientRects: { configurable: true, value: () => [rect] },
   });
   const captured = frame.contentDocument!;
-  vi.spyOn(frame.contentWindow!, "scrollTo").mockImplementation(() => {});
   for (const [index, rule] of (Array.from(captured.styleSheets[0].cssRules) as CSSFontFaceRule[]).entries()) {
     const unicode = index === 0 ? "U+4E2D" : "U+57FA";
     const original = rule.style.getPropertyValue.bind(rule.style);
@@ -276,7 +277,7 @@ it("embeds only used families and Unicode subsets, with deduplicated parallel re
   const fetchFont = vi.fn(() => response);
   vi.stubGlobal("fetch", fetchFont);
   vi.mocked(rasterizeScreenshot).mockResolvedValueOnce(document.createElement("canvas"));
-  const rendering = renderEpubScreenshot(source.replace(/<style>[\s\S]*?<\/style>/, '<style>' + css + 'p{font-family:book}</style>'), 390, 12000);
+  const rendering = renderEpubScreenshot(bodySnapshot(source.replace(/<style>[\s\S]*?<\/style>/, '<style>' + css + 'p{font-family:book}</style>'), 390), 12000);
   const loaded = loadCapture(390, 400);
   const doc = document.querySelector<HTMLIFrameElement>('iframe[aria-hidden="true"]')!.contentDocument!;
   faces.forEach(([family, url, range], i) => {
@@ -306,7 +307,7 @@ it("embeds only used families and Unicode subsets, with deduplicated parallel re
 // Recreate the original viewport height so viewport-dependent rules match what the reader saw.
 it("preserves the original reading viewport instead of using a fixed capture height", async () => {
   vi.mocked(rasterizeScreenshot).mockResolvedValueOnce(document.createElement("canvas"));
-  const rendering = renderEpubScreenshot(source, 390, 12000, 740);
+  const rendering = renderEpubScreenshot(bodySnapshot(source, 390, 740), 12000);
   const { frame } = await loadCapture(390, 400);
   expect(frame.style.width).toBe("390px");
   expect(frame.style.height).toBe("740px");
@@ -318,7 +319,7 @@ it("preserves the original reading viewport instead of using a fixed capture hei
 it("times out stalled rasterization and removes its isolated document", async () => {
   vi.useFakeTimers();
   vi.mocked(rasterizeScreenshot).mockImplementationOnce(() => new Promise(() => {}));
-  const rendering = renderEpubScreenshot(source, 772, 12000);
+  const rendering = renderEpubScreenshot(bodySnapshot(source, 772), 12000);
   const rejected = expect(rendering).rejects.toThrow("screenshot-timeout");
   const { frame } = await loadCapture();
   await vi.advanceTimersByTimeAsync(1);
@@ -332,7 +333,7 @@ it("times out stalled rasterization and removes its isolated document", async ()
 // Cancelling an unfinished frame load should reject immediately rather than wait for the timeout.
 it("cancels pending frame loads without waiting for the timeout", async () => {
   const controller = new AbortController();
-  const rendering = renderEpubScreenshot(source, 772, 12000, 600, controller.signal);
+  const rendering = renderEpubScreenshot(bodySnapshot(source, 772, 600), 12000, controller.signal);
   const rejected = expect(rendering).rejects.toThrow("cancelled");
   const frame = document.querySelector('iframe[aria-hidden="true"]')!;
   controller.abort(new Error("cancelled"));
@@ -349,7 +350,7 @@ it("preloads generated-content fonts, not just the normal text face, before meas
     : computed(node));
   const load = vi.fn().mockResolvedValue([]);
   vi.mocked(rasterizeScreenshot).mockResolvedValueOnce(document.createElement("canvas"));
-  const rendering = renderEpubScreenshot(source, 390, 12000);
+  const rendering = renderEpubScreenshot(bodySnapshot(source, 390), 12000);
   const pending = loadCapture(390, 400);
   const frame = document.querySelector<HTMLIFrameElement>('iframe[aria-hidden="true"]')!;
   Object.defineProperty(frame.contentDocument!, "fonts", { value: { ready: Promise.resolve(), load } });
@@ -362,7 +363,7 @@ it.each(["media", "supports"])("does not embed inactive %s font rules from a fal
   const conditional = kind === "media" ? "@media (min-width:10000px)" : "@supports (display:unsupported-value)";
   const html = '<html><head><style>' + conditional + '{@font-face{font-family:inactive;src:url(/missing-font.woff2)}}@font-face{font-family:book;src:url(data:font/woff2;base64,AA==)}p{font-family:inactive,book}</style></head><body><p>正文</p></body></html>';
   vi.mocked(rasterizeScreenshot).mockResolvedValue(document.createElement("canvas"));
-  const pending = renderEpubScreenshot(html, 772, { title: "书名", text: "正文" }, false);
+  const pending = renderEpubScreenshot(bodySnapshot(html, 772), 12000);
   const { doc } = await loadCapture();
   Object.defineProperty(doc.defaultView!, "matchMedia", { value: () => ({ matches: false }) });
   Object.defineProperty(doc.defaultView!, "CSS", { value: { supports: () => false } });
@@ -375,7 +376,7 @@ it.each(["media", "supports"])("does not embed inactive %s font rules from a fal
 it("embeds a native loaded subset used by generated content even without its glyph in textContent", async () => {
   const html = '<html><head><style>@font-face{font-family:book;src:url(data:font/woff2;base64,AA==);unicode-range:U+4E2D}@font-face{font-family:book;src:url(data:font/woff2;base64,AQ==);unicode-range:U+03B1}p{font-family:book}</style></head><body><p>中</p></body></html>';
   vi.mocked(rasterizeScreenshot).mockResolvedValue(document.createElement("canvas"));
-  const pending = renderEpubScreenshot(html, 772, { title: "书名", text: "中" }, false);
+  const pending = renderEpubScreenshot(bodySnapshot(html, 772), 12000);
   const { doc } = await loadCapture();
   const rule = doc.styleSheets[0].cssRules[1] as CSSFontFaceRule;
   Object.defineProperty(doc, "fonts", { value: { ready: Promise.resolve(), load: async () => [], *[Symbol.iterator]() {

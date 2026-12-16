@@ -1,3 +1,4 @@
+import { bodySnapshot } from "./screenshotFixture";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Reader } from "../src/components/Reader";
@@ -80,7 +81,7 @@ it("puts compact attribution below the passage and scales the final PNG without 
   const fonts: string[] = [];
   drawn.mockImplementation(() => fonts.push(ctx.font));
   try {
-    await renderReaderScreenshot({ text: "正文", document: "<p>正文</p>", title: "书名", chapter: "第 13 章", style });
+    await renderReaderScreenshot({ text: "正文", ...bodySnapshot("<p>正文</p>", 772), title: "书名", chapter: "第 13 章", style });
     expect(fonts).toEqual(["400 12px serif"]);
     expect(drawn.mock.calls).toEqual([["书名 · 第 13 章", 16, 626]]);
     expect(ctx.drawImage).toHaveBeenCalledWith(passage, 16, 16, 772, 600);
@@ -133,8 +134,8 @@ it("captures just selected TXT text and clears stale selections after chapter na
   fireEvent.click(screen.getByRole("button", { name: "选段截图" }));
   await screen.findByAltText("所选文字截图预览");
   expect(drawn.mock.calls.map(call => call[0])).toEqual(["测试书籍 · 第一章"]);
-  const snapshot = new DOMParser().parseFromString(rasterize.mock.lastCall![0], "text/html");
-  expect(screenshotRange(snapshot, rasterize.mock.lastCall![5]!).toString()).toBe("选择中间文");
+  const snapshot = new DOMParser().parseFromString(rasterize.mock.lastCall![0].document, "text/html");
+  expect(screenshotRange(snapshot, rasterize.mock.lastCall![0].capture).toString()).toBe("选择中间文");
   expect(snapshot.querySelector(".reader-body")!.getAttribute("style")).toBe(text.closest(".reader-body")!.getAttribute("style"));
   expect(snapshot.querySelector(".epub-content")!.outerHTML).toBe(text.closest(".epub-content")!.outerHTML);
   fireEvent.click(screen.getByRole("button", { name: "关闭" }));
@@ -167,9 +168,9 @@ it("captures styled EPUB markup without injecting publisher CSS into the app", a
   expect(snapshotDocument).toHaveBeenCalledTimes(1);
   await screen.findByAltText("所选文字截图预览");
   expect(drawn.mock.calls.map(call => call[0])).toEqual(["测试书籍 · 第一章"]);
-  const snapshot = new DOMParser().parseFromString(rasterize.mock.lastCall![0], "text/html");
+  const snapshot = new DOMParser().parseFromString(rasterize.mock.lastCall![0].document, "text/html");
   expect(snapshot.body.innerHTML).toBe(doc.body.innerHTML);
-  expect(screenshotRange(snapshot, rasterize.mock.lastCall![5]!).toString()).toBe("正文摘录");
+  expect(screenshotRange(snapshot, rasterize.mock.lastCall![0].capture).toString()).toBe("正文摘录");
   expect(snapshot.head.textContent).toContain("writing-mode: vertical-rl;");
   expect(snapshot.head.textContent).toContain("color: red;");
   expect(document.head.textContent).not.toContain("writing-mode:vertical-rl;color:red");
@@ -204,8 +205,8 @@ it("uses the source viewport when rasterizing and composing a selected EPUB pass
   const passage = document.createElement("canvas");
   passage.width = 780; passage.height = 1000;
   const rasterize = vi.spyOn(epubScreenshot, "renderEpubScreenshot").mockResolvedValue(passage);
-  await renderReaderScreenshot({ text: "正文", document: "<p>正文</p>", viewport: { width: 390, height: 740 }, style });
-  expect(rasterize).toHaveBeenCalledWith("<p>正文</p>", 390, 12000, 740, expect.any(AbortSignal), undefined);
+  await renderReaderScreenshot({ text: "正文", ...bodySnapshot("<p>正文</p>", 390, 740), style });
+  expect(rasterize).toHaveBeenCalledWith(expect.objectContaining(bodySnapshot("<p>正文</p>", 390, 740)), 12000, expect.any(AbortSignal));
   const ctx = HTMLCanvasElement.prototype.getContext.call(document.createElement("canvas"), "2d")!;
   expect(ctx.drawImage).toHaveBeenCalledWith(passage, 16, 16, 390, 500);
   expect(ctx.scale).toHaveBeenCalledWith(2, 2);

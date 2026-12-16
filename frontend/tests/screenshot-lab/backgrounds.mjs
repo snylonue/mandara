@@ -61,7 +61,7 @@ try {
           const r = doc.querySelector(selector).getBoundingClientRect();
           return { x: r.left - clip.x, y: r.top - clip.y, width: r.width, height: r.height };
         });
-        const passage = await renderEpubScreenshot(excerpt.document, excerpt.viewport.width, 12000, excerpt.viewport.height, undefined, excerpt.capture);
+        const passage = await renderEpubScreenshot(excerpt, 12000);
         const png = await renderReaderScreenshot({ ...excerpt, style: { background: "#f4ecd8", foreground: "#222", muted: "#888", accent: "#287", fontFamily: "serif" } });
         const data = await new Promise(resolve => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.readAsDataURL(png); });
         const mask = Array.from(range.getClientRects(), r => ({ x: r.left - clip.x, y: r.top - clip.y, width: r.width, height: r.height }));

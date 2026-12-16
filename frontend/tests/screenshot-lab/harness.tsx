@@ -250,14 +250,7 @@ const descriptor = (el: Element) => {
         useCORS: true,
       });
     else if (name === "current-passage")
-      canvas = await renderEpubScreenshot(
-        excerpt.document,
-        excerpt.viewport.width,
-        12000,
-        excerpt.viewport.height,
-        undefined,
-        excerpt.capture,
-      );
+      canvas = await renderEpubScreenshot(excerpt, 12000);
     else if (name === "current-png")
       canvas = await bitmap(
         await renderReaderScreenshot({

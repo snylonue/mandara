@@ -130,16 +130,6 @@ export function Reader({
     setScreenshotHint(false);
   }
 
-  function scrollToFragId(frag: string | null) {
-    // The chapter content carries the original element ids, so a TOC
-    // fragment entry (`file.html#section`) can scroll into its section.
-    requestAnimationFrame(() => {
-      if (frag && epubRef.current) { epubRef.current.scrollToFragment(frag); return; }
-      const el = frag ? Array.from(articleRef.current?.querySelectorAll("[id]") ?? []).find((el) => el.id === frag) : null;
-      if (el) el.scrollIntoView({ block: "start" });
-    });
-  }
-
   // Load chapter content (cached), and restore scroll by fraction once.
   useEffect(() => {
     const cached = chapterCache.get(idx);
@@ -154,10 +144,7 @@ export function Reader({
       if (cancelled) return;
       setChapter(c);
       setLoading(false);
-      if (!c.content.startsWith("<!doctype html>")) {
-        restoreScroll(fraction);
-        scrollToFragId(frag);
-      }
+      if (!c.content.startsWith("<!doctype html>")) restoreScroll(fraction);
     }
     if (cached) display(cached);
     else {
@@ -217,7 +204,7 @@ export function Reader({
       const clamped = Math.max(0, Math.min(next, chapters.length - 1));
       if (clamped === idx) {
         // Same chapter: the content is already rendered — scroll directly.
-        if (frag) scrollToFragId(frag);
+        if (frag) epubRef.current?.scrollToFragment(frag);
         else {
           if (epubRef.current) epubRef.current.restoreFraction(0);
           else restoreScroll(0);

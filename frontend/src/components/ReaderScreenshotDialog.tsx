@@ -4,12 +4,12 @@ import { renderReaderScreenshot, type ScreenshotOptions, type ScreenshotStyle, t
 import { Modal } from "./Modal";
 import { ScreenshotStepError } from "../screenshotTask";
 
-export interface ReaderExcerpt extends ScreenshotSelection {
+export type ReaderExcerpt = ScreenshotSelection & {
   title: string;
   chapter: string;
   chapterIdx: number;
   style: ScreenshotStyle;
-}
+};
 
 export function ReaderScreenshotDialog({ excerpt, shareLink, createShareLink, onClose }: {
   excerpt: ReaderExcerpt;
@@ -35,11 +35,12 @@ export function ReaderScreenshotDialog({ excerpt, shareLink, createShareLink, on
   const canCopy = window.isSecureContext && !!navigator.clipboard?.write && typeof ClipboardItem !== "undefined";
   const options = useMemo<ScreenshotOptions>(() => {
     const url = showLink && link ? new URL(link, location.origin) : null;
-    url?.searchParams.set("chapter", String(excerpt.chapterIdx));
+    const { chapterIdx, title, chapter, ...selection } = excerpt;
+    url?.searchParams.set("chapter", String(chapterIdx));
     return {
-      text: excerpt.text, document: excerpt.document, capture: excerpt.capture, viewport: excerpt.viewport, style: excerpt.style,
-      title: showTitle ? excerpt.title : undefined,
-      chapter: showChapter ? excerpt.chapter : undefined,
+      ...selection,
+      title: showTitle ? title : undefined,
+      chapter: showChapter ? chapter : undefined,
       link: url?.href,
     };
   }, [excerpt, showTitle, showChapter, showLink, link]);

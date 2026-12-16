@@ -6,7 +6,7 @@
   border: 0;
 }
 
-/* Canonical text/plugin HTML and legacy EPUB imports. */
+/* Canonical text and plugin HTML fragments. */
 .epub-content {
   letter-spacing: 0.02em;
   word-wrap: break-word;

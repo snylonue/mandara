@@ -1,3 +1,4 @@
+import { bodySnapshot } from "../screenshotFixture";
 import { renderEpubScreenshot } from "../../src/epubScreenshot";
 import { renderReaderScreenshot } from "../../src/readerScreenshot";
 import { snapshotScreenshotDocument } from "../../src/screenshotSelection";
@@ -49,25 +50,22 @@ export async function checkBoundaries() {
     rejects(
       () =>
         renderEpubScreenshot(
-          source('<div style="height:12001px">正文</div>'),
-          772,
+          bodySnapshot(source('<div style="height:12001px">正文</div>'), 772),
           12000,
         ),
       "selection-size",
     ));
   await test("reject-over-width-limit", () =>
     rejects(
-      () => renderEpubScreenshot(source("<p>正文</p>"), 12001, 12000),
+      () => renderEpubScreenshot(bodySnapshot(source("<p>正文</p>"), 12001), 12000),
       "selection-size",
     ));
   await test("abort-cleans-export-frame", async () => {
     const count = document.querySelectorAll("iframe").length;
     const controller = new AbortController();
     const pending = renderEpubScreenshot(
-      source("<p>正文</p>"),
-      772,
+      bodySnapshot(source("<p>正文</p>"), 772, 700),
       12000,
-      700,
       controller.signal,
     );
     controller.abort(new Error("lab-cancelled"));
@@ -79,8 +77,7 @@ export async function checkBoundaries() {
     rejects(
       () =>
         renderEpubScreenshot(
-          source('<img src="/api/images/missing.png">'),
-          772,
+          bodySnapshot(source('<img src="/api/images/missing.png">'), 772),
           12000,
         ),
       "image-load",
@@ -89,21 +86,19 @@ export async function checkBoundaries() {
     rejects(
       () =>
         renderEpubScreenshot(
-          source(
+          bodySnapshot(source(
             "<p>正文</p>",
             "@font-face{font-family:labMissing;src:url(/api/images/missing.png)}p{font-family:labMissing}",
-          ),
-          772,
+          ), 772),
           12000,
         ),
       "font-load",
     ));
   await test("canvas-budget-keeps-final-content", async () => {
     const canvas = await renderEpubScreenshot(
-      source(
+      bodySnapshot(source(
         '<div style="height:9500px;position:relative"><div style="position:absolute;bottom:0;width:100%;height:20px;background:rgb(255,0,0)">末尾</div></div>',
-      ),
-      772,
+      ), 772),
       12000,
     );
     if (
@@ -120,7 +115,7 @@ export async function checkBoundaries() {
       canvas.width + "x" + canvas.height + " pixels; final marker preserved"
     );
   });
-  await test("missing-background-is-explicit-error", () => rejects(() => renderEpubScreenshot(source('<p style="height:80px;background:url(/api/images/missing.png)">缺失背景</p>'), 320, 12000), "image-load"));
+  await test("missing-background-is-explicit-error", () => rejects(() => renderEpubScreenshot(bodySnapshot(source('<p style="height:80px;background:url(/api/images/missing.png)">缺失背景</p>'), 320), 12000), "image-load"));
   await test("small-selection-in-large-context", async () => {
     const frame = document.createElement("iframe");
     frame.style.cssText = "position:fixed;left:-100000px;width:320px;height:600px";
@@ -133,7 +128,7 @@ export async function checkBoundaries() {
       await doc.fonts.ready;
       const range = doc.createRange(); range.selectNode(doc.querySelector("#selection")!);
       const snapshot = snapshotScreenshotDocument(doc, range);
-      const canvas = await renderEpubScreenshot(snapshot.document, snapshot.viewport.width, 12000, snapshot.viewport.height, undefined, snapshot.capture);
+      const canvas = await renderEpubScreenshot(snapshot, 12000);
       if (canvas.height !== 200 || canvas.width > 650) throw new Error("Measured the whole chapter instead of the selected paragraph");
       const pixels = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height).data;
       let red = false;

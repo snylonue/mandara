@@ -1,3 +1,5 @@
+export type ScreenshotSnapshot = ReturnType<typeof snapshotScreenshotDocument>;
+
 export interface ScreenshotPoint {
   path: number[];
   offset: number;

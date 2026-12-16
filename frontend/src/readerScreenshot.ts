@@ -1,6 +1,6 @@
 import { screenshotStep, screenshotTask } from "./screenshotTask";
 import { screenshotPixelRatio } from "./screenshotCanvas";
-import { snapshotScreenshotDocument, type ScreenshotCapture } from "./screenshotSelection";
+import { snapshotScreenshotDocument, type ScreenshotSnapshot } from "./screenshotSelection";
 
 /** Extract only a selection wholly contained in the current chapter. */
 export function selectedChapterText(root: Element, selection: Selection | null): string {
@@ -23,14 +23,11 @@ export interface ScreenshotStyle {
   fontFamily: string;
 }
 
-export interface ScreenshotSelection {
-  text: string;
-  /** Full inert reader context; only the recorded range is exported. */
-  document?: string;
-  capture?: ScreenshotCapture;
-  /** Original CSS viewport; changing it changes wrapping and publication media queries. */
-  viewport?: { width: number; height: number };
-}
+/** A document is only exportable with its recorded range and original viewport. */
+export type ScreenshotSelection = { text: string } & (
+  | ScreenshotSnapshot
+  | { document?: never; capture?: never; viewport?: never }
+);
 
 /** Snapshot the full publication before a dialog takes focus; crop only after layout. */
 export function selectedEpubContent(doc: Document, selection: Selection | null): ScreenshotSelection {
@@ -47,12 +44,12 @@ export function selectedTextContent(root: HTMLElement, range: Range): Screenshot
   return { text, ...snapshotScreenshotDocument(root.ownerDocument, range, root) };
 }
 
-export interface ScreenshotOptions extends ScreenshotSelection {
+export type ScreenshotOptions = ScreenshotSelection & {
   title?: string;
   chapter?: string;
   link?: string;
   style: ScreenshotStyle;
-}
+};
 
 /** Wrap by grapheme so CJK, emoji and long URLs cannot overflow the card. */
 export function wrapScreenshotText(text: string, width: number, measure: (text: string) => number): string[] {
@@ -76,12 +73,14 @@ export function wrapScreenshotText(text: string, width: number, measure: (text: 
 export function renderReaderScreenshot(options: ScreenshotOptions, parent?: AbortSignal): Promise<Blob> {
   return screenshotTask(async signal => {
     if (!options.text.trim() || options.text.length > MAX_SCREENSHOT_TEXT) throw new Error("selection-size");
-    let width = options.viewport?.width ? Math.ceil(options.viewport.width) + PADDING * 2 : WIDTH;
-    const passage = options.document
-      ? await (await screenshotStep("loadRenderer", () => import("./epubScreenshot"), signal)).renderEpubScreenshot(options.document, width - PADDING * 2, MAX_HEIGHT, options.viewport?.height, signal, options.capture)
-      : null;
-    const passageWidth = passage ? parseFloat(passage.style.width) || width - PADDING * 2 : 0;
-    if (passage && options.capture) width = Math.ceil(passageWidth) + PADDING * 2;
+    let passage: HTMLCanvasElement | null = null;
+    let passageWidth = 0;
+    if (options.document !== undefined) {
+      const renderer = await screenshotStep("loadRenderer", () => import("./epubScreenshot"), signal);
+      passage = await renderer.renderEpubScreenshot(options, MAX_HEIGHT, signal);
+      passageWidth = parseFloat(passage.style.width) || options.viewport.width;
+    }
+    const width = passage ? Math.ceil(passageWidth) + PADDING * 2 : WIDTH;
     const passageHeight = passage ? Math.ceil(parseFloat(passage.style.height) || passage.height * passageWidth / passage.width) : 0;
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d");
