@@ -88,9 +88,7 @@ interface http {
     variant fetch-error {
         invalid-url,              // permanent: invalid HTTP method or URL
         denied(string),           // permanent: host policy rejected the URL
-        redirect-limit(u32),      // reserved for compatibility
         timeout(u64),             // transient: took longer than the cap
-        size-limit(u64),          // reserved for compatibility
         transport(string),        // transient-if-connect: DNS/TLS/connection
     }
 

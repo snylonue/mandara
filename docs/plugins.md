@@ -244,8 +244,7 @@ interface http {
     }
     record response { status: u16, headers: list<header>, body: list<u8>, final-url: string }
     variant fetch-error {
-        invalid-url, denied(string), redirect-limit(u32),
-        timeout(u64), size-limit(u64), transport(string),
+        invalid-url, denied(string), timeout(u64), transport(string),
     }
     fetch: func(request: request) -> result<response, fetch-error>;
 }
@@ -440,7 +439,6 @@ decides what a status means (4xx/5xx are plain `response`s, not errors):
   hosts in `NO_PROXY` connect directly. Useful where the server has no
   direct internet route.
 - **Size**: the host buffers the full response in memory without a byte cap.
-  `size-limit` and `redirect-limit` remain in WIT for compatibility only.
 - **No ambient credentials**: the host does not attach its own cookies or
   origin credentials. Plugin-supplied `Host`, `Content-Length`,
   `Transfer-Encoding`, and `Connection` headers are ignored. `Authorization`

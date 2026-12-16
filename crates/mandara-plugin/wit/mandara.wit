@@ -254,12 +254,8 @@ interface http {
         invalid-url,
         /// Permanent: host policy rejected the URL/scheme/address.
         denied(string),
-        /// Reserved for compatibility; not emitted by this host.
-        redirect-limit(u32),
         /// Transient: took longer than the (capped) timeout.
         timeout(u64),
-        /// Reserved for compatibility; not emitted by this host.
-        size-limit(u64),
         /// Transient-if-connect: DNS/TLS/connection problem.
         transport(string),
     }
