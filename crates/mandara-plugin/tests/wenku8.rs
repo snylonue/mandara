@@ -37,6 +37,14 @@ async fn compiled_guest_fetches_only_referenced_prose_images_and_all_plate_image
                 .iter()
                 .any(|(name, value)| name == "user-agent" && value == "Mandara test")
         );
+        assert_eq!(
+            headers
+                .iter()
+                .filter(|(name, _)| name == "accept-encoding")
+                .map(|(_, value)| value.as_str())
+                .collect::<Vec<_>>(),
+            ["identity"]
+        );
         recorded.lock().unwrap().push(target.to_string());
         let html = match target {
             "/modules/article/reader.php?aid=1" => r#"<td class="vcss">第一卷</td>

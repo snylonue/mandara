@@ -110,27 +110,35 @@ fn http_get(
     url: &str,
     referer: &str,
 ) -> Result<(u16, Vec<u8>), mandara::plugin::http::FetchError> {
-    let user_agent = config_string(config, "user-agent", DEFAULT_UA);
+    use mandara::plugin::http::{Header, Request};
+
+    let mut headers = vec![
+        Header {
+            name: "User-Agent".into(),
+            value: config_string(config, "user-agent", DEFAULT_UA),
+        },
+        // Wenku8 can return a 403 challenge for the host's gzip-only default.
+        Header {
+            name: "Accept-Encoding".into(),
+            value: "identity".into(),
+        },
+    ];
+    if !referer.is_empty() {
+        headers.push(Header {
+            name: "Referer".into(),
+            value: referer.into(),
+        });
+    }
+    let request = Request {
+        method: "GET".into(),
+        url: url.into(),
+        headers,
+        body: None,
+        timeout_ms: Some(15_000),
+    };
     let mut attempt = 0;
     loop {
         attempt += 1;
-        let mut headers = vec![mandara::plugin::http::Header {
-            name: "User-Agent".into(),
-            value: user_agent.clone(),
-        }];
-        if !referer.is_empty() {
-            headers.push(mandara::plugin::http::Header {
-                name: "Referer".into(),
-                value: referer.into(),
-            });
-        }
-        let request = mandara::plugin::http::Request {
-            method: "GET".into(),
-            url: url.into(),
-            headers,
-            body: None,
-            timeout_ms: Some(15_000),
-        };
         match mandara::plugin::http::fetch(&request) {
             // Retry on transient application states (429 rate limiting,
             // 5xx, anti-bot 403) and on transport-level errors: up to
