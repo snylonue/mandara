@@ -1,8 +1,8 @@
-// Plugin protocol v16: sources are acquired on demand.
+// Plugin protocol v17: sources are acquired on demand.
 // Plugins adapt upstream data and define opaque, stable IDs.
 // Metadata/content source selection belongs exclusively to the host.
 
-package mandara:plugin@0.16.0;
+package mandara:plugin@0.17.0;
 
 /// Shared types between mandara and plugins.
 interface types {
@@ -93,9 +93,8 @@ interface types {
         format: string,
     }
 
-    /// Content identity and loading, independent of book metadata.
+    /// Loading details for the requested content ID, independent of book metadata.
     record declared-content {
-        id: string,
         mode: content-mode,
         chapters: list<declared-chapter>,
     }
@@ -314,7 +313,8 @@ world mandara-plugin {
     /// none = book unavailable; some([]) = book has no files. No downloads.
     export list-content: func(config: list<config-value>, state: borrow<state>, reference: string) -> option<list<content-option>>;
 
-    /// Declare content identity, loading form and chapters together.
+    /// Declare loading and chapters for a stable, nonblank content ID.
+    /// The same ID is used for get-chapter and get-book-file; no aliases.
     /// none = content unavailable; this says nothing about metadata.
     /// The host persists the form at acquisition; plugins own fallback.
     export get-content: func(config: list<config-value>, state: borrow<state>, content-id: string) -> option<declared-content>;

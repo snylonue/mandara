@@ -42,7 +42,7 @@ async fn completed_guest_calls_cannot_create_references_after_unregistration() {
     )
     .unwrap();
     let content = plugins
-        .get_content(&source, "hello-1", true)
+        .get_content(&source, "hello-content-1", true)
         .await
         .unwrap()
         .unwrap();
@@ -208,7 +208,7 @@ async fn failed_edition_rolls_back_its_parent_then_retry_downloads_every_selecte
         source: &source,
         book_id: &book_id,
         overrides: MetadataOverrides::default(),
-        selected_contents: ["hello-1", "hello-content-2", "hello-content-1"]
+        selected_contents: ["hello-content-1", "hello-content-2", "hello-content-1"]
             .into_iter()
             .map(|content_id| SelectedContent {
                 content_id: content_id.parse().unwrap(),
@@ -272,8 +272,8 @@ async fn failed_edition_rolls_back_its_parent_then_retry_downloads_every_selecte
         .iter()
         .find(|f| f.external_id == "hello-content-1")
         .unwrap();
-    assert_eq!(first.label, "hello-1");
-    // A new declaration includes an inline body. Reattachment by alias must
+    assert_eq!(first.label, "hello-content-1");
+    // A new declaration includes an inline body. Reattachment must
     // preserve the stored content instead of re-ingesting the declaration.
     let second = entry
         .files
@@ -290,7 +290,7 @@ async fn failed_edition_rolls_back_its_parent_then_retry_downloads_every_selecte
             &entry.book.id,
             AttachContent::Plugin {
                 source: &source,
-                content_id: &"hello-2".parse().unwrap(),
+                content_id: &"hello-content-2".parse().unwrap(),
             },
             "修改标签",
         )

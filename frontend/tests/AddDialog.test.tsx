@@ -40,9 +40,9 @@ beforeEach(() => {
     if (path.includes("/lookup?")) return { total: 1, items: [item] };
     const q = new URLSearchParams(path.split("?")[1]).get("q");
     if (path.includes("/content-options?")) return q === "catalog" ? [
-      { id: "alias-a", title: "版本甲", available: true }, { id: "alias-b", title: "版本乙", available: true },
-    ] : [{ id: "alias-c", title: "独立版", available: true }];
-    if (path.includes("/content?")) return { id: q?.replace("alias-", "edition-"), mode: "chapters", chapter_count: 12 };
+      { id: "edition-a", title: "版本甲", available: true }, { id: "edition-b", title: "版本乙", available: true },
+    ] : [{ id: "edition-c", title: "独立版", available: true }];
+    if (path.includes("/content?")) return { id: q, mode: "chapters", chapter_count: 12 };
     if (path === "/books" || path === "/books/saved") return entry;
     if (path === "/books/saved/files") return { id: "edition", book_id: "saved" };
     throw new Error("Unexpected API call: " + path);
@@ -114,7 +114,7 @@ it("requires an explicit metadata source even when an upload was added first", a
   expect(JSON.parse(writes()[0][1]!.body as string)).toEqual({ metadata: { kind: "manual", title: "手填书目", authors: ["甲", "乙"] } });
 });
 
-it("creates a manual book and independently attaches canonical content without catalog lookup", async () => {
+it("creates a manual book and independently attaches content without catalog lookup", async () => {
   const user = dialog();
   await user.click(screen.getByLabelText("手动填写"));
   await user.type(screen.getByPlaceholderText("书名"), "手填书目");
@@ -124,7 +124,7 @@ it("creates a manual book and independently attaches canonical content without c
   await user.click(button("添加书籍"));
   await waitFor(() => expect(onAdded).toHaveBeenCalledOnce());
   expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual([
-    "/plugins/novelia/content-options?q=independent", "/plugins/novelia/content?q=alias-c", "/books", "/books/saved/files",
+    "/plugins/novelia/content-options?q=independent", "/plugins/novelia/content?q=edition-c", "/books", "/books/saved/files",
   ]);
   expect(JSON.parse(writes()[0][1]!.body as string)).toEqual({ metadata: { kind: "manual", title: "手填书目" } });
   expect(JSON.parse(writes()[1][1]!.body as string)).toEqual({ content: { source: "novelia", content_id: "edition-c" }, label: "译本" });
@@ -225,14 +225,14 @@ it("clears selected suggestions but retains independent editions when metadata c
   expect(JSON.parse(writes()[1][1]!.body as string).content.content_id).toBe("edition-c");
 });
 
-it("deduplicates aliases across the two selection groups without moving a selection", async () => {
+it("deduplicates content IDs across the two selection groups without moving a selection", async () => {
   const user = dialog();
   await independent();
   const original = handler;
-  handler = (path, init) => path.includes("/content?q=alias-a") ? Promise.resolve({ id: "edition-c", mode: "file", chapter_count: 1 }) : original(path, init);
+  handler = (path, init) => path.includes("/content-options?q=catalog")
+    ? Promise.resolve([{ id: "edition-c", title: "版本甲", available: true }]) : original(path, init);
   await pickMetadata();
   const row = (await screen.findByText("版本甲")).closest("li")!;
-  await user.click(within(row).getByRole("button", { name: "查看内容信息" }));
   expect((await within(row).findByRole("button", { name: "已选择此内容" }) as HTMLButtonElement).disabled).toBe(true);
   await user.click(button("添加书籍"));
   await waitFor(() => expect(onAdded).toHaveBeenCalledOnce());

@@ -1173,7 +1173,7 @@ export interface components {
                 book_id: string;
             };
             overrides?: components["schemas"]["ImportOverrides"];
-            /** @description Omit or send [] for metadata alone. Repeated canonical IDs attach once; the first label wins. */
+            /** @description Omit or send [] for metadata alone. Repeated content IDs attach once; the first label wins. */
             selected_contents?: {
                 content_id: string;
                 label?: string;
@@ -1404,7 +1404,7 @@ export interface components {
             available: boolean;
         };
         PluginContentPreview: {
-            /** @description Confirmed content ID, accepted by the content exports */
+            /** @description The requested content ID, unchanged */
             id: string;
             /** @enum {string} */
             mode: "chapters" | "file";

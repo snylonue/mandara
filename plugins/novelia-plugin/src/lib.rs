@@ -820,7 +820,6 @@ impl Guest for NoveliaPlugin {
             Id::Web(p, n) => {
                 let novel = settings.web(state, &p, &n)?;
                 Some(DeclaredContent {
-                    id: web_id(&p, &n),
                     mode: ContentMode::Chapters,
                     chapters: novel
                         .chapters()
@@ -837,7 +836,6 @@ impl Guest for NoveliaPlugin {
                 let volume = novel.upload(&v)?;
                 file_url(&settings, &n, volume)?;
                 Some(DeclaredContent {
-                    id: volume_id(&n, &v),
                     mode: ContentMode::File,
                     chapters: vec![],
                 })

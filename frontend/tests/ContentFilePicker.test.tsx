@@ -22,7 +22,7 @@ beforeEach(() => {
     if (path.includes("/content-options?")) return options;
     if (path.includes("/content?")) {
       const id = new URLSearchParams(path.split("?")[1]).get("q");
-      return { id: "canonical:" + id, mode: "file", chapter_count: 0 };
+      return { id, mode: "file", chapter_count: 0 };
     }
     throw new Error("Unexpected API call: " + path);
   });
@@ -45,7 +45,7 @@ it("lists filenames without previewing anything until the user requests a specif
   const choose = await within(rows[1]).findByRole("button", { name: "选择此文件" });
   expect(onPick).not.toHaveBeenCalled();
   await user.click(choose);
-  expect(onPick).toHaveBeenCalledWith({ source: source.id, id: "canonical:" + options[1].id, title: options[1].title });
+  expect(onPick).toHaveBeenCalledWith({ source: source.id, id: options[1].id, title: options[1].title });
   expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual([
     "/plugins/novelia/content-options?q=https%3A%2F%2Fn.novelia.cc%2Fwenku%2Fseries",
     "/plugins/novelia/content?q=" + encodeURIComponent(options[1].id),
@@ -93,7 +93,7 @@ it("uses content discovery instead of metadata lookup in the content pane", asyn
   const row = within(screen.getAllByRole("listitem")[0]);
   await user.click(row.getByRole("button", { name: "查看内容信息" }));
   await user.click(await row.findByRole("button", { name: "选择此文件" }));
-  expect(onPick).toHaveBeenCalledWith({ source: source.id, id: "canonical:" + options[0].id, title: options[0].title });
+  expect(onPick).toHaveBeenCalledWith({ source: source.id, id: options[0].id, title: options[0].title });
 });
 
 // Removing an in-flight provider must release the parent's busy state without awaiting the response.
@@ -117,8 +117,8 @@ it("matches listed files to local volumes without exposing internal IDs", async 
   await user.click(screen.getByRole("button", { name: "列出文件" }));
   await user.click(await screen.findByRole("button", { name: "使用这些文件并匹配卷册" }));
   await waitFor(() => expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ ready: true, assignments: [
-    expect.objectContaining({ targetId: "local-1", content: { kind: "plugin", source: "novelia", id: "canonical:" + options[0].id } }),
-    expect.objectContaining({ targetId: "local-2", content: { kind: "plugin", source: "novelia", id: "canonical:" + options[1].id } }),
+    expect.objectContaining({ targetId: "local-1", content: { kind: "plugin", source: "novelia", id: options[0].id } }),
+    expect.objectContaining({ targetId: "local-2", content: { kind: "plugin", source: "novelia", id: options[1].id } }),
   ] })));
   expect(screen.queryByText(options[0].id)).toBeNull();
   expect(screen.queryByText("内容 ID")).toBeNull();
@@ -135,7 +135,7 @@ it("skips unavailable volumes without shifting later matches or previewing skipp
   await user.click(await screen.findByRole("button", { name: "使用这些文件并匹配卷册" }));
   await waitFor(() => expect(onChange).toHaveBeenLastCalledWith({ ready: true, assignments: [
     expect.objectContaining({ targetId: "one", content: null }),
-    expect.objectContaining({ targetId: "two", content: expect.objectContaining({ id: "canonical:" + options[1].id }) }),
+    expect.objectContaining({ targetId: "two", content: expect.objectContaining({ id: options[1].id }) }),
   ] }));
   expect(api).toHaveBeenCalledTimes(2);
 });

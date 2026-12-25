@@ -347,11 +347,7 @@ impl Guest for ReaderPlugin {
                         })
                     })
                     .collect::<Option<Vec<_>>>()?;
-                Some(DeclaredContent {
-                    id: content_id,
-                    mode,
-                    chapters,
-                })
+                Some(DeclaredContent { mode, chapters })
             }
             Ok((status, _)) => {
                 if status != 404 {

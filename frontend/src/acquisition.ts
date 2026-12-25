@@ -6,7 +6,7 @@ import type {
   PluginAttachment, PluginBookImport, SeriesImportResult,
 } from "./types";
 
-// Drafts hold browser files and canonical preview IDs, not catalog records.
+// Drafts hold browser files and plugin content IDs, not catalog records.
 export type EditionSource =
   | { kind: "file"; file: File }
   | { kind: "plugin"; source: string; id: string };

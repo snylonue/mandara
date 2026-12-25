@@ -37,11 +37,11 @@ export function PluginContentChoice({ source, id, title, disabled, selected, onP
     return () => { window.clearTimeout(timer); controller.abort(); };
   }, [source, id, title, load, requested, retry, t]);
 
-  if (!requested) return <button type="button" disabled={disabled} onClick={() => setRequested(true)}>
-    {t("plugin.previewContent")}
+  const added = selected.some((item) => item.source === source && item.id === id);
+  if (!requested) return <button type="button" disabled={disabled || added} onClick={() => setRequested(true)}>
+    {t(added ? "library.sourceContentSelected" : "plugin.previewContent")}
   </button>;
 
-  const added = preview && selected.some((item) => item.source === source && item.id === preview.id);
   return <div className="field">
     <div role="status" className="hint">
       {error ? <>{error} <button type="button" className="btn link" disabled={disabled}
@@ -50,8 +50,8 @@ export function PluginContentChoice({ source, id, title, disabled, selected, onP
         : preview.mode === "file" ? t("library.sourceContentFile")
         : t("library.sourceContentChapters", { count: preview.chapter_count })}
     </div>
-    {preview && <button type="button" disabled={disabled || !!added}
-      onClick={() => onPick({ source, id: preview.id, title: title || preview.id })}>
+    {preview && <button type="button" disabled={disabled || added}
+      onClick={() => onPick({ source, id, title: title || id })}>
       {t(added ? "library.sourceContentSelected" : title === undefined ? "library.addSourceContent" : "plugin.chooseContentFile")}
     </button>}
   </div>;

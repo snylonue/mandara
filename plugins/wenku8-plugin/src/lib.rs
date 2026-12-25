@@ -1182,7 +1182,6 @@ impl Guest for Wenku8Plugin {
             })
             .collect();
         Some(DeclaredContent {
-            id: content_id,
             mode: ContentMode::Chapters,
             chapters,
         })

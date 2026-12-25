@@ -18,7 +18,10 @@ use wasmtime::component::{Component, HasSelf, Linker, Resource, ResourceTable};
 use wasmtime::{Config, Engine, Store};
 
 use crate::error::{BookEntryError, ImageStoreError, Result};
-use mandara_core::source::{SourceBook, SourceBookFile, SourceChapter, SourceSeries};
+use mandara_core::source::{
+    SourceBook, SourceBookFile, SourceChapter, SourceDeclaredChapter, SourceDeclaredContent,
+    SourceSeries,
+};
 use wasmtime::error::Context as _;
 
 use crate::http_fetch::{self, FetchPolicy, HttpFetcher};
@@ -528,19 +531,23 @@ impl PluginRuntime {
         )
     }
 
-    /// Content identity, loading and chapter declarations from one plugin call.
+    /// The guest declares loading and chapters for the caller's content ID.
     pub async fn get_content(
         &self,
         instance: &PluginInstance,
         content_id: &str,
-    ) -> Result<Option<mandara_core::source::SourceDeclaredContent>> {
+    ) -> Result<Option<SourceDeclaredContent>> {
         let (mut store, bindings, config, state) = self.instantiate_with_state(instance).await?;
         let content = instance.compiled().call_result(
             bindings
                 .call_get_content(&mut store, &config, state, content_id)
                 .await,
         )?;
-        Ok(content.map(Into::into))
+        Ok(content.map(|content| SourceDeclaredContent {
+            id: content_id.to_owned(),
+            mode: content.mode.into(),
+            chapters: content.chapters.into_iter().map(Into::into).collect(),
+        }))
     }
 
     /// Resolve a series into individually identified, validated member books.
@@ -602,20 +609,12 @@ impl From<ContentMode> for mandara_core::model::ContentMode {
     }
 }
 
-impl From<DeclaredContent> for mandara_core::source::SourceDeclaredContent {
-    fn from(content: DeclaredContent) -> Self {
+impl From<DeclaredChapter> for SourceDeclaredChapter {
+    fn from(chapter: DeclaredChapter) -> Self {
         Self {
-            id: content.id,
-            mode: content.mode.into(),
-            chapters: content
-                .chapters
-                .into_iter()
-                .map(|chapter| mandara_core::source::SourceDeclaredChapter {
-                    title: chapter.title,
-                    format: chapter.format,
-                    content: chapter.content,
-                })
-                .collect(),
+            title: chapter.title,
+            format: chapter.format,
+            content: chapter.content,
         }
     }
 }

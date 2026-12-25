@@ -227,7 +227,7 @@ impl<'resources> Library<'resources> {
             let library = Library::new(&db, plugins, &blobs, images, downloads);
             match job {
                 DownloadJob::Missing => {
-                    for idx in 0..file.chapter_count.max(1) {
+                    for idx in 0..file.chapter_count {
                         if let Err(error) = library.download_chapter(&file, idx).await {
                             warn!(file = %file.id, idx, %error, "chapter download failed");
                         }
@@ -492,7 +492,7 @@ impl<'resources> Library<'resources> {
         Ok(row)
     }
 
-    /// Canonical content identity is scoped to the local book. Reusing an edition
+    /// Content identity is scoped to the local book and plugin. Reusing an edition
     /// must not rebuild its cache, reset progress, or change its saved label.
     async fn attach_plugin_file(
         conn: &mut DbConnection,

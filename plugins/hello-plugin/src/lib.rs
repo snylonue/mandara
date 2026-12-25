@@ -239,12 +239,9 @@ impl Guest for HelloPlugin {
         _state: &State,
         content_id: String,
     ) -> Option<DeclaredContent> {
-        // Accept historical aliases, but always declare the stable content ID.
-        let (id, titles): (_, &[_]) = match content_id.as_str() {
-            "hello-1" | "hello-content-1" => {
-                ("hello-content-1", &["第一章 你好，书架", "第二章 世界很大"])
-            }
-            "hello-2" | "hello-content-2" => ("hello-content-2", &["幕后", "延迟加载", "空章节"]),
+        let titles: &[_] = match content_id.as_str() {
+            "hello-content-1" => &["第一章 你好，书架", "第二章 世界很大"],
+            "hello-content-2" => &["幕后", "延迟加载", "空章节"],
             _ => return None,
         };
         let chapters = titles
@@ -254,7 +251,7 @@ impl Guest for HelloPlugin {
             .map(|(index, title)| DeclaredChapter {
                 title: title.into(),
                 format: "text".into(),
-                content: match (id, index) {
+                content: match (content_id.as_str(), index) {
                     ("hello-content-2", 0) => Some(HELLO_BEHIND_THE_SCENES.into()),
                     ("hello-content-2", 2) => Some(String::new()),
                     _ => None,
@@ -262,7 +259,6 @@ impl Guest for HelloPlugin {
             })
             .collect();
         Some(DeclaredContent {
-            id: id.into(),
             mode: ContentMode::Chapters,
             chapters,
         })

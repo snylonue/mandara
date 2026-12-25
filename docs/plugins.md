@@ -154,8 +154,8 @@ state needs no conversion for this interface change.
   editions using `POST /api/books/{id}/files`, one at a time.
 - Metadata and content have independent IDs and interfaces. `get-book`
   returns only metadata; `get-content(content-id)` returns one declaration
-  containing identity, loading form and chapter titles with optional bodies. Its `none` means that content ID is unavailable, not a metadata
-  classification. Content attachment never requires `get-book`. The host stores
+  containing the loading form and chapter titles with optional bodies.
+  Its `none` means that content ID is unavailable, not a metadata classification. Content attachment never requires `get-book`. The host stores
   that form on the content item at acquisition; reads never infer it from
   capabilities. Plugins own any upstream fallback within the declared form.
   Uploaded files provide `file` content through the same parser, cache and
@@ -193,7 +193,7 @@ state needs no conversion for this interface change.
 ## Interface (WIT)
 
 Interface file: `crates/mandara-plugin/wit/mandara.wit`, world
-`mandara:plugin/mandara-plugin@0.16.0`. Every export is **required**;
+`mandara:plugin/mandara-plugin@0.17.0`. Every export is **required**;
 unsupported operations return `none` or an empty result. The `capabilities()`
 export lists the operations the plugin implements.
 
@@ -224,7 +224,7 @@ interface types {
     }
     record chapter { title: string, content: string, format: string }
     record declared-chapter { title: string, content: option<string>, format: string }
-    record declared-content { id: string, mode: content-mode, chapters: list<declared-chapter> }
+    record declared-content { mode: content-mode, chapters: list<declared-chapter> }
     record content-option { id: string, title: string, available: bool }
     variant catalog-entry { single(book-entry), series(series-entry) }
     record search-result { total: u64, items: list<catalog-entry> }
@@ -251,12 +251,12 @@ interface http {
 }
 ```
 
-**Independent declarations (v0.13.0).** `book-entry` is pure metadata.
-`get-content` returns `declared-content` with identity, loading form and
-chapter declarations in a single call; `none`
-only means content is unavailable. `declared-content` carries its own ID,
-loading form and optional chapter bodies. The hello plugin demonstrates
-`hello-1` metadata with `hello-content-1` as the canonical content ID.
+**Content IDs (v0.17.0).** `book-entry` is pure metadata. Use stable, nonblank
+content IDs without surrounding whitespace. `get-content` returns the loading
+form and chapters for the requested ID, not a replacement ID. Return `none`
+for unavailable content, not an empty directory: a successful declaration
+with zero chapters is an empty directory, including during a rebuild.
+Hello accepts `hello-1` for metadata and `hello-content-1` for content.
 Chapter-mode plugins declare the complete chapter directory in `get-content`
 when content is created. The host saves those chapter declarations with the
 content identity and loading form before acquisition returns. Missing bodies
@@ -286,7 +286,7 @@ World exports:
 | `search-books(config, state, query, offset, limit)` | `search` | Paginated catalog browsing |
 | `get-book(config, state, book-id)` | `lookup` | Single book (materialize on demand, refresh) |
 | `list-content(config, state, reference)` | `content-list` | Selectable content IDs under a book or series reference; no metadata import or file download |
-| `get-content(config, state, content-id)` | content acquisition | Identity, loading form and chapter declarations together |
+| `get-content(config, state, content-id)` | content acquisition | Loading form and chapter declarations for the given ID |
 | `get-series(config, state, series-id)` | `lookup` | Series metadata plus independently addressable member books |
 | `get-chapter(config, state, content-id, index)` | `content` | One chapter body |
 | `get-book-file(config, state, content-id)` | `book-file` | Whole book file (epub/txt download) |
@@ -296,8 +296,8 @@ World exports:
 only editions of that book; a series reference can list different volumes
 for explicit matching. The picker previews individual options by their returned
 content IDs, never by guessing from catalog IDs. Direct content IDs still work
-without enumeration, search or lookup. The host treats the canonical ID from
-`get-content` as the edition identity within the target book and instance.
+without enumeration, search or lookup. The host stores the requested ID within the
+target book and instance and passes it unchanged to `get-chapter` or `get-book-file`.
 
 **Explicit parameters.** Business exports take `config: list<config-value>`
 in schema order, then `state: borrow<state>` (`&State` in Rust), followed by

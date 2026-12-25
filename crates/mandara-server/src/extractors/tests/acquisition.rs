@@ -139,9 +139,8 @@ async fn hello_is_imported_only_when_acquired() {
     assert_eq!(stored.label, "新名称");
 }
 
-/// Hello accepts the canonical content ID only for content, and its alias for both APIs.
 #[tokio::test]
-async fn attaching_canonical_content_and_its_alias_never_selects_catalog_metadata() {
+async fn attaching_content_never_selects_catalog_metadata() {
     let f = Fixture::with_plugin(true).await;
     let user = f.token("user", Role::User);
     let imported = create(
@@ -150,7 +149,7 @@ async fn attaching_canonical_content_and_its_alias_never_selects_catalog_metadat
         "/api/books",
         json!({
             "metadata":catalog("hello-1"),
-            "selected_contents":[{"content_id":"hello-1"}]
+            "selected_contents":[{"content_id":"hello-content-1"}]
         }),
     )
     .await;
@@ -181,8 +180,17 @@ async fn attaching_canonical_content_and_its_alias_never_selects_catalog_metadat
     assert_eq!(file["external_id"], "hello-content-1");
     assert_eq!(file["book_id"], id);
     assert_ne!(file["id"], imported["files"][0]["id"]);
-    let alias = create(&f, &user, &files, attachment(" hello-1　")).await;
-    assert_eq!(alias, file);
+    let repeated = create(&f, &user, &files, attachment(" hello-content-1　")).await;
+    assert_eq!(repeated, file);
+    let rejected = request(
+        f.app(),
+        "POST",
+        &files,
+        Some(&user),
+        &attachment("hello-1").to_string(),
+    )
+    .await;
+    assert_eq!(rejected.status(), StatusCode::NOT_FOUND);
     let detail = get_json(&f, &user, &uri).await;
     assert_eq!(detail["book"], manual["book"]);
     assert_eq!(detail["files"], json!([file]));
@@ -448,12 +456,12 @@ async fn reimport_preserves_edits_membership_and_all_editions_until_explicit_ref
 }
 
 #[tokio::test]
-async fn selection_order_and_content_aliases_do_not_determine_book_identity() {
+async fn selection_order_and_duplicates_do_not_determine_book_identity() {
     let f = Fixture::with_plugin(true).await;
     let user = f.token("user", Role::User);
     let a = json!({"content_id":"hello-content-1", "label":"甲版"});
     let b = json!({"content_id":"hello-content-2", "label":"乙版"});
-    let alias = json!({"content_id":"hello-1", "label":"别名"});
+    let duplicate = json!({"content_id":" hello-content-1 ", "label":"重复版本"});
     // Hello enumerates just one suggestion. Selected IDs are validated via
     // get-content, not by restricting them to the current discovery result.
     let import = async |selections: Value| {
@@ -467,7 +475,7 @@ async fn selection_order_and_content_aliases_do_not_determine_book_identity() {
         )
         .await
     };
-    let entry = import(json!([b, a, alias])).await;
+    let entry = import(json!([b, a, duplicate])).await;
     assert_eq!(entry["book"]["title"], "Hello Mandara（Mandara 示例库）");
     assert_eq!(entry["book"]["has_metadata_source"], true);
     let files = entry["files"].as_array().unwrap();
@@ -478,7 +486,7 @@ async fn selection_order_and_content_aliases_do_not_determine_book_identity() {
         assert_eq!(file["label"], label);
         assert_eq!(file["book_id"], entry["book"]["id"]);
     }
-    assert_eq!(import(json!([alias, a, b])).await, entry);
+    assert_eq!(import(json!([duplicate, a, b])).await, entry);
 }
 
 #[tokio::test]

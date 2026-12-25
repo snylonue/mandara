@@ -257,14 +257,14 @@ impl Library<'_> {
                 };
                 let mut seen = HashSet::new();
                 for SelectedContent { content_id, label } in selected_contents {
-                    let declaration = self.declare_content(source, content_id.as_str()).await?;
-                    // Validate every supplied ID, but prepare a canonical file only once.
-                    if seen.insert(declaration.id.clone()) {
-                        let content = self
-                            .prepare_plugin_content(target.as_deref(), source, declaration)
-                            .await?;
-                        editions.push(PreparedEdition { label, content });
+                    if !seen.insert(content_id.as_str().to_owned()) {
+                        continue;
                     }
+                    let declaration = self.declare_content(source, content_id.as_str()).await?;
+                    let content = self
+                        .prepare_plugin_content(target.as_deref(), source, declaration)
+                        .await?;
+                    editions.push(PreparedEdition { label, content });
                 }
                 metadata
             }
@@ -290,7 +290,7 @@ impl Library<'_> {
         declaration: SourceDeclaredContent,
     ) -> Result<PreparedContent<'a>, ApiError> {
         // This read only decides whether to fetch bytes. The writer rechecks
-        // the canonical identity and mode against the final local target.
+        // the content ID and mode against the final local target.
         let needs_download = match (declaration.mode, book_id) {
             (ContentMode::Chapters, _) => false,
             (ContentMode::File, None) => true,

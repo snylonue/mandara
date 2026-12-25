@@ -27,13 +27,13 @@ let handler: (path: string, init?: RequestInit) => Promise<unknown>;
 beforeEach(() => {
   vi.clearAllMocks();
   submissions = []; imports = [];
-  contentBooks = [book("candidate:1", "正文卷甲"), book("candidate:2", "正文卷乙")];
+  contentBooks = [book("content:1", "正文卷甲"), book("content:2", "正文卷乙")];
   handler = async (path, init) => {
     if (path.startsWith("/plugins/bangumi/series?")) return { series: metadataSeries, books: metadataBooks };
     if (path.startsWith("/plugins/wenku8/content-options?")) return contentBooks.map(({ id, title }) => ({ id, title, available: true }));
     if (path.includes("/content?")) {
       const id = new URLSearchParams(path.split("?")[1]).get("q")!;
-      return { id: id.replace("candidate:", "content:"), mode: "chapters", chapter_count: 10 };
+      return { id, mode: "chapters", chapter_count: 10 };
     }
     if (path === "/plugins/bangumi/series") {
       const request = JSON.parse(init!.body as string);
@@ -85,7 +85,7 @@ async function pickContent() {
 // Pair by displayed order, but route each attachment by the returned identity map.
 it("matches by displayed order and attaches to the mapped local IDs, including reused books", async () => {
   dialog(); const user = await pickMetadata(); await pickContent();
-  expect((screen.getByLabelText("元数据卷一对应的内容") as HTMLSelectElement).value).toBe("wenku8:candidate:1");
+  expect((screen.getByLabelText("元数据卷一对应的内容") as HTMLSelectElement).value).toBe("wenku8:content:1");
   expect(submissions).toHaveLength(0); expect(imports).toHaveLength(0);
   expect(screen.queryByLabelText("元数据卷一内容的可见性")).toBeNull();
   await user.type(screen.getByLabelText("元数据卷一内容的备注"), "精校版");
@@ -102,8 +102,8 @@ it("matches by displayed order and attaches to the mapped local IDs, including r
 // Changing one assignment swaps its partner rather than attaching one candidate to two volumes.
 it("lets users swap matches and keeps only the selected content for each member", async () => {
   dialog(); const user = await pickMetadata(); await pickContent();
-  await user.selectOptions(screen.getByLabelText("元数据卷一对应的内容"), "wenku8:candidate:2");
-  expect((screen.getByLabelText("元数据卷二对应的内容") as HTMLSelectElement).value).toBe("wenku8:candidate:1");
+  await user.selectOptions(screen.getByLabelText("元数据卷一对应的内容"), "wenku8:content:2");
+  expect((screen.getByLabelText("元数据卷二对应的内容") as HTMLSelectElement).value).toBe("wenku8:content:1");
   await user.click(screen.getByRole("button", { name: "创建系列并添加内容" }));
   await waitFor(() => expect(submissions).toHaveLength(2));
   expect(contentIds()).toEqual(["content:2", "content:1"]);
@@ -138,7 +138,7 @@ it("allows an empty series with no implicit volume or content import", async () 
 
 // A shorter content catalog leaves a visible gap and sends only the available attachment.
 it("leaves missing volumes unmatched when the provider has fewer volumes", async () => {
-  contentBooks = [book("candidate:1", "正文卷甲")];
+  contentBooks = [book("content:1", "正文卷甲")];
   dialog(); const user = await pickMetadata(); await pickContent();
   expect((screen.getByLabelText("元数据卷二对应的内容") as HTMLSelectElement).value).toBe("");
   expect(screen.getByText(/内容来源有 1 卷/)).toBeTruthy();
@@ -148,7 +148,7 @@ it("leaves missing volumes unmatched when the provider has fewer volumes", async
 
 // A longer content catalog cannot expand the list of books selected from the metadata provider.
 it("does not import surplus provider volumes as metadata", async () => {
-  contentBooks.push(book("candidate:3", "番外"));
+  contentBooks.push(book("content:3", "番外"));
   dialog(); const user = await pickMetadata(); await pickContent();
   await user.click(screen.getByRole("button", { name: "创建系列并添加内容" }));
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
@@ -200,11 +200,13 @@ it("reconfirms edited content IDs before attaching the matching edition", async 
   expect(submissions[0].bookId).toBe("reused");
 });
 
-// Two distinct choices that resolve to the same provider content cannot both be submitted.
-it("rejects different candidates that resolve to the same canonical content ID", async () => {
-  const original = handler;
-  handler = (path, init) => path.includes("/content?") ? Promise.resolve({ id: "same-text", mode: "chapters", chapter_count: 1 }) : original(path, init);
-  dialog(); await pickMetadata(); await listContents();
+it("rejects repeated direct content IDs across volumes", async () => {
+  dialog(); const user = await pickMetadata();
+  const pane = within(contentPane());
+  await user.selectOptions(pane.getByRole("combobox"), contentSource.id);
+  await user.click(pane.getByRole("button", { name: "直接输入内容 ID" }));
+  await user.type(pane.getByLabelText("内容 ID"), "same-text{Enter}same-text");
+  await user.click(pane.getByRole("button", { name: "作为内容来源" }));
   await screen.findByText("同一内容 ID 不能重复匹配多卷，请调整对应关系。");
   expect((screen.getByRole("button", { name: "创建系列并添加内容" }) as HTMLButtonElement).disabled).toBe(true);
   expect(imports).toHaveLength(0);
@@ -261,7 +263,7 @@ it("blocks creation while the content source's volume lookup is pending", async 
 
 // Clearing a provider stops the remaining preview queue as well as limiting simultaneous requests.
 it("bounds preview concurrency and drops queued requests after the source is cleared", async () => {
-  contentBooks = Array.from({ length: 10 }, (_, index) => book("candidate:" + index, "正文卷" + index));
+  contentBooks = Array.from({ length: 10 }, (_, index) => book("content:" + index, "正文卷" + index));
   const original = handler;
   const pending: ((value: unknown) => void)[] = [];
   handler = (path, init) => path.includes("/content?") ? new Promise((done) => { pending.push(done); }) : original(path, init);

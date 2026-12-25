@@ -13,7 +13,7 @@ const listing: LoadedPluginInstance = { ...direct, id: "listing", name: "书目�
   metadata: { ...direct.metadata, capabilities: ["lookup", "book-file", "content-list"] } };
 const item = { kind: "book" as const, id: "book/甲", title: "书名", authors: [], book_id: null };
 const option = { id: "content & 1", title: "正文.epub", available: true };
-const preview = { id: "canonical", mode: "file", chapter_count: 0 };
+const preview = { id: option.id, mode: "file", chapter_count: 0 };
 const onPick = vi.fn();
 const props = { instances: [listing, direct], disabled: false, selected: [], onPick };
 const suggestion = { instance: listing, item };
@@ -22,7 +22,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   vi.mocked(api).mockImplementation(async (path) => {
     if (path.includes("/content-options?")) return [option];
-    if (path.includes("/content?")) return preview;
+    if (path.includes("/content?")) return { ...preview, id: new URLSearchParams(path.split("?")[1]).get("q") };
     throw new Error("Unexpected API call: " + path);
   });
 });
@@ -35,7 +35,7 @@ it("never probes a catalog ID or treats a series list as book suggestions", () =
   expect(view.container.childElementCount).toBe(0);
 });
 
-it("pins suggestions to a catalog book and checks aliases against canonical provider-scoped selections", async () => {
+it("pins suggestions to a catalog book and scopes selected IDs to the provider", async () => {
   const view = render(<PluginContentPicker {...props} suggestion={suggestion} selected={[{ source: direct.id, id: preview.id }]} />);
   fireEvent.click(await screen.findByRole("button", { name: "查看内容信息" }));
   const button = await screen.findByRole("button", { name: "选择此文件" });
@@ -91,13 +91,13 @@ it("accepts direct IDs without lookup, retries previews and clears old results o
   expect(screen.queryByRole("option", { name: /已停用|仅书目/ })).toBeNull();
   await user.selectOptions(screen.getByRole("combobox"), direct.id);
   const input = screen.getByLabelText("内容 ID");
-  await user.type(input, " alias ");
+  await user.type(input, " direct-id ");
   await user.click(await screen.findByRole("button", { name: "重新确认" }));
   await user.click(await screen.findByRole("button", { name: "添加此来源的内容" }));
-  expect(onPick).toHaveBeenCalledWith({ source: direct.id, id: preview.id, title: preview.id });
+  expect(onPick).toHaveBeenCalledWith({ source: direct.id, id: "direct-id", title: "direct-id" });
   await user.clear(input);
   expect(screen.queryByRole("button", { name: "添加此来源的内容" })).toBeNull();
-  expect(paths()).toEqual(Array(2).fill("/plugins/direct/content?q=alias"));
+  expect(paths()).toEqual(Array(2).fill("/plugins/direct/content?q=direct-id"));
 });
 
 it("lets list providers accept direct IDs and aborts verification on a source change", async () => {
@@ -117,10 +117,9 @@ it("lets list providers accept direct IDs and aborts verification on a source ch
   expect(screen.queryByRole("button", { name: "添加此来源的内容" })).toBeNull();
 });
 
-it("matches direct IDs in order, allows swaps, and rejects canonical duplicates", async () => {
+it("matches direct IDs in order, allows swaps, and rejects duplicate IDs", async () => {
   const user = userEvent.setup();
   const onChange = vi.fn();
-  vi.mocked(api).mockImplementation(async (path) => ({ ...preview, id: path.endsWith("=b") ? "second" : "first" }));
   render(<SeriesContentMatch targets={[{ id: "one", title: "第一卷" }, { id: "two", title: "第二卷" }]}
     selectedIds={["one", "two"]} instances={[direct]} disabled={false} completedIds={[]} failures={{}} onChange={onChange} />);
   await user.selectOptions(screen.getAllByRole("combobox")[0], direct.id);
@@ -128,13 +127,13 @@ it("matches direct IDs in order, allows swaps, and rejects canonical duplicates"
   expect(api).not.toHaveBeenCalled();
   await user.click(screen.getByRole("button", { name: "作为内容来源" }));
   await waitFor(() => expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ ready: true,
-    assignments: [expect.objectContaining({ content: { kind: "plugin", source: direct.id, id: "first" } }),
-      expect.objectContaining({ content: { kind: "plugin", source: direct.id, id: "second" } })] })));
+    assignments: [expect.objectContaining({ content: { kind: "plugin", source: direct.id, id: "a" } }),
+      expect.objectContaining({ content: { kind: "plugin", source: direct.id, id: "b" } })] })));
   expect(paths()).toEqual(["/plugins/direct/content?q=a", "/plugins/direct/content?q=b"]);
   await user.selectOptions(screen.getByLabelText("第一卷对应的内容"), "2. b");
-  expect(onChange.mock.lastCall![0].assignments.map(({ content }: { content: { id: string } }) => content.id)).toEqual(["second", "first"]);
+  expect(onChange.mock.lastCall![0].assignments.map(({ content }: { content: { id: string } }) => content.id)).toEqual(["b", "a"]);
   await user.click(screen.getByText("查看内容卷并修改内容 ID（2 卷）"));
-  fireEvent.change(screen.getByLabelText("b的内容 ID"), { target: { value: "alias" } });
+  fireEvent.change(screen.getByLabelText("b的内容 ID"), { target: { value: " a " } });
   await screen.findByText("同一内容 ID 不能重复匹配多卷，请调整对应关系。");
   expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ ready: false }));
 });

@@ -39,7 +39,7 @@ function CandidatePreview({ candidate, disabled, patch, load }: {
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    const id = candidate.contentOption ? candidate.candidateId : candidate.candidateId.trim();
+    const id = candidate.candidateId.trim();
     patch(candidate.key, { preview: null, loading: Boolean(id), error: null }, candidate);
     if (!id) return () => controller.abort();
     const timer = window.setTimeout(() => {
@@ -136,9 +136,9 @@ export function SeriesContentMatch({ targets, selectedIds, instances, disabled, 
     let content: SeriesContentAssignment["content"] = null;
     if (candidate) {
       if (candidate.file) content = { kind: "file", file: candidate.file };
-      else if (candidate.preview && !candidate.loading && !candidate.error) content = { kind: "plugin", source: candidate.source!, id: candidate.preview.id };
+      else if (candidate.preview && !candidate.loading && !candidate.error) content = { kind: "plugin", source: candidate.source!, id: candidate.candidateId.trim() };
       else ready = false;
-      const signature = candidate.file ? candidate.key : candidate.source + ":" + candidate.preview?.id;
+      const signature = content?.kind === "plugin" ? content.source + ":" + content.id : candidate.key;
       if (content && signatures.has(signature)) { duplicate = true; ready = false; }
       if (content) signatures.add(signature);
     }
@@ -199,7 +199,7 @@ export function SeriesContentMatch({ targets, selectedIds, instances, disabled, 
                 </select>
               </label>
               {candidate && <>
-                <div className="hint">{candidate.file ? candidate.file.name : candidate.contentOption ? candidate.title : candidate.preview?.id ?? candidate.candidateId}</div>
+                <div className="hint">{candidate.file ? candidate.file.name : candidate.contentOption ? candidate.title : candidate.candidateId}</div>
                 {!candidate.file && !candidate.preview && <p className="hint">{candidate.error ?? t(candidate.loading ? "library.checkingSourceContent" : "library.seriesUnconfirmedContent")}</p>}
                 <div className="row item-settings">
                   <input aria-label={t("library.seriesLabelFor", { title: book.title })} placeholder={t("library.labelPlaceholder")} value={labels[book.id] ?? ""}

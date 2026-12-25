@@ -2259,7 +2259,7 @@ components:
         overrides:
           $ref: "#/components/schemas/ImportOverrides"
         selected_contents:
-          description: Omit or send [] for metadata alone. Repeated canonical IDs attach once; the first label wins.
+          description: Omit or send [] for metadata alone. Repeated content IDs attach once; the first label wins.
           type: array
           items:
             type: object
@@ -2766,7 +2766,7 @@ components:
       properties:
         id:
           type: string
-          description: Confirmed content ID, accepted by the content exports
+          description: The requested content ID, unchanged
         mode:
           type: string
           enum: [chapters, file]

@@ -522,8 +522,7 @@ async fn content_preview_confirms_independent_ids_without_importing() {
         "",
     )
     .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response_json(response).await["id"], "hello-content-1");
+    assert_eq!(response.status(), StatusCode::NOT_FOUND);
     let mut conn = fixture.state.diesel_db.get().await.unwrap();
     assert_eq!(
         crate::schema::books::table

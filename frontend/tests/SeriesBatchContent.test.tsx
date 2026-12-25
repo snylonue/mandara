@@ -37,10 +37,10 @@ beforeEach(() => {
   handler = async (path, init) => {
     if (path === "/plugins") return [source];
     if (path.startsWith("/plugins/wenku8/content-options?")) return [1, 2, 3].map((n) => ({
-      id: "candidate:" + n, title: "正文卷" + n, available: true,
+      id: "content:" + n, title: "正文卷" + n, available: true,
     }));
     if (path.includes("/content?")) return {
-      id: new URLSearchParams(path.split("?")[1]).get("q")!.replace("candidate:", "content:"), mode: "chapters", chapter_count: 10,
+      id: new URLSearchParams(path.split("?")[1]).get("q")!, mode: "chapters", chapter_count: 10,
     };
     if (path.endsWith("/files") && init?.method === "POST") {
       const request = await attachmentRequest(path, init);
@@ -105,8 +105,8 @@ it("supports adding another edition to an existing volume and swapping assignmen
   dialog(); const user = userEvent.setup();
   await user.click(screen.getByRole("button", { name: "全选单卷" }));
   await chooseContent();
-  await user.selectOptions(match(2), "wenku8:candidate:1");
-  expect((match(1) as HTMLSelectElement).value).toBe("wenku8:candidate:2");
+  await user.selectOptions(match(2), "wenku8:content:1");
+  expect((match(1) as HTMLSelectElement).value).toBe("wenku8:content:2");
   await user.click(screen.getByRole("button", { name: "添加 3 卷内容" }));
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   expect(submitted.map(({ bookId, descriptor }) => [bookId, "content" in descriptor && descriptor.content.content_id])).toEqual([
