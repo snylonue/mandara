@@ -258,6 +258,7 @@
     "contentBookReference": "书籍 ID",
     "contentBookHint": "输入当前插件源中的书籍 ID，获取列表后选择书籍内容。其他输入格式以插件源说明为准。",
     "listContentFiles": "列出文件",
+    "previewContent": "查看内容信息",
     "chooseContentFile": "选择此文件",
     "useContentFiles": "使用这些文件并匹配卷册",
     "noContentFiles": "这本书下还没有文件。",

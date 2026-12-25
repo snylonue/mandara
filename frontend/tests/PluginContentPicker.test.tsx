@@ -37,6 +37,7 @@ it("never probes a catalog ID or treats a series list as book suggestions", () =
 
 it("pins suggestions to a catalog book and checks aliases against canonical provider-scoped selections", async () => {
   const view = render(<PluginContentPicker {...props} suggestion={suggestion} selected={[{ source: direct.id, id: preview.id }]} />);
+  fireEvent.click(await screen.findByRole("button", { name: "查看内容信息" }));
   const button = await screen.findByRole("button", { name: "选择此文件" });
   expect(screen.queryByRole("textbox")).toBeNull();
   expect(paths()).toEqual(["/plugins/listing/content-options?q=book%2F%E7%94%B2", "/plugins/listing/content?q=content+%26+1"]);
@@ -67,11 +68,16 @@ it("cancels running and queued previews on a metadata change and ignores late re
       return preview;
     });
   const view = render(<PluginContentPicker {...props} suggestion={suggestion} />);
+  const choices = await screen.findAllByRole("button", { name: "查看内容信息" });
+  expect(choices).toHaveLength(9);
+  expect(api).toHaveBeenCalledOnce();
+  for (const choice of choices) fireEvent.click(choice);
   await waitFor(() => expect(pending).toHaveLength(4));
   const signals = vi.mocked(api).mock.calls.slice(1).map(([, init]) => init?.signal);
   view.rerender(<PluginContentPicker {...props} suggestion={{ instance: listing, item: { ...item, id: "new" } }} />);
   expect(signals.every((signal) => signal?.aborted)).toBe(true);
   await act(async () => { for (const resolve of pending) resolve({ ...preview, id: "obsolete" }); });
+  fireEvent.click(await screen.findByRole("button", { name: "查看内容信息" }));
   fireEvent.click(await screen.findByRole("button", { name: "选择此文件" }));
   expect(pending).toHaveLength(4);
   expect(onPick).toHaveBeenCalledWith({ source: listing.id, id: preview.id, title: option.title });

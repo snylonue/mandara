@@ -29,7 +29,7 @@ beforeEach(() => {
 });
 
 // A book-level reference lists uploads; the chosen row returns its provider ID rather than its label.
-it("lists filenames from only a book reference and previews only available content IDs", async () => {
+it("lists filenames without previewing anything until the user requests a specific option", async () => {
   const onPick = vi.fn();
   const user = userEvent.setup();
   render(<ContentFilePicker instance={source} onPick={onPick} />);
@@ -40,11 +40,15 @@ it("lists filenames from only a book reference and previews only available conte
   const rows = screen.getAllByRole("listitem");
   expect(rows).toHaveLength(3);
   expect((within(rows[2]).getByRole("button") as HTMLButtonElement).disabled).toBe(true);
-  await user.click(await within(rows[1]).findByRole("button", { name: "选择此文件" }));
+  expect(api).toHaveBeenCalledOnce();
+  await user.click(within(rows[1]).getByRole("button", { name: "查看内容信息" }));
+  const choose = await within(rows[1]).findByRole("button", { name: "选择此文件" });
+  expect(onPick).not.toHaveBeenCalled();
+  await user.click(choose);
   expect(onPick).toHaveBeenCalledWith({ source: source.id, id: "canonical:" + options[1].id, title: options[1].title });
   expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual([
     "/plugins/novelia/content-options?q=https%3A%2F%2Fn.novelia.cc%2Fwenku%2Fseries",
-    ...options.slice(0, 2).map(({ id }) => "/plugins/novelia/content?q=" + encodeURIComponent(id)),
+    "/plugins/novelia/content?q=" + encodeURIComponent(options[1].id),
   ]);
 });
 
@@ -86,7 +90,9 @@ it("uses content discovery instead of metadata lookup in the content pane", asyn
   await user.type(screen.getByLabelText("书籍 ID"), "series");
   await user.click(screen.getByRole("button", { name: "列出文件" }));
   await screen.findByText(options[0].title);
-  await user.click(await within(screen.getAllByRole("listitem")[0]).findByRole("button"));
+  const row = within(screen.getAllByRole("listitem")[0]);
+  await user.click(row.getByRole("button", { name: "查看内容信息" }));
+  await user.click(await row.findByRole("button", { name: "选择此文件" }));
   expect(onPick).toHaveBeenCalledWith({ source: source.id, id: "canonical:" + options[0].id, title: options[0].title });
 });
 

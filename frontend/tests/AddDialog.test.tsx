@@ -67,6 +67,7 @@ async function pickMetadata(instance = source) {
 
 async function pickListed(title: string) {
   const row = (await screen.findByText(title)).closest("li")!;
+  await userEvent.click(within(row).getByRole("button", { name: "查看内容信息" }));
   await userEvent.click(await within(row).findByRole("button", { name: "选择此文件" }));
 }
 
@@ -231,6 +232,7 @@ it("deduplicates aliases across the two selection groups without moving a select
   handler = (path, init) => path.includes("/content?q=alias-a") ? Promise.resolve({ id: "edition-c", mode: "file", chapter_count: 1 }) : original(path, init);
   await pickMetadata();
   const row = (await screen.findByText("版本甲")).closest("li")!;
+  await user.click(within(row).getByRole("button", { name: "查看内容信息" }));
   expect((await within(row).findByRole("button", { name: "已选择此内容" }) as HTMLButtonElement).disabled).toBe(true);
   await user.click(button("添加书籍"));
   await waitFor(() => expect(onAdded).toHaveBeenCalledOnce());

@@ -17,9 +17,13 @@ export function PluginContentChoice({ source, id, title, disabled, selected, onP
   const { t } = useTranslation();
   const [preview, setPreview] = useState<PluginContentPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Direct input already expresses intent. Listed rows wait for an explicit
+  // preview so a long series does not trigger one request per volume.
+  const [requested, setRequested] = useState(title === undefined);
   const [retry, setRetry] = useState(0);
 
   useEffect(() => {
+    if (!requested) return;
     const controller = new AbortController();
     const { signal } = controller;
     setError(null);
@@ -31,7 +35,11 @@ export function PluginContentChoice({ source, id, title, disabled, selected, onP
         });
     }, title === undefined ? 250 : 0);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [source, id, title, load, retry, t]);
+  }, [source, id, title, load, requested, retry, t]);
+
+  if (!requested) return <button type="button" disabled={disabled} onClick={() => setRequested(true)}>
+    {t("plugin.previewContent")}
+  </button>;
 
   const added = preview && selected.some((item) => item.source === source && item.id === preview.id);
   return <div className="field">
