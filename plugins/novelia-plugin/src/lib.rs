@@ -1,6 +1,11 @@
 //! Novelia's public JSON API, adapted to Mandara's stateless WIT world.
-//! Web novels provide metadata and chapters; Wenku provides content only.
-//! Users select Wenku uploads by book ID or URL; filenames stay internal.
+//! Web novels provide chapters; Wenku series have ASIN-keyed books and
+//! independently selectable uploads identified by exact filenames.
+
+mod search;
+mod wenku;
+
+use wenku::WenkuNovel;
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -253,14 +258,14 @@ fn log(message: &str) {
     mandara::plugin::store::log(message);
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Page<T> {
     page_number: u64,
     items: Vec<T>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct WebOutline {
     provider_id: String,
@@ -327,19 +332,6 @@ struct WenkuVolume {
     youdao: u64,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct WenkuNovel {
-    // Deliberately ignore bibliographic volumes/ASINs and other metadata.
-    volume_jp: Vec<WenkuVolume>,
-}
-
-impl WenkuNovel {
-    fn upload(&self, volume_id: &str) -> Option<&WenkuVolume> {
-        self.volume_jp.iter().find(|v| v.volume_id == volume_id)
-    }
-}
-
 fn preferred(original: &str, translated: Option<&str>) -> String {
     translated
         .filter(|s| !s.trim().is_empty())
@@ -401,6 +393,7 @@ impl Id {
 enum BookReference {
     Web(String, String),
     Wenku(String),
+    Edition(String, String),
 }
 
 impl BookReference {
@@ -412,13 +405,18 @@ impl BookReference {
         if let Some(novel) = raw.strip_prefix("wenku:") {
             return Self::wenku(novel);
         }
+        if let Some(reference) = raw.strip_prefix("wenku-asin:") {
+            let (novel, asin) = reference.split_once(':')?;
+            Self::wenku(novel)?;
+            return wenku::valid_asin(asin).then(|| Self::Edition(novel.into(), asin.into()));
+        }
         if let Ok(url) = Url::parse(raw) {
             if !matches!(url.scheme(), "http" | "https") {
                 return None;
             }
             let parts: Vec<_> = url.path_segments()?.filter(|p| !p.is_empty()).collect();
             return match parts.as_slice() {
-                ["wenku", novel] => Some(Self::Wenku(decode(novel)?)),
+                ["wenku", novel] => Self::wenku(&decode(novel)?),
                 ["novel", provider, novel] => Some(Self::Web(decode(provider)?, decode(novel)?)),
                 _ => None,
             };
@@ -622,6 +620,12 @@ fn search_pages<T>(
         let result = fetch(page)?;
         total = result.page_number.saturating_mul(u64::from(PAGE_SIZE));
         if u64::from(page) >= result.page_number {
+            // A merged offset past the end needs the exact length of the
+            // shorter catalog to position the other one correctly.
+            if result.page_number > 0 {
+                let last = result.page_number as u32 - 1;
+                total = u64::from(last) * u64::from(PAGE_SIZE) + fetch(last)?.items.len() as u64;
+            }
             break;
         }
         if u64::from(page) + 1 == result.page_number {
@@ -657,10 +661,10 @@ impl Guest for NoveliaPlugin {
             kind: "search".into(),
             id_kind: "opaque".into(),
             id_hint: Some(
-                "网络小说：web:来源:书号；文库正文：输入书籍 ID 或粘贴 /wenku/ 书籍链接后选择文件"
+                "输入 Novelia 书籍链接、文库书号或 web:来源:书号；文库可按系列选择分卷和文件"
                     .into(),
             ),
-            search_hint: Some("搜索 Novelia 书名 / 作者".into()),
+            search_hint: Some("搜索 Novelia 网络小说和文库系列（书名 / 作者）".into()),
         }
     }
     fn config_schema() -> Vec<ConfigField> {
@@ -733,64 +737,27 @@ impl Guest for NoveliaPlugin {
         offset: u32,
         limit: u32,
     ) -> SearchResult {
-        let settings = Settings::from_values(&config);
-        let empty = || SearchResult {
-            total: 0,
-            items: vec![],
-        };
-        if limit == 0 {
-            return empty();
-        }
-        let result = search_pages::<WebOutline>(offset, limit, |page| {
-            let mut url = settings.url(&["api", "novel"])?;
-            url.query_pairs_mut()
-                .append_pair("page", &page.to_string())
-                .append_pair("pageSize", &PAGE_SIZE.to_string())
-                .append_pair("query", &query)
-                .append_pair("provider", &settings.providers.join(","))
-                .append_pair("type", "0")
-                .append_pair("level", "0")
-                .append_pair("translate", "0")
-                .append_pair("sort", "0");
-            settings.get(state, &url)
-        });
-        result
-            .map(|(total, items)| SearchResult {
-                total,
-                items: items
-                    .into_iter()
-                    .map(|n| {
-                        CatalogEntry::Single(BookEntry {
-                            id: web_id(&n.provider_id, &n.novel_id),
-                            title: preferred(&n.title_jp, n.title_zh.as_deref()),
-                            authors: vec![],
-                            description: None,
-                            cover_url: None,
-                            extra: Some(json!({"original_title": n.title_jp}).to_string()),
-                            series: None,
-                            volume_no: 0,
-                        })
-                    })
-                    .collect(),
-            })
-            .unwrap_or_else(empty)
+        Settings::from_values(&config).search(state, &query, offset, limit)
     }
     fn get_series(
-        _config: Vec<ConfigValue>,
-        _state: &State,
-        _series_id: String,
+        config: Vec<ConfigValue>,
+        state: &State,
+        series_id: String,
     ) -> Option<SeriesResult> {
-        None
-    }
-    fn get_book(config: Vec<ConfigValue>, state: &State, book_id: String) -> Option<BookEntry> {
-        let Id::Web(p, n) = Id::parse(&book_id)? else {
+        let BookReference::Wenku(id) = BookReference::parse(&series_id)? else {
             return None;
         };
-        Some(
-            Settings::from_values(&config)
-                .web(state, &p, &n)?
-                .book(web_id(&p, &n)),
-        )
+        Settings::from_values(&config)
+            .wenku(state, &id)?
+            .catalog(&id)
+    }
+    fn get_book(config: Vec<ConfigValue>, state: &State, book_id: String) -> Option<BookEntry> {
+        let settings = Settings::from_values(&config);
+        match BookReference::parse(&book_id)? {
+            BookReference::Web(p, n) => Some(settings.web(state, &p, &n)?.book(web_id(&p, &n))),
+            BookReference::Edition(id, asin) => settings.wenku(state, &id)?.lookup(&id, &asin),
+            BookReference::Wenku(_) => None,
+        }
     }
     fn list_content(
         config: Vec<ConfigValue>,
@@ -799,6 +766,9 @@ impl Guest for NoveliaPlugin {
     ) -> Option<Vec<ContentOption>> {
         let settings = Settings::from_values(&config);
         match BookReference::parse(&reference)? {
+            BookReference::Edition(id, asin) => settings
+                .wenku(state, &id)?
+                .suggestions(&settings, &id, &asin),
             BookReference::Wenku(novel_id) => {
                 let novel = settings.wenku(state, &novel_id)?;
                 Some(content_options(&settings, &novel_id, &novel))

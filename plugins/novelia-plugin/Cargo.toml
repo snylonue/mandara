@@ -4,12 +4,14 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "mandara plugin: Novelia web novels and Wenku downloads"
+description = "mandara plugin: Novelia web novels and Wenku series"
 
 [lib]
 crate-type = ["cdylib"]
 
 [dependencies]
+chrono = { version = "0.4", default-features = false }
+unicode-normalization = "0.1"
 wit-bindgen = "0.60"
 imagesize.workspace = true
 infer.workspace = true

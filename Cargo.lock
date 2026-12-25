@@ -2485,11 +2485,13 @@ checksum = "650eef8c711430f1a879fdd01d4745a7deea475becfb90269c06775983bbf086"
 name = "novelia-plugin"
 version = "0.1.0"
 dependencies = [
+ "chrono",
  "imagesize",
  "infer",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "unicode-normalization",
  "url",
  "wit-bindgen 0.60.0",
 ]

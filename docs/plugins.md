@@ -521,9 +521,10 @@ content-source setting or source-rebinding endpoint.
 
 ## Example plugins
 
-- `plugins/novelia-plugin/` — Novelia web novels (`search` + `lookup` +
-  chapter content) and content-only Wenku downloads (`book-file` +
-  `content-list`). Users enter a book ID or URL and choose a listed filename. Configurable providers, translation and account login. See
+- `plugins/novelia-plugin/` — unified search and lookup for Novelia web books
+  and Wenku series. Web chapters and Wenku EPUB/TXT downloads provide Chinese
+  followed by Japanese. Published volumes and upload choices have independent
+  IDs. Configurable providers, translator priority and account login. See
   [Novelia setup and limitations](novelia-plugin.md).
 
 - `plugins/hello-plugin/` — small `search` + `lookup` + `content` + `content-list` plugin.

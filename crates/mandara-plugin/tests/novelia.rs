@@ -55,6 +55,9 @@ async fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
         let (path, query) = target.split_once('?').unwrap_or((target, ""));
         let payload = match path {
             "/api/novel" => {
+                if !headers.iter().any(|(k, _)| k == "authorization") {
+                    return (401, vec![], vec![]);
+                }
                 assert!(query.contains("pageSize=100"));
                 assert!(
                     query.contains("provider=syosetu")
@@ -85,7 +88,20 @@ async fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
                     b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x01\0\0\0\x01".to_vec(),
                 );
             }
+            "/api/wenku" => {
+                assert!(query.contains("pageSize=100"));
+                assert!(query.contains("query=%E6%B5%8B%E8%AF%95"));
+                assert!(query.contains("level=0"));
+                assert!(!query.contains("provider="));
+                json!({"pageNumber": 1, "items": [{"id": "series", "title": "原系列", "titleZh": "文库系列"}]})
+            }
             "/api/wenku/series" => json!({
+                "title": "原系列", "titleZh": "文库系列", "authors": ["作者"], "artists": ["画师"],
+                "introduction": "系列简介", "keywords": ["科幻"], "publisher": "出版社",
+                "volumes": [
+                    {"asin": "B000000001", "title": "第一卷", "titleZh": "第一卷 译名", "publishAt": 1419264000},
+                    {"asin": "B000000002", "title": "第二卷"}
+                ],
                 "volumeJp": [{"volumeId": "第二卷.epub", "sakura": 1}, {"volumeId": "第一卷.txt", "gpt": 1}, {"volumeId": "未译.txt", "gpt": 0}]
             }),
             p if p.starts_with("/api/wenku/series/file/") => {
@@ -172,8 +188,11 @@ async fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
             .any(|(target, _)| target.starts_with("/download") || target.contains("/file/"))
     );
     let result = runtime.search_books(&plugin, "测试", 0, 10).await.unwrap();
-    assert_eq!(result.total, 1);
+    assert_eq!(result.total, 2);
     assert!(matches!(&result.items[0], CatalogEntry::Single(b) if b.id == "web:syosetu:n1"));
+    assert!(
+        matches!(&result.items[1], CatalogEntry::Series(s) if s.id == "wenku:series" && s.title == "文库系列")
+    );
     assert_eq!(
         runtime
             .get_book(&plugin, "web:syosetu:n1")
@@ -253,23 +272,46 @@ async fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
     );
 
     let first = "wenku-volume:series:%E7%AC%AC%E4%B8%80%E5%8D%B7.txt";
-    let before = requests.lock().unwrap().len();
-    assert!(
-        runtime
-            .get_series(&plugin, "wenku:series")
-            .await
-            .unwrap()
-            .is_none()
-    );
+    let series = runtime
+        .get_series(&plugin, "wenku:series")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(series.series.title, "文库系列");
+    assert_eq!(series.series.authors, ["作者"]);
+    assert_eq!(series.books.len(), 2);
+    assert_eq!(series.books[0].id, "wenku-asin:series:B000000001");
+    assert_eq!(series.books[1].volume_no, 2);
+    let book = runtime
+        .get_book(&plugin, &series.books[0].id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(book.title, "第一卷 译名");
+    assert_eq!(book.description.as_deref(), Some("系列简介"));
+    assert_eq!(book.series.unwrap().id, series.series.id);
+    let choices = runtime
+        .list_content(&plugin, &book.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0].id, first);
     assert!(runtime.get_book(&plugin, first).await.unwrap().is_none());
     assert!(
         runtime
-            .get_book(&plugin, "wenku-asin:series:B000000001")
+            .get_content(&plugin, &book.id)
             .await
             .unwrap()
             .is_none()
     );
-    assert_eq!(requests.lock().unwrap().len(), before); // No Wenku metadata lookups.
+    assert!(
+        !requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(url, _)| url.contains("/file/"))
+    );
     let content = runtime.get_content(&plugin, first).await.unwrap().unwrap();
     assert_eq!(content.id, first);
     assert!(matches!(
@@ -334,13 +376,15 @@ async fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
             .unwrap()
             .items
             .len(),
-        1
+        2
     );
     assert!(
         anonymous_requests
             .lock()
             .unwrap()
-            .last()
+            .iter()
+            .rev()
+            .find(|(url, _)| url.starts_with("/api/novel?"))
             .unwrap()
             .0
             .split('&')
@@ -404,6 +448,12 @@ async fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
     let mut anonymous = config.clone();
     anonymous["username"] = json!("");
     anonymous["password"] = json!("");
+    let hits = runtime
+        .search_books(&plugin.with_config(anonymous.clone()), "测试", 0, 10)
+        .await
+        .unwrap();
+    assert_eq!(hits.total, 1);
+    assert!(matches!(&hits.items[0], CatalogEntry::Series(s) if s.id == "wenku:series"));
     let before = anonymous_requests.lock().unwrap().len();
     assert!(
         runtime
@@ -454,12 +504,21 @@ async fn live_guest_reads_chapters_and_volume_id_content() {
     .unwrap();
     let plugin = plugin.with_config(config.clone());
     let id = "wenku-volume:6806f70f2d549f092c9ae862:筺底のエルピス5　－迷い子たちの一歩－.epub";
+    let series = runtime
+        .get_series(&plugin, "wenku:6806f70f2d549f092c9ae862")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(series.books.iter().any(|b| b.id.ends_with(":B074W7THKZ")));
+    let search = runtime
+        .search_books(&plugin, "箱底的希望", 0, 10)
+        .await
+        .unwrap();
     assert!(
-        runtime
-            .get_series(&plugin, "wenku:6806f70f2d549f092c9ae862")
-            .await
-            .unwrap()
-            .is_none()
+        search
+            .items
+            .iter()
+            .any(|hit| matches!(hit, CatalogEntry::Series(s) if s.id == series.series.id))
     );
     assert!(runtime.get_book(&plugin, id).await.unwrap().is_none());
     assert!(runtime.get_content(&plugin, id).await.unwrap().is_some());
@@ -472,12 +531,13 @@ async fn live_guest_reads_chapters_and_volume_id_content() {
     assert!(file.bytes.len() > 1000);
     if !username.is_empty() || !password.is_empty() {
         assert!(
-            !runtime
+            runtime
                 .search_books(&plugin, "无职转生", 0, 2)
                 .await
                 .unwrap()
                 .items
-                .is_empty()
+                .iter()
+                .any(|hit| matches!(hit, CatalogEntry::Single(_)))
         );
     }
     let web_id = "web:syosetu:n9669bk";

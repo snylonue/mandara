@@ -1,6 +1,6 @@
 # Novelia source plugin
 
-The guest adapts [Novelia](https://n.novelia.cc): web novels provide searchable metadata and lazy chapters; Wenku provides **content only**, through EPUB/TXT downloads. Wenku never appears in metadata search, book lookup or series expansion.
+The guest adapts [Novelia](https://n.novelia.cc) as a single searchable source. Web novels provide individual books with lazy chapters. Wenku provides series, published volumes and independently selectable EPUB/TXT uploads. Both deliver Chinese–Japanese parallel text.
 
 ## Build and register
 
@@ -9,7 +9,7 @@ The guest adapts [Novelia](https://n.novelia.cc): web novels provide searchable 
 cp plugins-built/novelia.wasm data/plugins/
 ```
 
-Restart the server, then register the component in the admin UI. Nix package discovery includes it as `mandara-plugin-novelia`. One instance can provide web metadata/chapters and Wenku content. There is no `catalog` setting: searches are exclusively web novels. To use Wenku, create/select book metadata elsewhere and attach this instance as its content source: enter the Wenku book ID or paste its website URL, then select a listed file.
+Restart the server, then register the component in the admin UI. Nix package discovery includes it as `mandara-plugin-novelia`. One search alternates between web books and Wenku series, starting with web and continuing with the remaining results when one catalog runs out. An unavailable catalog, such as web search for guests, does not hide results from the other. Open a Wenku series to choose individual volumes. You can also attach Wenku files to existing books from other sources.
 
 ## Configuration and login
 
@@ -22,7 +22,7 @@ Restart the server, then register the component in the admin UI. Nix package dis
 | `password` | Account password, default empty. Leading/trailing whitespace is preserved. |
 | `auth-url` | Authentication service root, default `https://auth.novelia.cc`; omit `/api`. The plugin adds no scheme/host restrictions beyond URL parsing; host fetch policy still applies. |
 
-Both account fields empty means anonymous access. Web search needs login on the live deployment, while public Wenku downloads and web details/chapters can be read anonymously. If either account field is supplied, both values are submitted without trimming or local completeness checks; upstream decides whether they are valid. A failed login makes API calls unavailable rather than silently falling back to guest access.
+Both account fields empty means anonymous access. Web search needs login on the live deployment, while public Wenku search, details, downloads and web details/chapters are available anonymously. If either account field is supplied, both values are submitted without trimming or local completeness checks; upstream decides whether they are valid. A failed login makes API calls unavailable rather than silently falling back to guest access.
 
 The plugin posts `{app: "n", username, password}` to the configured authentication service's `/api/v1/auth/login` and uses the successful response body verbatim as the API Bearer token, without checking JWT structure. Login is lazy. Successful tokens are persisted under `auth:v1` in instance state and reused across calls and server restarts. A SHA-256 fingerprint binds the entry to the exact API URL, authentication URL, username and password; changing any of them prevents reuse. No JWT parsing, guest clock or browser refresh cookie is needed: the API determines validity. A cached token rejected with 401 is removed, followed by one new login and a retry of that GET. A freshly issued rejected token, a failed login, and 403 responses never trigger another password submission. Each authenticated request reads the token directly from instance state; no token or failure cache lives in guest settings. State errors degrade to per-request login, while GET retries keep the selected token request-local. Illustration requests receive neither credentials nor the Bearer token.
 
@@ -30,13 +30,17 @@ Only use trusted site and authentication endpoints, preferably HTTPS. Credential
 
 ## Book and file selection
 
+A Wenku series accepts a site ID, its `/wenku/` URL or `wenku:<id>`. Its published volumes come from `volumes`, not the upload list. Members use `wenku-asin:<id>:<ASIN>` for metadata lookup and refresh. Missing, malformed or duplicate ASINs are skipped; order affects only the display number. Titles prefer Chinese when present. Series metadata includes authors, introduction, cover, publisher and tags. Volumes add illustrators, publication date, ASIN and edition-specific cover and publisher where available.
+
+A member's content suggestions include only filenames matching that volume's Japanese or Chinese title unambiguously. Matching normalizes width and whitespace and recognizes known author and imprint/publisher suffixes. It never pairs uploads by position. For other filenames, use the series reference and choose explicitly.
+
 Users never need an upload filename, percent encoding, or a constructed content ID. In a content-source picker, enter a Wenku book ID such as `6806f70f2d549f092c9ae862`, or paste `https://n.novelia.cc/wenku/6806f70f2d549f092c9ae862`, then click **列出文件**. Every public Japanese upload appears by its original filename; files without a translation under the current configuration remain visible but disabled. Select one file for a book, or use the listed files for explicit series-volume matching. Neither listing nor selecting a draft downloads files or imports Wenku metadata.
 
 Web novels accept their website URL (`/novel/<providerId>/<novelId>`) or the existing `web:<providerId>:<novelId>` book reference and offer one chapter collection.
 
-The `content-list` capability calls `list-content` through `GET /api/plugins/{id}/content-options?q=...`. Returned IDs are internal selection tokens; the frontend passes the selected token unchanged to acquisition. Wenku tokens use the upstream upload filename scoped by its book ID, preserving exact spelling and stable identity across upload reordering. The plugin reads only upload lists and translation availability, ignoring bibliographic `volumes`, ASINs, titles and covers. Admin-only Chinese uploads (`volumeZh`) are not exposed.
+The `content-list` capability calls `list-content` through `GET /api/plugins/{id}/content-options?q=...`. Returned IDs are internal selection tokens; the frontend passes the selected token unchanged to acquisition. Wenku tokens use the upstream upload filename scoped by its book ID, preserving exact spelling and stable identity across upload reordering. These `wenku-volume:` content IDs are independent of the published volumes' metadata IDs. Admin-only Chinese uploads (`volumeZh`) are not exposed.
 
-Wenku declares file-mode content and returns a translated EPUB/TXT through `get-book-file`; it does not return book or series metadata. Web novels declare chapter-mode content: TOC headings without chapter IDs are omitted, and each chapter call resolves its index to the upstream chapter ID. Prose is escaped HTML; original `<图片>URL` markers become stored-image figures (failed image downloads retain the HTTP(S) URL).
+Wenku declares file-mode content and returns a bilingual EPUB/TXT through `get-book-file`. Web novels declare chapter-mode content: TOC headings without chapter IDs are omitted, and each chapter call resolves its index to the upstream chapter ID. Prose is escaped HTML; original `<图片>URL` markers become stored-image figures (failed image downloads retain the HTTP(S) URL).
 
 Both sources deliver Chinese first, then Japanese. Web renders each translation immediately before its original, without duplicating blank or identical lines or illustrations. Automatic mode chooses the first complete translation array, falling back to Japanese. A fixed translator with no complete array returns unavailable; empty chapters remain valid. Wenku requires a positive chapter count for a selected translator. Downloads use `mode=zh-jp&translationsMode=priority` with repeated `translations` parameters. Partial translations remain partial: the upstream exporter retains original EPUB chapters or inserts missing-translation notes in TXT. The plugin never starts translation jobs.
 
@@ -44,7 +48,7 @@ Translation settings are not encoded into content IDs. Changing the translator o
 
 ## Upgrade from earlier builds
 
-`catalog`, `access-token` and `volume-files` have been removed. Save the new configuration with username/password if login is needed. Wenku metadata lookups and `wenku-asin:...` IDs are not supported; choose Wenku files through the content picker using the book ID or URL. Existing local metadata and cached bodies are not deleted or migrated automatically.
+`catalog`, `access-token` and `volume-files` have been removed. Save the new configuration with username/password if login is needed. `wenku-asin:...` identifies metadata only. Existing `wenku-volume:` file IDs and `web:` book IDs remain valid. Cached chapters and previously downloaded files do not change automatically; fetch the content again to get parallel text.
 
 ## Verification
 
@@ -58,7 +62,7 @@ cargo test -p mandara-plugin --test image_cache compiled_guest_novelia -- --igno
 cargo test -p mandara-plugin --test novelia live_guest -- --ignored
 ```
 
-Mock integration tests exercise the actual Wasm component, verbatim account/password JSON, opaque token use, persistent token reuse, bounded 401 recovery, credential/endpoint invalidation, upstream rejection of incomplete credentials, illustration isolation, content-only Wenku lookups and file redirects. A captured upload-list fixture tests exact volumeId addressing independently of metadata.
+Mock integration tests exercise the actual Wasm component, verbatim account/password JSON, opaque token use, persistent token reuse, bounded 401 recovery, credential/endpoint invalidation, upstream rejection of incomplete credentials, illustration isolation, mixed search, Wenku series and volume lookups, scoped suggestions and bilingual file redirects. A captured upload-list fixture tests exact volumeId addressing independently of metadata.
 
 Set `NOVELIA_TEST_USERNAME` and `NOVELIA_TEST_PASSWORD` in the test process environment to also validate the guest's login and authenticated web search. Never persist real credentials in test fixtures or shell history. Live tests are opt-in because network availability, permissions and upstream catalog data can change.
 

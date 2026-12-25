@@ -205,6 +205,67 @@ fn pagination_handles_offsets_crossing_pages_and_last_page_totals() {
     );
 }
 
+/// Random pages agree with slicing one interleaved catalog, including uneven tails.
+#[test]
+fn mixed_search_positions_both_catalogs_independently() {
+    fn page(prefix: &str, total: u32, start: u32, limit: u32) -> (u64, Vec<WebOutline>) {
+        let items = (start..total)
+            .take(limit as usize)
+            .map(|i| WebOutline {
+                provider_id: prefix.into(),
+                novel_id: i.to_string(),
+                title_jp: format!("{prefix}{i}"),
+                title_zh: None,
+            })
+            .collect();
+        (total.into(), items)
+    }
+    for (web, wenku) in [(0, 6), (6, 0), (2, 5), (5, 2), (4, 4)] {
+        let mut expected = vec![];
+        for i in 0..web.max(wenku) {
+            if i < web {
+                expected.push(format!("网{i}"));
+            }
+            if i < wenku {
+                expected.push(format!("库{i}"));
+            }
+        }
+        for offset in 0..=web + wenku + 1 {
+            for limit in 1..=4 {
+                let (total, hits) = search::mixed(
+                    offset,
+                    limit,
+                    |start| Some(page("网", web, start, limit)),
+                    |start| Some(page("库", wenku, start, limit)),
+                )
+                .unwrap();
+                assert_eq!(total, u64::from(web + wenku));
+                let titles: Vec<_> = hits
+                    .into_iter()
+                    .map(|hit| match hit {
+                        CatalogEntry::Single(book) => book.title,
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                assert!(
+                    titles
+                        .iter()
+                        .eq(expected.iter().skip(offset as usize).take(limit as usize))
+                );
+            }
+        }
+    }
+    let (total, hits) = search_pages(400, 20, |page| {
+        Some(Page {
+            page_number: 2,
+            items: if page == 1 { vec![1, 2] } else { vec![] },
+        })
+    })
+    .unwrap();
+    assert_eq!(total, 102);
+    assert!(hits.is_empty());
+}
+
 /// Web catalog headings do not count as readable chapters in metadata or the TOC.
 #[test]
 fn web_metadata_and_toc_ignore_heading_rows() {
@@ -287,6 +348,77 @@ fn html_escapes_prose_and_preserves_images_from_original_paragraphs() {
     );
     assert!(html.contains("<figure><img src=\"/api/images/abc\"/></figure>"));
     assert!(html.ends_with("<p></p>"));
+}
+
+/// Metadata is independent of upload order, availability and filename changes.
+#[test]
+fn wenku_catalog_keeps_stable_members_and_limits_single_book_suggestions() {
+    let mut data = json!({
+        "title": "原系列", "titleZh": "系列", "authors": ["作者"], "artists": ["画师"],
+        "publisher": "出版社", "imprint": "文库", "keywords": ["奇幻"], "cover": "系列封面",
+        "volumes": [
+            {"asin": "B000000001", "title": "书名１", "titleZh": "第一卷", "publishAt": 1419264000, "coverHires": "高清封面"},
+            {"asin": "B000000002", "title": "书名２"},
+            {"asin": "B000000003", "title": "书名３"},
+            {"asin": "B000000004", "title": "重复"}, {"asin": "B000000004", "title": "重复"},
+            {"asin": "", "title": "缺编号"}
+        ],
+        "volumeJp": [
+            {"volumeId": "书名2.txt", "gpt": 0},
+            {"volumeId": "书名 1 (文库) - 作者.epub", "sakura": 1},
+            {"volumeId": "第一卷.txt", "gpt": 1},
+            {"volumeId": "书名10.epub", "gpt": 1}
+        ]
+    });
+    let novel: WenkuNovel = serde_json::from_value(data.clone()).unwrap();
+    let catalog = novel.catalog("series").unwrap();
+    assert_eq!(catalog.books.len(), 3);
+    let first = &catalog.books[0];
+    assert_eq!(first.volume_no, 1);
+    assert_eq!(first.cover_url.as_deref(), Some("高清封面"));
+    assert_eq!(catalog.books[1].cover_url.as_deref(), Some("系列封面"));
+    let extra: serde_json::Value = serde_json::from_str(first.extra.as_ref().unwrap()).unwrap();
+    assert_eq!(extra["pub_date"], "2014-12-23");
+    assert_eq!(extra["illustrators"], json!(["画师"]));
+    assert_eq!(extra["publisher"], "出版社");
+    assert_eq!(
+        BookReference::parse(&first.id),
+        Some(BookReference::Edition("series".into(), "B000000001".into()))
+    );
+    let choices = novel
+        .suggestions(&settings(0), "series", "B000000001")
+        .unwrap();
+    assert_eq!(choices.len(), 2);
+    assert_eq!(
+        choices[0].id,
+        volume_id("series", "书名 1 (文库) - 作者.epub")
+    );
+    assert!(
+        !novel
+            .suggestions(&settings(0), "series", "B000000002")
+            .unwrap()[0]
+            .available
+    );
+    assert!(
+        novel
+            .suggestions(&settings(0), "series", "B000000003")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(novel.lookup("series", "B000000004").is_none());
+    data["volumes"].as_array_mut().unwrap().swap(0, 1);
+    data["volumes"][2]["title"] = json!("第一卷");
+    let reordered: WenkuNovel = serde_json::from_value(data).unwrap();
+    let book = reordered.lookup("series", "B000000001").unwrap();
+    assert_eq!(book.id, first.id);
+    assert_eq!(book.volume_no, 2);
+    assert_eq!(
+        reordered
+            .suggestions(&settings(0), "series", "B000000001")
+            .unwrap()
+            .len(),
+        1
+    );
 }
 
 /// Exact upstream filenames identify volumes across
