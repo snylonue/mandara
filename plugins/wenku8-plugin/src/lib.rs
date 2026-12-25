@@ -965,6 +965,23 @@ fn parse_volume_id(id: &str) -> Option<(String, u32)> {
     Some((book, anchor))
 }
 
+// Only a series reference may enumerate sibling volumes.
+fn volume_option(book: &str, volume: &Volume, selected: Option<u32>) -> Option<ContentOption> {
+    let anchor = volume_anchor(volume)?;
+    if selected.is_some_and(|id| id != anchor) {
+        return None;
+    }
+    Some(ContentOption {
+        id: format!("wenku8:volume:{book}:{anchor}"),
+        title: if volume.title.is_empty() {
+            format!("第{}卷", volume.vol_no)
+        } else {
+            volume.title.clone()
+        },
+        available: true,
+    })
+}
+
 struct Wenku8Plugin;
 
 impl Guest for Wenku8Plugin {
@@ -1029,7 +1046,11 @@ impl Guest for Wenku8Plugin {
     fn capabilities() -> Vec<Capability> {
         // lookup + chapter-mode content. No `search`: wenku8's search and
         // listings are login-walled; books are materialized by id.
-        vec![Capability::Lookup, Capability::Content]
+        vec![
+            Capability::Lookup,
+            Capability::Content,
+            Capability::ContentList,
+        ]
     }
 
     fn search_books(
@@ -1078,21 +1099,17 @@ impl Guest for Wenku8Plugin {
         let books = toc
             .volumes
             .iter()
-            .filter_map(|v| {
-                let anchor = volume_anchor(v)?;
+            .filter_map(|volume| {
+                let option = volume_option(&book, volume, None)?;
                 Some(BookEntry {
-                    id: format!("wenku8:volume:{book}:{anchor}"),
-                    title: if v.title.is_empty() {
-                        format!("第{}卷", v.vol_no)
-                    } else {
-                        v.title.clone()
-                    },
+                    id: option.id,
+                    title: option.title,
                     authors: series.authors.clone(),
                     description: series.description.clone(),
                     cover_url: series.cover_url.clone(),
                     extra: None,
                     series: Some(series.clone()),
-                    volume_no: v.vol_no as u32,
+                    volume_no: volume.vol_no as u32,
                 })
             })
             .collect();
@@ -1108,11 +1125,26 @@ impl Guest for Wenku8Plugin {
     }
 
     fn list_content(
-        _config: Vec<ConfigValue>,
+        config: Vec<ConfigValue>,
         _state: &State,
-        _reference: String,
+        reference: String,
     ) -> Option<Vec<ContentOption>> {
-        None
+        let (book, selected) = if reference.starts_with("wenku8:volume:") {
+            let (book, anchor) = parse_volume_id(&reference)?;
+            (book, Some(anchor))
+        } else {
+            let id = reference
+                .strip_prefix("wenku8:series:")
+                .unwrap_or(&reference);
+            (normalize_book_id(id)?, None)
+        };
+        let toc = fetch_toc(&config, &book)?;
+        Some(
+            toc.volumes
+                .iter()
+                .filter_map(|v| volume_option(&book, v, selected))
+                .collect(),
+        )
     }
 
     fn get_content(

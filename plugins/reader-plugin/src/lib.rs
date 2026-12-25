@@ -12,6 +12,7 @@
 //! `base-url` at any HTTP API with the same shape:
 //!   GET /api/search?q=&page_size=&offset=&limit= -> {"total","items":[...]}
 //!   GET /api/books/{id}                          -> book-entry | 404
+//!   GET /api/content-options?q=                  -> [{"id","title"}, ...] | 404
 //!   GET /api/books/{id}/content?max=             -> {"mode","chapters":[...]} | 404
 //!   GET /api/books/{id}/chapters/{i}             -> {"title","content"} | 404
 //!
@@ -218,6 +219,7 @@ impl Guest for ReaderPlugin {
             Capability::Lookup,
             Capability::Content,
             Capability::BookFile,
+            Capability::ContentList,
         ]
     }
 
@@ -284,11 +286,31 @@ impl Guest for ReaderPlugin {
     }
 
     fn list_content(
-        _config: Vec<ConfigValue>,
+        config: Vec<ConfigValue>,
         _state: &State,
-        _reference: String,
+        reference: String,
     ) -> Option<Vec<ContentOption>> {
-        None
+        #[derive(serde::Deserialize)]
+        struct OptionEntry {
+            id: String,
+            title: String,
+        }
+        let base = config_string(&config, "base-url", DEFAULT_BASE_URL);
+        let url = format!("{base}/api/content-options?q={}", urlencode(&reference));
+        let (200, body) = http_get(&url).ok()? else {
+            return None;
+        };
+        let entries: Vec<OptionEntry> = serde_json::from_slice(&body).ok()?;
+        Some(
+            entries
+                .into_iter()
+                .map(|entry| ContentOption {
+                    id: entry.id,
+                    title: entry.title,
+                    available: true,
+                })
+                .collect(),
+        )
     }
 
     fn get_content(

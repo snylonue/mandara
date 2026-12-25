@@ -172,7 +172,12 @@ impl Guest for HelloPlugin {
     }
 
     fn capabilities() -> Vec<Capability> {
-        vec![Capability::Search, Capability::Lookup, Capability::Content]
+        vec![
+            Capability::Search,
+            Capability::Lookup,
+            Capability::Content,
+            Capability::ContentList,
+        ]
     }
 
     fn search_books(
@@ -210,11 +215,23 @@ impl Guest for HelloPlugin {
     }
 
     fn list_content(
-        _config: Vec<ConfigValue>,
+        config: Vec<ConfigValue>,
         _state: &State,
-        _reference: String,
+        reference: String,
     ) -> Option<Vec<ContentOption>> {
-        None
+        let id = match reference.as_str() {
+            "hello-1" => "hello-content-1",
+            "hello-2" => "hello-content-2",
+            _ => return None,
+        };
+        let book = books(&config)
+            .into_iter()
+            .find(|book| book.id == reference)?;
+        Some(vec![ContentOption {
+            id: id.into(),
+            title: book.title,
+            available: true,
+        }])
     }
 
     fn get_content(
@@ -222,7 +239,7 @@ impl Guest for HelloPlugin {
         _state: &State,
         content_id: String,
     ) -> Option<DeclaredContent> {
-        // The picker can pass a catalog result ID; return the stable content ID.
+        // Accept historical aliases, but always declare the stable content ID.
         let (id, titles): (_, &[_]) = match content_id.as_str() {
             "hello-1" | "hello-content-1" => {
                 ("hello-content-1", &["第一章 你好，书架", "第二章 世界很大"])

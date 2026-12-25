@@ -275,7 +275,7 @@ async fn plugin_list_distinguishes_missing_wasm_from_loaded_metadata() {
     assert!(loaded["name"].is_string());
     assert_eq!(
         loaded["capabilities"],
-        json!(["search", "lookup", "content"])
+        json!(["search", "lookup", "content", "content-list"])
     );
     assert!(loaded["source_info"].is_object());
     assert_eq!(

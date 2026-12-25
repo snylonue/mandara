@@ -374,7 +374,12 @@ async fn metadata_exports_run_before_registration_without_state_or_configuration
     assert_eq!(runtime.source_info(&compiled).await.unwrap().kind, "search");
     assert_eq!(
         runtime.capabilities(&compiled).await.unwrap(),
-        [Capability::Search, Capability::Lookup, Capability::Content]
+        [
+            Capability::Search,
+            Capability::Lookup,
+            Capability::Content,
+            Capability::ContentList
+        ]
     );
     let fields = runtime.config_schema(&compiled).await.unwrap();
     let keys: Vec<&str> = fields.iter().map(|f| f.key.as_str()).collect();
@@ -498,8 +503,17 @@ async fn configured_search_results_resolve_to_books_and_chapters() {
     assert_eq!(second.id, "hello-2");
     let by_id = runtime.get_book(&plugin, &first.id).await.unwrap().unwrap();
     assert_eq!(by_id.title, first.title);
+    let choices = runtime
+        .list_content(&plugin, &first.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(choices.len(), 1);
+    assert_eq!(choices[0].id, "hello-content-1");
+    assert_eq!(choices[0].title, first.title);
+    assert!(choices[0].available);
     let content = runtime
-        .get_content(&plugin, &first.id)
+        .get_content(&plugin, &choices[0].id)
         .await
         .unwrap()
         .unwrap();

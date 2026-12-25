@@ -132,6 +132,16 @@ fn parses_volume_titles_and_counts() {
     assert_eq!(vols.len(), 2);
     assert_eq!(vols[0].title, "第一卷 相遇");
     assert_eq!(vols[1].title, "第二卷 觉醒");
+    let options = |selected| {
+        vols.iter()
+            .filter_map(|v| volume_option("1", v, selected))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(options(None).len(), 2);
+    let second = options(Some(3));
+    assert_eq!(second.len(), 1);
+    assert_eq!(second[0].id, "wenku8:volume:1:3");
+    assert!(options(Some(9)).is_empty());
     // Per-volume counts under the default `end` placement (插图
     // stays in its volume, at the end).
     let order = build_order(&vols, Placement::End);

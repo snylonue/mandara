@@ -254,6 +254,15 @@ class Handler(BaseHTTPRequestHandler):
         self.route_namespace(ns, books, rest, query)
 
     def route_namespace(self, ns, books, rest, query):
+        if ns == "reader" and rest == "/api/content-options":
+            ref = query.get("q", [""])[0]
+            ids = MEMBERS[ns] if ref == SERIES[ns]["id"] else [ref]
+            choices = [{"id": b[0], "title": b[1]} for b in books if b[0] in ids]
+            if choices:
+                self.json(choices)
+            else:
+                self.send(404, "text/plain", b"not found")
+            return
         if rest == "/api/series/" + SERIES[ns]["id"]:
             items = [wiki_entry(b, "维基书源") if ns == "wiki" else reader_entry(b)
                      for b in books if b[0] in MEMBERS[ns]]
