@@ -363,6 +363,7 @@ export interface paths {
          * Import a book and its selected editions atomically
          * @description Send manual or plugin metadata as JSON. For file metadata, send a JSON
          *     descriptor and one file as multipart; omit edition to keep only metadata.
+         *     Titles and plugin source, book and content IDs are trimmed before use.
          *     Plugin selections inherit the metadata source. A reused book and its
          *     parent keep their saved metadata. Attach independent editions afterwards
          *     with POST /api/books/{id}/files.
@@ -458,7 +459,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Attach one edition without modifying book metadata */
+        /**
+         * Attach one edition without modifying book metadata
+         * @description Leading and trailing whitespace is removed from plugin source and content IDs.
+         */
         post: operations["attachFile"];
         delete?: never;
         options?: never;

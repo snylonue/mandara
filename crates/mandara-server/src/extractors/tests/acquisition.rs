@@ -113,8 +113,8 @@ async fn hello_is_imported_only_when_acquired() {
         &user,
         "/api/books",
         json!({
-            "metadata":{"kind":"plugin", "source":id, "book_id":"hello-1"},
-            "selected_contents":[{"content_id":preview["id"]}]
+            "metadata":{"kind":"plugin", "source":format!(" {id} "), "book_id":"　hello-1 "},
+            "selected_contents":[{"content_id":format!(" {}　", preview["id"].as_str().unwrap())}]
         }),
     )
     .await;
@@ -181,7 +181,7 @@ async fn attaching_canonical_content_and_its_alias_never_selects_catalog_metadat
     assert_eq!(file["external_id"], "hello-content-1");
     assert_eq!(file["book_id"], id);
     assert_ne!(file["id"], imported["files"][0]["id"]);
-    let alias = create(&f, &user, &files, attachment("hello-1")).await;
+    let alias = create(&f, &user, &files, attachment(" hello-1　")).await;
     assert_eq!(alias, file);
     let detail = get_json(&f, &user, &uri).await;
     assert_eq!(detail["book"], manual["book"]);

@@ -314,7 +314,9 @@ The host stores zero or more editions per book and groups parent series by
 (instance, plugin series ID). It never splits a flat chapter list or matches
 volumes across sources. Users choose both metadata and content books.
 
-IDs are opaque plugin-defined values. A website's raw ID may identify a
+IDs are opaque plugin-defined values. Do not use leading or trailing whitespace
+in IDs: book imports and edition attachments trim it before calling the
+plugin. A website's raw ID may identify a
 whole series and need not equal any plugin book ID. Host-local database IDs
 are separate UUIDs. IDs must not depend on mutable volume-list positions:
 Wenku8 uses `wenku8:volume:{website-id}:{minimum-chapter-cid}` and

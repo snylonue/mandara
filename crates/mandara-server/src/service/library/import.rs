@@ -74,7 +74,7 @@ impl BookFields {
             ext.apply_override(&fields);
         }
         Ok(Self {
-            title: title.trimmed(),
+            title,
             authors: Authors(overrides.authors.unwrap_or(authors)),
             description: overrides.description.or(description),
             cover_url: overrides.cover_url.or(cover_url),
@@ -185,10 +185,7 @@ impl Library<'_> {
         let mut editions = Vec::new();
         let metadata = match request {
             ImportBook::Manual(fields) => PreparedMetadata {
-                fields: BookFields {
-                    title: fields.title.trimmed(),
-                    ..fields
-                },
+                fields,
                 cover: None,
                 catalog: None,
             },

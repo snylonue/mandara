@@ -52,8 +52,7 @@ pub enum ModelError {
     Sha256Digest,
 }
 
-/// Contains at least one non-whitespace character. Preserve the original text
-/// for opaque identifiers; callers can opt into trimming display text.
+/// A nonempty string with leading and trailing whitespace removed at construction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, diesel::AsExpression)]
 #[serde(try_from = "String")]
 #[diesel(sql_type = diesel::sql_types::Text)]
@@ -63,25 +62,21 @@ impl NonBlankString {
     pub fn as_str(&self) -> &str {
         &self.0
     }
-
-    pub fn trimmed(self) -> Self {
-        let trimmed = self.0.trim();
-        if trimmed.len() == self.0.len() {
-            self
-        } else {
-            Self(trimmed.to_owned())
-        }
-    }
 }
 
 impl TryFrom<String> for NonBlankString {
     type Error = ModelError;
 
     fn try_from(value: String) -> Result<Self, Self::Error> {
-        if value.trim().is_empty() {
+        let trimmed = value.trim();
+        if trimmed.is_empty() {
             return Err(ModelError::BlankString);
         }
-        Ok(Self(value))
+        Ok(Self(if trimmed.len() == value.len() {
+            value
+        } else {
+            trimmed.to_owned()
+        }))
     }
 }
 

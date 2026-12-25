@@ -1,7 +1,7 @@
 use super::*;
 
 #[test]
-fn nonblank_strings_preserve_opaque_values_until_explicitly_trimmed() {
+fn nonblank_strings_trim_outer_whitespace_at_construction() {
     for blank in ["", " \t\n", "\u{3000}\u{a0}"] {
         assert_eq!(
             blank.parse::<NonBlankString>(),
@@ -11,9 +11,10 @@ fn nonblank_strings_preserve_opaque_values_until_explicitly_trimmed() {
     }
     let raw = "  卷 一　";
     let value: NonBlankString = serde_json::from_value(serde_json::json!(raw)).unwrap();
-    assert_eq!(value.as_str(), raw);
-    assert_eq!(serde_json::to_value(&value).unwrap(), raw);
-    assert_eq!(value.trimmed().as_str(), "卷 一");
+    assert_eq!(value.as_str(), "卷 一");
+    assert_eq!(raw.parse::<NonBlankString>().unwrap(), value);
+    assert_eq!(NonBlankString::try_from(raw.to_owned()).unwrap(), value);
+    assert_eq!(serde_json::to_value(&value).unwrap(), "卷 一");
 }
 
 /// Parsing and JSON decoding enforce the same 64-character lowercase digest representation.
