@@ -16,7 +16,7 @@ const metadataBooks = [book("metadata:1", "元数据卷一"), book("metadata:2",
 let contentBooks: PluginSearchItem[];
 let submissions: AttachmentRequest[];
 function contentIds() {
-  return submissions.map(({ descriptor: { content } }) => content.kind === "plugin" && content.content_id);
+  return submissions.map(({ descriptor }) => "content" in descriptor && descriptor.content.content_id);
 }
 let imports: { series_id: string; book_ids: string[] }[];
 const onAdded = vi.fn();
@@ -93,8 +93,8 @@ it("matches by displayed order and attaches to the mapped local IDs, including r
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   expect(imports).toEqual([{ series_id: "metadata-series", book_ids: ["metadata:1", "metadata:2"] }]);
   expect(submissions).toEqual([
-    { bookId: "reused", descriptor: { content: { kind: "plugin", source: "wenku8", content_id: "content:1" }, label: "精校版" } },
-    { bookId: "new", descriptor: { content: { kind: "plugin", source: "wenku8", content_id: "content:2" }, label: "" } },
+    { bookId: "reused", descriptor: { content: { source: "wenku8", content_id: "content:1" }, label: "精校版" } },
+    { bookId: "new", descriptor: { content: { source: "wenku8", content_id: "content:2" }, label: "" } },
   ]);
   expect(onSeriesCreated).toHaveBeenCalledWith(expect.objectContaining({ title: "元数据系列" }));
 });
@@ -167,7 +167,7 @@ it("allows uploading local volume files and adjusting their order", async () => 
   await user.click(screen.getByRole("button", { name: "创建系列并添加内容" }));
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   expect(submissions.map(({ bookId, file }) => [bookId, file?.name])).toEqual([["reused", "乙.txt"], ["new", "甲.epub"]]);
-  expect(submissions[0].descriptor).toEqual({ content: { kind: "file" }, label: "" });
+  expect(submissions[0].descriptor).toEqual({ label: "" });
 });
 
 // Unavailable content blocks submission only while the unconfirmed candidate is still selected.

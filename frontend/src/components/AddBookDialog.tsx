@@ -29,7 +29,6 @@ export function AddBookDialog({ instances, onClose, onAdded }: {
         if (!metadata.file) throw new Error(t("library.pickMetadataFile"));
         const [selected] = selectedSuggestions;
         return importBook({
-          metadata: { kind: "file" },
           edition: selected ? { label: selected.label.trim() || undefined } : undefined,
         }, metadata.file);
       }

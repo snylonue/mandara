@@ -45,15 +45,16 @@ beforeEach(() => {
     if (path.endsWith("/files") && init?.method === "POST") {
       const request = await attachmentRequest(path, init);
       submitted.push(request);
-      const { content, label } = request.descriptor;
+      const { descriptor } = request;
       const target = books.find((entry) => entry.book.id === request.bookId)!;
       const edition = file(target.book.id);
       edition.id = "edition-" + submitted.length + "-" + target.book.id; edition.external_id = edition.id;
-      if (content.kind === "plugin") {
+      if ("content" in descriptor) {
+        const { content } = descriptor;
         edition.source = content.source; edition.external_id = content.content_id;
         edition.format = "plugin"; edition.content_mode = "chapters";
       }
-      edition.label = label ?? "";
+      edition.label = descriptor.label ?? "";
       target.files = [...target.files, edition];
       return edition;
     }
@@ -92,8 +93,8 @@ it("selects empty volumes by default and attaches confirmed content using local 
   await user.click(screen.getByRole("button", { name: "添加 2 卷内容" }));
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   expect(submitted).toEqual([
-    { bookId: "local:2", descriptor: { content: { kind: "plugin", source: "wenku8", content_id: "content:2" }, label: "精校版" } },
-    { bookId: "local:3", descriptor: { content: { kind: "plugin", source: "wenku8", content_id: "content:3" }, label: "" } },
+    { bookId: "local:2", descriptor: { content: { source: "wenku8", content_id: "content:2" }, label: "精校版" } },
+    { bookId: "local:3", descriptor: { content: { source: "wenku8", content_id: "content:3" }, label: "" } },
   ]);
   expect(books.map((entry) => entry.book)).toEqual(before); expect(books[0].files).toHaveLength(1);
   expect(onChanged).toHaveBeenCalledOnce();
@@ -108,7 +109,7 @@ it("supports adding another edition to an existing volume and swapping assignmen
   expect((match(1) as HTMLSelectElement).value).toBe("wenku8:candidate:2");
   await user.click(screen.getByRole("button", { name: "添加 3 卷内容" }));
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
-  expect(submitted.map(({ bookId, descriptor: { content } }) => [bookId, content.kind === "plugin" && content.content_id])).toEqual([
+  expect(submitted.map(({ bookId, descriptor }) => [bookId, "content" in descriptor && descriptor.content.content_id])).toEqual([
     ["local:1", "content:2"], ["local:2", "content:1"], ["local:3", "content:3"],
   ]);
   expect(books[0].files).toHaveLength(2);
@@ -133,7 +134,7 @@ it("maps uploaded files to existing members and preserves their titles and order
   await user.click(screen.getByRole("button", { name: "添加 2 卷内容" }));
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   expect(submitted.map(({ bookId, file }) => [bookId, file?.name])).toEqual([["local:2", "甲.txt"], ["local:3", "乙.txt"]]);
-  expect(submitted.every(({ descriptor }) => descriptor.content.kind === "file")).toBe(true);
+  expect(submitted.every(({ descriptor }) => !("content" in descriptor))).toBe(true);
   expect(books.map((entry) => entry.book.title)).toEqual(["卷一", "卷二", "卷三"]);
 });
 

@@ -21,7 +21,14 @@ test("API models share canonical schemas and distinguish metadata from summaries
     const series: SeriesImportResult = { series: summary, members: [{ external_id: "volume", book_id: book.id }] };
     const imported: operations["importPluginSeries"]["responses"][201]["content"]["application/json"] = series;
     declare const manual: ManualBookImport, plugin: PluginBookImport, file: FileBookImport;
-    declare const local: FileAttachment, remote: PluginAttachment;
+    const local: FileAttachment = {}, remote: PluginAttachment = { content: { source: "demo", content_id: "edition" } };
+    const metadataOnly: FileBookImport = {};
+    // @ts-expect-error The multipart file is already the metadata source.
+    const redundantFile: FileBookImport = { metadata: { kind: "file" } };
+    // @ts-expect-error The multipart file supplies the attachment.
+    const redundantContent: FileAttachment = { content: { kind: "file" } };
+    // @ts-expect-error JSON attachments always reference plugin content.
+    const redundantKind: PluginAttachment = { content: { kind: "plugin", source: "demo", content_id: "edition" } };
     const manualImport: Import["application/json"] = manual;
     const pluginImport: Import["application/json"] = plugin;
     const fileImport: Import["multipart/form-data"]["descriptor"] = file;

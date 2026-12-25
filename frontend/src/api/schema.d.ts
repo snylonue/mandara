@@ -1150,12 +1150,8 @@ export interface components {
             cover_url?: string;
             ext?: components["schemas"]["BookExt"];
         };
-        FileSource: {
-            /** @constant */
-            kind: "file";
-        };
+        /** @description Multipart implies file metadata. Send {} for metadata only without overrides. */
         FileBookImport: {
-            metadata: components["schemas"]["FileSource"];
             overrides?: components["schemas"]["ImportOverrides"];
             edition?: {
                 label?: string;
@@ -1175,14 +1171,12 @@ export interface components {
                 label?: string;
             }[];
         };
+        /** @description The file part supplies the edition. Send {} when no label is needed. */
         FileAttachment: {
-            content: components["schemas"]["FileSource"];
             label?: string;
         };
         PluginAttachment: {
             content: {
-                /** @constant */
-                kind: "plugin";
                 source: string;
                 content_id: string;
             };

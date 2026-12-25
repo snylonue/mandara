@@ -85,7 +85,7 @@ pub(super) async fn download_fixture() -> (Arc<TestLibrary>, FileMeta, tempfile:
             source: "fixture",
             book_id: "hello-1",
             overrides: MetadataOverrides {
-                title: Some("示例".into()),
+                title: Some("示例".to_owned().try_into().unwrap()),
                 ..Default::default()
             },
             selected_contents: vec![],

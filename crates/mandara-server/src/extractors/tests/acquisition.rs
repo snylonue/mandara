@@ -25,7 +25,7 @@ fn catalog(book_id: &str) -> Value {
 }
 
 fn attachment(content_id: &str) -> Value {
-    json!({"content":{"kind":"plugin", "source":"fixture", "content_id":content_id}})
+    json!({"content":{"source":"fixture", "content_id":content_id}})
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -535,7 +535,7 @@ async fn second_selection_failure_rolls_back_new_and_reused_imports() {
     .await;
     let uri = format!("/api/books/{}", saved["book"]["id"].as_str().unwrap());
     let files = format!("{uri}/files");
-    let descriptor = Part::Descriptor(r#"{"content":{"kind":"file"}}"#);
+    let descriptor = Part::Descriptor("{}");
     let local = created(post_multipart(&f, &files, &user, &[descriptor, TXT]).await).await;
     let before = get_json(&f, &user, &uri).await;
     assert_eq!(before["files"], json!([local]));
@@ -637,6 +637,9 @@ async fn imports_and_attachments_reject_mixed_or_incomplete_json_without_writes(
         json!({"metadata":{"kind":"manual", "title":" \t"}}),
         json!({"metadata":{"kind":"manual", "title":"书名", "source":"fixture"}}),
         json!({"metadata":{"kind":"manual", "title":"书名", "authors":null}}),
+        json!({"metadata":{"kind":"manual", "title":"书名", "description":null}}),
+        json!({"metadata":{"kind":"manual", "title":"书名", "cover_url":null}}),
+        json!({"metadata":{"kind":"manual", "title":"书名", "ext":null}}),
         json!({"metadata":{"kind":"manual", "title":"书名", "ext":{"isbn":"123"}}}),
         json!({"metadata":manual, "metadata_only":true}),
         json!({"metadata":manual, "selected_contents":[]}),
@@ -665,7 +668,8 @@ async fn imports_and_attachments_reject_mixed_or_incomplete_json_without_writes(
     for body in [
         json!({}),
         json!({"content":{"kind":"file"}}),
-        json!({"content":{"kind":"plugin", "source":" ", "content_id":"hello-1"}}),
+        json!({"content":{"source":" ", "content_id":"hello-1"}}),
+        json!({"content":{"kind":"plugin", "source":"fixture", "content_id":"hello-content-1"}}),
         attachment(" "),
         json!({"content":plugin}),
         json!({"content":content, "metadata":manual}),
@@ -686,8 +690,8 @@ async fn multipart_requires_one_file_and_one_strict_operation_specific_descripto
     let user = f.token("user", Role::User);
     f.sql("INSERT INTO books(id,title) VALUES('book','书籍');")
         .await;
-    let import = Descriptor(r#"{"metadata":{"kind":"file"}}"#);
-    let attach = Descriptor(r#"{"content":{"kind":"file"}}"#);
+    let import = Descriptor(r#"{"edition":{}}"#);
+    let attach = Descriptor(r#"{"label":"本地版"}"#);
     for (uri, descriptor, wrong) in [
         ("/api/books", import, attach),
         ("/api/books/book/files", attach, import),
@@ -716,22 +720,13 @@ async fn multipart_requires_one_file_and_one_strict_operation_specific_descripto
             json!({"metadata":{"kind":"manual", "title":"手动"}}),
         ),
         ("/api/books", json!({"metadata":catalog("hello-1")})),
-        (
-            "/api/books",
-            json!({"metadata":{"kind":"file"}, "selected_contents":[]}),
-        ),
-        (
-            "/api/books",
-            json!({"metadata":{"kind":"file"}, "edition":null}),
-        ),
-        (
-            "/api/books",
-            json!({"metadata":{"kind":"file"}, "edition":{"source":"fixture"}}),
-        ),
-        (
-            "/api/books",
-            json!({"metadata":{"kind":"file"}, "overrides":{"ext":[]}}),
-        ),
+        ("/api/books", json!({"selected_contents":[]})),
+        ("/api/books", json!({"edition":null})),
+        ("/api/books", json!({"edition":{"source":"fixture"}})),
+        ("/api/books", json!({"overrides":{"ext":[]}})),
+        ("/api/books", json!({"metadata":{"kind":"file"}})),
+        ("/api/books", json!({"overrides":{"title":"  "}})),
+        ("/api/books/book/files", json!({"content":{"kind":"file"}})),
         ("/api/books/book/files", attachment("hello-content-1")),
         (
             "/api/books/book/files",
@@ -798,7 +793,7 @@ async fn embedded_images_become_public_only_with_a_committed_edition() {
     let bytes = covered_epub();
     let parts = [
         Part::File("示例.epub", &bytes),
-        Part::Descriptor(r#"{"metadata":{"kind":"file"},"edition":{}}"#),
+        Part::Descriptor(r#"{"edition":{}}"#),
     ];
     let image = format!("/api/images/{}", sha256_digest(COVER));
     f.sql("CREATE TRIGGER reject_chapter BEFORE INSERT ON chapters BEGIN SELECT RAISE(ABORT, 'test failure'); END;").await;
@@ -825,8 +820,7 @@ async fn epub_metadata_only_keeps_cover_but_an_epub_attachment_never_backfills_o
     let user = f.token("user", Role::User);
     let bytes = covered_epub();
     let epub = Part::File("示例.epub", &bytes);
-    let descriptor =
-        Part::Descriptor(r#"{"metadata":{"kind":"file"},"overrides":{"description":"本地简介"}}"#);
+    let descriptor = Part::Descriptor(r#"{"overrides":{"description":"本地简介"}}"#);
     let entry = created(post_multipart(&f, "/api/books", &user, &[epub, descriptor]).await).await;
     assert_eq!(entry["book"]["title"], "原书名");
     assert_eq!(entry["book"]["authors"], json!(["原作者"]));
@@ -849,7 +843,7 @@ async fn epub_metadata_only_keeps_cover_but_an_epub_attachment_never_backfills_o
         0
     );
 
-    let attach = Part::Descriptor(r#"{"content":{"kind":"file"},"label":"  另一版本  "}"#);
+    let attach = Part::Descriptor(r#"{"label":"  另一版本  "}"#);
     let file =
         created(post_multipart(&f, &format!("{uri}/files"), &user, &[TXT, attach]).await).await;
     assert_eq!(file["format"], "txt");
@@ -990,8 +984,7 @@ async fn uploads_use_local_metadata_and_are_shared_with_other_readers() {
     let f = Fixture::new().await;
     let uploader = f.token("user", Role::User);
     let other = f.token("other", Role::User);
-    let descriptor =
-        Part::Descriptor(r#"{"metadata":{"kind":"file"},"edition":{"label":"精校版"}}"#);
+    let descriptor = Part::Descriptor(r#"{"edition":{"label":"精校版"}}"#);
     let body = created(post_multipart(&f, "/api/books", &uploader, &[descriptor, TXT]).await).await;
     assert_eq!(body["book"]["title"], "示例");
     assert_eq!(body["book"]["has_metadata_source"], false);

@@ -126,7 +126,7 @@ it("creates a manual book and independently attaches canonical content without c
     "/plugins/novelia/content-options?q=independent", "/plugins/novelia/content?q=alias-c", "/books", "/books/saved/files",
   ]);
   expect(JSON.parse(writes()[0][1]!.body as string)).toEqual({ metadata: { kind: "manual", title: "手填书目" } });
-  expect(JSON.parse(writes()[1][1]!.body as string)).toEqual({ content: { kind: "plugin", source: "novelia", content_id: "edition-c" }, label: "译本" });
+  expect(JSON.parse(writes()[1][1]!.body as string)).toEqual({ content: { source: "novelia", content_id: "edition-c" }, label: "译本" });
 });
 
 it("sends a replacement metadata file once, with its explicit edition label", async () => {
@@ -143,7 +143,7 @@ it("sends a replacement metadata file once, with its explicit edition label", as
   await user.click(button("添加书籍"));
   await waitFor(() => expect(onAdded).toHaveBeenCalledOnce());
   expect(writes()).toHaveLength(1);
-  expect(await multipart<FileBookImport>(writes()[0][1]!.body as FormData)).toEqual({ file, descriptor: { metadata: { kind: "file" }, edition: { label: "精校版" } } });
+  expect(await multipart<FileBookImport>(writes()[0][1]!.body as FormData)).toEqual({ file, descriptor: { edition: { label: "精校版" } } });
 });
 
 it("unchecks and removes the file edition without losing its metadata source", async () => {
@@ -162,7 +162,7 @@ it("unchecks and removes the file edition without losing its metadata source", a
   expect(writes()).toHaveLength(1);
   const request = await multipart<FileBookImport>(writes()[0][1]!.body as FormData);
   expect(request.file).toBe(file);
-  expect(request.descriptor).toEqual({ metadata: { kind: "file" } });
+  expect(request.descriptor).toEqual({});
 });
 
 it("imports only metadata from the chosen file and keeps earlier independent uploads", async () => {
@@ -177,10 +177,10 @@ it("imports only metadata from the chosen file and keeps earlier independent upl
   expect(writes().map(([path]) => path)).toEqual(["/books", "/books/saved/files"]);
   const request = await multipart<FileBookImport>(writes()[0][1]!.body as FormData);
   expect(request.file).toBe(file);
-  expect(request.descriptor).toEqual({ metadata: { kind: "file" } });
+  expect(request.descriptor).toEqual({});
   const attachment = await attachmentRequest(writes()[1][0], writes()[1][1]!);
   expect(attachment.file).toBe(extra);
-  expect(attachment.descriptor).toEqual({ content: { kind: "file" }, label: "" });
+  expect(attachment.descriptor).toEqual({ label: "" });
 });
 
 it.each([metadataOnly, noList])("does not probe a catalog ID for $name without explicit enumeration", async (instance) => {
@@ -291,7 +291,7 @@ it("commits suggestions together, continues past an earlier same-provider extra 
   await user.click(button("重试失败内容"));
   await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
   expect(writes().map(([path]) => path)).toEqual(["/books", "/books/saved/files", "/books/saved/files", "/books/saved/files"]);
-  expect(JSON.parse(writes()[1][1]!.body as string)).toEqual({ content: { kind: "plugin", source: source.id, content_id: "edition-c" }, label: "精校版" });
+  expect(JSON.parse(writes()[1][1]!.body as string)).toEqual({ content: { source: source.id, content_id: "edition-c" }, label: "精校版" });
   expect(writes()[2][1]!.body).toBeInstanceOf(FormData);
   expect(writes()[3]).toEqual(writes()[1]);
 });
@@ -330,8 +330,8 @@ it("uses the same content editor for existing books and never posts metadata", a
   await user.click(button("添加 2 项内容"));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(writes().map(([path]) => path)).toEqual(["/books/saved/files", "/books/saved/files"]);
-  expect(JSON.parse(writes()[0][1]!.body as string).content).toEqual({ kind: "plugin", source: contentOnly.id, content_id: "edition-c" });
+  expect(JSON.parse(writes()[0][1]!.body as string).content).toEqual({ source: contentOnly.id, content_id: "edition-c" });
   const attachment = await attachmentRequest(writes()[1][0], writes()[1][1]!);
-  expect(attachment.descriptor).toEqual({ content: { kind: "file" }, label: "本地版" });
+  expect(attachment.descriptor).toEqual({ label: "本地版" });
   expect(vi.mocked(api).mock.calls.filter(([path]) => path === "/books/saved")).toHaveLength(2);
 });

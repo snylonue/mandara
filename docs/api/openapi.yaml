@@ -2215,21 +2215,11 @@ components:
         ext:
           $ref: "#/components/schemas/BookExt"
 
-    FileSource:
-      type: object
-      additionalProperties: false
-      required: [kind]
-      properties:
-        kind:
-          const: file
-
     FileBookImport:
+      description: Multipart implies file metadata. Send {} for metadata only without overrides.
       type: object
       additionalProperties: false
-      required: [metadata]
       properties:
-        metadata:
-          $ref: "#/components/schemas/FileSource"
         overrides:
           $ref: "#/components/schemas/ImportOverrides"
         edition:
@@ -2274,12 +2264,10 @@ components:
                 type: string
 
     FileAttachment:
+      description: The file part supplies the edition. Send {} when no label is needed.
       type: object
       additionalProperties: false
-      required: [content]
       properties:
-        content:
-          $ref: "#/components/schemas/FileSource"
         label:
           type: string
 
@@ -2291,10 +2279,8 @@ components:
         content:
           type: object
           additionalProperties: false
-          required: [kind, source, content_id]
+          required: [source, content_id]
           properties:
-            kind:
-              const: plugin
             source:
               type: string
               pattern: '\S'

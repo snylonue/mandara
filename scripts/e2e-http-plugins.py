@@ -61,7 +61,7 @@ def main():
 
             def attach(book_id, source, content_id):
                 return request("POST", f"/books/{book_id}/files", {"content": {
-                    "kind": "plugin", "source": source, "content_id": content_id,
+                    "source": source, "content_id": content_id,
                 }})
 
             def upload(path, descriptor):
@@ -170,16 +170,16 @@ def main():
             request("POST", f'/files/{file["id"]}/content-source', {"content_source": reader}, expected=405)
             print("ok: multiple content items are independently selectable, refreshable and deletable")
 
-            bare = upload("/books", {"metadata": {"kind": "file"}})
+            bare = upload("/books", {})
             assert bare["files"] == []
-            uploaded = upload("/books", {"metadata": {"kind": "file"}, "edition": {"label": "精校版"}})
+            uploaded = upload("/books", {"edition": {"label": "精校版"}})
             local = uploaded["files"][0]
             assert local["content_mode"] == "file"
             before = request("GET", f'/files/{local["id"]}/chapters/0')
             request("POST", f'/files/{local["id"]}/rebuild')
             assert request("GET", f'/files/{local["id"]}/chapters/0') == before
             uploaded_id = uploaded["book"]["id"]
-            attached = upload(f"/books/{uploaded_id}/files", {"content": {"kind": "file"}})
+            attached = upload(f"/books/{uploaded_id}/files", {})
             assert attached["book_id"] == uploaded_id and attached["id"] != local["id"]
             plugin = attach(uploaded_id, reader, "r-2")
             assert plugin["format"] == "epub"

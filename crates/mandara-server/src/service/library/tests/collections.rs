@@ -41,12 +41,9 @@ fn book(id: &str) -> CatalogEntry {
 async fn metadata_only_acquisition_returns_one_book_without_a_file() {
     let (resources, _, _dir) = download_fixture().await;
     let library = resources.library();
-    let overrides = MetadataOverrides {
-        title: Some("独立元数据".into()),
-        ..Default::default()
-    };
+    let fields = serde_json::from_value(serde_json::json!({"title":"  独立元数据  "})).unwrap();
     let outcome = library
-        .import_book(ImportBook::Manual { fields: overrides })
+        .import_book(ImportBook::Manual(fields))
         .await
         .unwrap();
     assert_eq!(outcome.book.title, "独立元数据");

@@ -2,6 +2,31 @@ use super::super::tests::{await_download, download_fixture, plugin_fixture};
 use super::*;
 use diesel_async::SimpleAsyncConnection as _;
 
+#[test]
+fn manual_fields_require_a_title_and_overrides_can_supply_one() {
+    use serde_json::{from_value, json};
+
+    assert!(from_value::<BookFields>(json!({})).is_err());
+    assert!(from_value::<BookFields>(json!({"title":"　 "})).is_err());
+    assert!(from_value::<MetadataOverrides>(json!({"title":"　 "})).is_err());
+
+    let resolve = |overrides| {
+        BookFields::from_source(
+            String::new(),
+            vec!["原作者".into()],
+            None,
+            None,
+            BookExt::default(),
+            overrides,
+        )
+    };
+    assert!(resolve(MetadataOverrides::default()).is_err());
+    let overrides = from_value(json!({"title":"  补充书名  "})).unwrap();
+    let fields = resolve(overrides).unwrap();
+    assert_eq!(fields.title.0, "补充书名");
+    assert_eq!(fields.authors.0, ["原作者"]);
+}
+
 /// A guest result arriving after instance removal cannot create a dangling source reference.
 #[tokio::test]
 async fn completed_guest_calls_cannot_create_references_after_unregistration() {

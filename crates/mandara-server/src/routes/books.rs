@@ -11,7 +11,8 @@ use crate::error::ApiError;
 use crate::extractors::{AuthenticatedUser, BookUpload, CoverUpload};
 use crate::routes::{ListParams, St};
 use crate::service::library::{
-    AttachContent, ImportBook, MetadataOverrides, PatchBook, SelectedContent, present,
+    AttachContent, BookFields, ImportBook, MetadataOverrides, PatchBook, SelectedContent,
+    nonblank_id, present,
 };
 
 // GET /api/books -----------------------------------------------------------
@@ -32,9 +33,15 @@ pub async fn list_books(
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+#[allow(clippy::large_enum_variant)] // One request per import; avoid boxing the manual fields.
 enum Metadata {
-    Manual(Box<MetadataOverrides>),
-    Plugin { source: String, book_id: String },
+    Manual(BookFields),
+    Plugin {
+        #[serde(deserialize_with = "nonblank_id")]
+        source: String,
+        #[serde(deserialize_with = "nonblank_id")]
+        book_id: String,
+    },
 }
 
 #[derive(Deserialize)]
@@ -49,14 +56,8 @@ pub struct JsonImport {
 }
 
 #[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
-pub enum FileSource {
-    File {},
-}
-
-#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Edition {
+pub struct Edition {
     #[serde(default)]
     label: String,
 }
@@ -64,27 +65,10 @@ struct Edition {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileImport {
-    metadata: FileSource,
     #[serde(default)]
     overrides: MetadataOverrides,
     #[serde(default, deserialize_with = "present")]
     edition: Option<Edition>,
-}
-
-fn nonblank(value: &str) -> Result<&str, ApiError> {
-    if value.trim().is_empty() {
-        return Err(ApiError::bad_request(
-            "title and source IDs must not be blank",
-        ));
-    }
-    Ok(value)
-}
-
-fn validate(fields: MetadataOverrides) -> Result<MetadataOverrides, ApiError> {
-    if let Some(title) = &fields.title {
-        nonblank(title)?;
-    }
-    Ok(fields)
 }
 
 pub async fn import_book(
@@ -97,14 +81,7 @@ pub async fn import_book(
             metadata: Metadata::Manual(fields),
             overrides: None,
             selected_contents: None,
-        }) => {
-            if fields.title.is_none() {
-                return Err(ApiError::bad_request("manual metadata requires a title"));
-            }
-            ImportBook::Manual {
-                fields: validate(*fields)?,
-            }
-        }
+        }) => ImportBook::Manual(fields),
         BookUpload::Json(JsonImport {
             metadata: Metadata::Manual(_),
             ..
@@ -121,31 +98,20 @@ pub async fn import_book(
                 },
             overrides,
             selected_contents,
-        }) => {
-            let selected_contents = selected_contents.unwrap_or_default();
-            for item in &selected_contents {
-                nonblank(&item.content_id)?;
-            }
-            ImportBook::Plugin {
-                source: nonblank(source)?,
-                book_id: nonblank(book_id)?,
-                overrides: validate(overrides.unwrap_or_default())?,
-                selected_contents,
-            }
-        }
+        }) => ImportBook::Plugin {
+            source,
+            book_id,
+            overrides: overrides.unwrap_or_default(),
+            selected_contents: selected_contents.unwrap_or_default(),
+        },
         BookUpload::File {
-            descriptor:
-                FileImport {
-                    metadata: FileSource::File {},
-                    overrides,
-                    edition,
-                },
+            descriptor: FileImport { overrides, edition },
             ref filename,
             ref bytes,
         } => ImportBook::File {
             bytes,
             filename,
-            overrides: validate(overrides)?,
+            overrides,
             edition: edition.map(|e| e.label),
         },
     };
@@ -158,15 +124,18 @@ pub async fn import_book(
 // POST /api/books/{id}/files -------------------------------------------------
 
 #[derive(Deserialize)]
-#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
-pub enum PluginContent {
-    Plugin { source: String, content_id: String },
+#[serde(deny_unknown_fields)]
+struct PluginContent {
+    #[serde(deserialize_with = "nonblank_id")]
+    source: String,
+    #[serde(deserialize_with = "nonblank_id")]
+    content_id: String,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Attachment<T> {
-    content: T,
+pub struct PluginAttachment {
+    content: PluginContent,
     #[serde(default)]
     label: String,
 }
@@ -175,19 +144,13 @@ pub async fn attach_file(
     _: AuthenticatedUser,
     State(st): State<St>,
     Path(book_id): Path<String>,
-    body: BookUpload<Attachment<PluginContent>, Attachment<FileSource>>,
+    body: BookUpload<PluginAttachment, Edition>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (content, label) = match &body {
-        BookUpload::Json(Attachment {
-            content: PluginContent::Plugin { source, content_id },
+        BookUpload::Json(PluginAttachment {
+            content: PluginContent { source, content_id },
             label,
-        }) => (
-            AttachContent::Plugin {
-                source: nonblank(source)?,
-                content_id: nonblank(content_id)?,
-            },
-            label,
-        ),
+        }) => (AttachContent::Plugin { source, content_id }, label),
         BookUpload::File {
             descriptor,
             filename,

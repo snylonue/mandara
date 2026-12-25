@@ -3,6 +3,9 @@
 
 use super::*;
 use crate::schema::{books, series};
+use diesel::serialize::{Output, ToSql};
+use diesel::sql_types::Text;
+use diesel::sqlite::Sqlite;
 
 #[cfg(test)]
 mod tests;
@@ -39,34 +42,72 @@ struct CatalogBook<'a> {
     volume_no: u32,
 }
 
-/// Refresh replaces these fields wholesale, including nullable fields. Local
-/// cover bytes and provenance are not part of the refresh changeset.
-#[derive(Default, diesel::Insertable, diesel::AsChangeset)]
+/// A title is normalized when it enters a manual book or an override, not at write time.
+#[derive(Debug, serde::Deserialize, diesel::AsExpression)]
+#[serde(try_from = "String")]
+#[diesel(sql_type = Text)]
+pub struct BookTitle(String);
+
+impl TryFrom<String> for BookTitle {
+    type Error = &'static str;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        let title = value.trim();
+        if title.is_empty() {
+            return Err("a book needs a title");
+        }
+        Ok(Self(title.to_owned()))
+    }
+}
+
+impl ToSql<Text, Sqlite> for BookTitle {
+    fn to_sql<'b>(&'b self, out: &mut Output<'b, '_, Sqlite>) -> diesel::serialize::Result {
+        out.set_value(self.0.as_str());
+        Ok(diesel::serialize::IsNull::No)
+    }
+}
+
+/// Complete manual or resolved metadata. Refresh replaces these fields wholesale,
+/// including nullable fields, but never local cover bytes or provenance.
+#[derive(serde::Deserialize, diesel::Insertable, diesel::AsChangeset)]
+#[serde(deny_unknown_fields)]
 #[diesel(table_name = books, treat_none_as_null = true)]
-struct BookFields {
-    title: String,
+pub struct BookFields {
+    title: BookTitle,
+    #[serde(default)]
     authors: Authors,
+    #[serde(default, deserialize_with = "present")]
     description: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     cover_url: Option<String>,
+    #[serde(default)]
     ext: BookExt,
 }
 
 impl BookFields {
-    fn with_overrides(mut self, overrides: MetadataOverrides) -> Result<Self, ApiError> {
-        let title = overrides.title.unwrap_or(self.title);
-        self.title = title.trim().to_owned();
-        if self.title.is_empty() {
-            return Err(ApiError::bad_request("a book needs a title"));
+    fn from_source(
+        title: String,
+        authors: Vec<String>,
+        description: Option<String>,
+        cover_url: Option<String>,
+        mut ext: BookExt,
+        overrides: MetadataOverrides,
+    ) -> Result<Self, ApiError> {
+        // A valid override can supply a missing source title.
+        let title = match overrides.title {
+            Some(title) => title,
+            None => BookTitle::try_from(title).map_err(ApiError::bad_request)?,
+        };
+        if let Some(fields) = overrides.ext {
+            ext.apply_override(&fields);
         }
-        if let Some(authors) = overrides.authors {
-            self.authors = Authors(authors);
-        }
-        self.description = overrides.description.or(self.description);
-        self.cover_url = overrides.cover_url.or(self.cover_url);
-        if let Some(ext) = overrides.ext {
-            self.ext.apply_override(&ext);
-        }
-        Ok(self)
+        Ok(Self {
+            title,
+            authors: Authors(overrides.authors.unwrap_or(authors)),
+            description: overrides.description.or(description),
+            cover_url: overrides.cover_url.or(cover_url),
+            ext,
+        })
     }
 }
 
@@ -76,15 +117,15 @@ impl<'a> PreparedMetadata<'a> {
         book: SourceBook,
         overrides: MetadataOverrides,
     ) -> Result<Self, ApiError> {
-        let fields = BookFields {
-            title: book.title,
-            authors: Authors(book.authors),
-            description: book.description,
-            cover_url: book.cover_url,
-            ext: book.ext,
-        };
         Ok(Self {
-            fields: fields.with_overrides(overrides)?,
+            fields: BookFields::from_source(
+                book.title,
+                book.authors,
+                book.description,
+                book.cover_url,
+                book.ext,
+                overrides,
+            )?,
             cover: None,
             catalog: Some(CatalogBook {
                 source,
@@ -171,8 +212,8 @@ impl Library<'_> {
     ) -> Result<PreparedImport<'a>, ApiError> {
         let mut editions = Vec::new();
         let metadata = match request {
-            ImportBook::Manual { fields } => PreparedMetadata {
-                fields: BookFields::default().with_overrides(fields)?,
+            ImportBook::Manual(fields) => PreparedMetadata {
+                fields,
                 cover: None,
                 catalog: None,
             },
@@ -183,14 +224,14 @@ impl Library<'_> {
                 edition,
             } => {
                 let mut parsed = mandara_formats::parse(bytes, filename)?;
-                let fields = BookFields {
-                    title: std::mem::take(&mut parsed.title),
-                    authors: Authors(std::mem::take(&mut parsed.authors)),
-                    description: parsed.description.take(),
-                    cover_url: parsed.cover_url.take(),
-                    ext: std::mem::take(&mut parsed.ext),
-                }
-                .with_overrides(overrides)?;
+                let fields = BookFields::from_source(
+                    std::mem::take(&mut parsed.title),
+                    std::mem::take(&mut parsed.authors),
+                    parsed.description.take(),
+                    parsed.cover_url.take(),
+                    std::mem::take(&mut parsed.ext),
+                    overrides,
+                )?;
                 let cover = match parsed.cover.take() {
                     Some(cover) => Some((
                         self.blobs.put(&cover.bytes).await?.into_string(),

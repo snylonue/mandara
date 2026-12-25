@@ -29,9 +29,9 @@ export async function importBook(
 
 export async function attachContent(bookId: string, content: EditionSource, label: string): Promise<FileMeta> {
   const body = content.kind === "file"
-    ? multipart({ content: { kind: "file" }, label: label.trim() }, content.file)
+    ? multipart({ label: label.trim() }, content.file)
     : JSON.stringify({
-        content: { kind: "plugin", source: content.source, content_id: content.id },
+        content: { source: content.source, content_id: content.id },
         label: label.trim(),
       } satisfies PluginAttachment);
   const file = await api<FileMeta>("/books/" + encodeURIComponent(bookId) + "/files", { method: "POST", body });
