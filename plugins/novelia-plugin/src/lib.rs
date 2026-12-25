@@ -65,7 +65,8 @@ impl Settings {
                 _ => PROVIDERS.iter().map(|p| (*p).into()).collect(),
             },
             translation: match values.get(2) {
-                Some(ConfigValue::EnumIndex(n)) => *n,
+                // Index 4 was Japanese-only; keep old instance configs valid.
+                Some(ConfigValue::EnumIndex(n @ 1..=3)) => *n,
                 _ => 0,
             },
             username: text(3, ""),
@@ -158,7 +159,6 @@ impl Settings {
             1 => &["gpt"],
             2 => &["sakura"],
             3 => &["youdao"],
-            4 => &[],
             _ => &["gpt", "sakura", "youdao"],
         }
     }
@@ -480,9 +480,6 @@ impl WebNovel {
 }
 
 fn selected_paragraphs<'a>(chapter: &'a WebChapter, settings: &Settings) -> Option<&'a [String]> {
-    if settings.translation == 4 {
-        return Some(&chapter.paragraphs);
-    }
     for t in settings.translators() {
         let candidate = match *t {
             "gpt" => &chapter.gpt_paragraphs,
@@ -530,7 +527,14 @@ fn paragraphs_html(
             if let Some(url) = jp.strip_prefix("<图片>") {
                 render_image(url.trim()).unwrap_or_default()
             } else {
-                format!("<p>{}</p>", escape(text).replace('\n', "<br/>"))
+                let paragraph = |s: &str| format!("<p>{}</p>", escape(s).replace('\n', "<br/>"));
+                if text.trim().is_empty() || text.trim() == jp.trim() {
+                    paragraph(jp)
+                } else if jp.trim().is_empty() {
+                    paragraph(text)
+                } else {
+                    format!("{}\n{}", paragraph(text), paragraph(jp))
+                }
             }
         })
         .collect::<Vec<_>>()
@@ -590,7 +594,7 @@ fn file_url(settings: &Settings, novel: &str, volume: &WenkuVolume) -> Option<Ur
     let mut url = settings.url(&["api", "wenku", novel, "file", &volume.volume_id])?;
     let mut params = url.query_pairs_mut();
     params
-        .append_pair("mode", "zh")
+        .append_pair("mode", "zh-jp")
         .append_pair("translationsMode", "priority")
         .append_pair("filename", &volume.volume_id);
     for translator in translators {
@@ -680,18 +684,18 @@ impl Guest for NoveliaPlugin {
             },
             ConfigField {
                 key: "translation".into(),
-                label: "正文译文".into(),
+                label: "中日对照译者".into(),
                 kind: ConfigKind::EnumOptions(vec![
-                    "自动：GPT → Sakura → 有道 → 日文".into(),
+                    "自动：GPT → Sakura → 有道".into(),
                     "仅 GPT".into(),
                     "仅 Sakura".into(),
                     "仅有道".into(),
-                    "日文原文（仅网络小说）".into(),
+                    "自动（兼容旧版日文原文设置）".into(),
                 ]),
                 default: Some("0".into()),
                 required: true,
                 hint: Some(
-                    "固定译者缺失时不导入该章节；文库仅下载已有译文。修改后需重新物化正文".into(),
+                    "中文在前，日文在后。网络小说自动模式缺译时显示原文；文库仅下载已有译文。修改后需重新获取正文".into(),
                 ),
             },
             ConfigField {

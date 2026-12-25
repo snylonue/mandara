@@ -89,7 +89,7 @@ async fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
                 "volumeJp": [{"volumeId": "第二卷.epub", "sakura": 1}, {"volumeId": "第一卷.txt", "gpt": 1}, {"volumeId": "未译.txt", "gpt": 0}]
             }),
             p if p.starts_with("/api/wenku/series/file/") => {
-                assert!(query.contains("mode=zh"));
+                assert!(query.split('&').any(|p| p == "mode=zh-jp"));
                 assert!(query.contains("translationsMode=priority"));
                 let location = if p.ends_with(".epub") {
                     "/download.epub"
@@ -210,7 +210,11 @@ async fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
     assert_eq!(before, 1);
     assert_eq!(after, before); // Earlier exports already cached the login.
     assert_eq!(chapter.title, "序幕");
-    assert!(chapter.content.contains("译文 &lt;&gt;&amp;"));
+    assert!(
+        chapter
+            .content
+            .starts_with("<p>译文 &lt;&gt;&amp;</p>\n<p>原文</p>")
+    );
     assert!(
         chapter
             .content
@@ -310,7 +314,7 @@ async fn compiled_guest_adapts_web_chapters_and_wenku_downloads() {
             .get_content(&plugin.with_config(fixed.clone()), first)
             .await
             .unwrap()
-            .is_none()
+            .is_some()
     );
     fixed["translation"] = json!(2);
     assert!(

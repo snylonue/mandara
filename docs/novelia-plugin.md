@@ -17,7 +17,7 @@ Restart the server, then register the component in the admin UI. Nix package dis
 | --- | --- |
 | `base-url` | Site root, default `https://n.novelia.cc`; omit `/api`. |
 | `providers` | Web-search sources, all enabled by default: syosetu, kakuyomu, hameln, pixiv, alphapolis, novelup. Submitted as configured, including an empty list (`provider=`); upstream determines its meaning. |
-| `translation` | `0`: GPT → Sakura → Youdao → Japanese; `1`: GPT only; `2`: Sakura only; `3`: Youdao only; `4`: Japanese only (web novels). |
+| `translation` | `0`: GPT → Sakura → Youdao; `1`: GPT only; `2`: Sakura only; `3`: Youdao only. Legacy index `4` now aliases `0` so existing instances still validate. |
 | `username` | Account email or username, default empty. Submitted exactly as configured. |
 | `password` | Account password, default empty. Leading/trailing whitespace is preserved. |
 | `auth-url` | Authentication service root, default `https://auth.novelia.cc`; omit `/api`. The plugin adds no scheme/host restrictions beyond URL parsing; host fetch policy still applies. |
@@ -38,7 +38,7 @@ The `content-list` capability calls `list-content` through `GET /api/plugins/{id
 
 Wenku declares file-mode content and returns a translated EPUB/TXT through `get-book-file`; it does not return book or series metadata. Web novels declare chapter-mode content: TOC headings without chapter IDs are omitted, and each chapter call resolves its index to the upstream chapter ID. Prose is escaped HTML; original `<图片>URL` markers become stored-image figures (failed image downloads retain the HTTP(S) URL).
 
-Web automatic mode chooses the first complete translation array, falling back to Japanese. A fixed translator with no complete array returns unavailable; empty chapters remain valid. Wenku requires a positive chapter count for a selected translator and does not support Japanese-only downloads. Downloads use `mode=zh&translationsMode=priority` with repeated `translations` parameters. Partial translations remain partial: the upstream exporter retains original EPUB chapters or inserts missing-translation notes in TXT. The plugin never starts translation jobs.
+Both sources deliver Chinese first, then Japanese. Web renders each translation immediately before its original, without duplicating blank or identical lines or illustrations. Automatic mode chooses the first complete translation array, falling back to Japanese. A fixed translator with no complete array returns unavailable; empty chapters remain valid. Wenku requires a positive chapter count for a selected translator. Downloads use `mode=zh-jp&translationsMode=priority` with repeated `translations` parameters. Partial translations remain partial: the upstream exporter retains original EPUB chapters or inserts missing-translation notes in TXT. The plugin never starts translation jobs.
 
 Translation settings are not encoded into content IDs. Changing the translator or upstream file can change the returned bytes without changing the ID; rebuild cached content when necessary. Search totals are estimates until the final upstream page. GET transport/timeouts and 5xx have at most one retry; 401 has only the cached-token recovery described above, while 403/404/429 are final. The host request timeout includes the entire download.
 

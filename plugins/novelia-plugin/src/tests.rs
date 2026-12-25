@@ -1,14 +1,11 @@
 use super::*;
 
 fn settings(translation: u32) -> Settings {
-    Settings {
-        base: BASE.into(),
-        providers: vec![],
-        translation,
-        username: String::new(),
-        password: String::new(),
-        auth_base: AUTH_BASE.into(),
-    }
+    Settings::from_values(&[
+        ConfigValue::Text(BASE.into()),
+        ConfigValue::StringList(vec![]),
+        ConfigValue::EnumIndex(translation),
+    ])
 }
 
 /// Book-level IDs and links resolve without an upload filename, but incomplete references fail.
@@ -62,11 +59,7 @@ fn content_choices_preserve_every_upload_and_mark_unavailable_translations() {
     assert!(!options[2].available);
     let gpt = content_options(&settings(1), "series", &novel);
     assert!(!gpt[0].available && gpt[1].available);
-    assert!(
-        content_options(&settings(4), "series", &novel)
-            .iter()
-            .all(|item| !item.available)
-    );
+    assert!(content_options(&settings(4), "series", &novel)[0].available);
 }
 
 /// Changing credentials or endpoints isolates cached tokens;
@@ -148,7 +141,8 @@ fn url_segments_and_repeated_translation_queries_are_encoded() {
             .any(|(k, v)| k == "filename" && v == &volume.volume_id)
     );
     assert!(file_url(&settings(3), "123", &volume).is_none());
-    assert!(file_url(&settings(4), "123", &volume).is_none());
+    assert!(pairs.iter().any(|(k, v)| k == "mode" && v == "zh-jp"));
+    assert_eq!(file_url(&settings(4), "123", &volume), Some(url));
 }
 
 /// Offsets spanning multiple pages return the requested slice and account for a short final page.
@@ -245,6 +239,12 @@ fn translation_selection_ignores_incomplete_arrays_and_keeps_empty_chapters() {
     assert!(selected_paragraphs(&chapter, &settings(1)).is_none());
     assert_eq!(
         selected_paragraphs(&chapter, &settings(4)).unwrap()[0],
+        "译文"
+    );
+    chapter.sakura_paragraphs = None;
+    chapter.youdao_paragraphs = None;
+    assert_eq!(
+        selected_paragraphs(&chapter, &settings(0)).unwrap()[0],
         "原文"
     );
     chapter.sakura_paragraphs = None;
@@ -277,7 +277,14 @@ fn html_escapes_prose_and_preserves_images_from_original_paragraphs() {
     let html = paragraphs_html(&original, &selected, |_| {
         Some(figure_html("/api/images/abc", None))
     });
-    assert!(html.contains("&lt;script&gt;&amp;&quot;<br/>下一行"));
+    assert!(html.starts_with("<p>&lt;script&gt;&amp;&quot;<br/>下一行</p>\n<p>原文</p>"));
+    assert_eq!(html.matches("<figure>").count(), 1);
+    let jp = ["<原文>".into(), "相同".into(), "未译".into()];
+    let zh = ["译文".into(), "相同".into(), " ".into()];
+    assert_eq!(
+        paragraphs_html(&jp, &zh, |_| None),
+        "<p>译文</p>\n<p>&lt;原文&gt;</p>\n<p>相同</p>\n<p>未译</p>"
+    );
     assert!(html.contains("<figure><img src=\"/api/images/abc\"/></figure>"));
     assert!(html.ends_with("<p></p>"));
 }
