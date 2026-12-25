@@ -274,12 +274,15 @@ GET  /api/auth/me
 GET  /api/health                         -> {allow_register, ...}
 
 GET  /api/books?q=&source=               -> [{book, files, series}]
-POST /api/books                          <- multipart: file + optional label
-                                           (new metadata + first file)
-GET  /api/books/{id}                     -> {book, files}
+POST /api/books                          -> {book, files, series}
+                                           JSON: manual or plugin metadata;
+                                           multipart: descriptor (JSON) + file
+GET  /api/books/{id}                     -> {book, files, series}
 PATCH/DELETE /api/books/{id}
-POST /api/books/{id}/files               <- multipart: attach another file
-                                           (different format/edition)
+POST /api/books/{id}/files               -> one edition, unchanged metadata
+                                           JSON: plugin content; multipart:
+                                           descriptor (JSON) + file
+POST /api/plugins/{id}/series            -> {series, members: [{external_id, book_id}]}
 
 GET  /api/files/{id}                     -> {file, book, chapters}
 PATCH /api/files/{id}                    <- {label}

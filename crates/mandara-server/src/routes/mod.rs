@@ -85,7 +85,7 @@ pub fn router(state: St, max_upload_mb: u64, frontend_dir: &Path) -> std::io::Re
         .route("/api/series/{id}/members", put(series::put_series_members))
         .route(
             "/api/books",
-            get(books::list_books).post(books::upload_book),
+            get(books::list_books).post(books::import_book),
         )
         .route(
             "/api/books/{id}",

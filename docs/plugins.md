@@ -21,7 +21,7 @@ the full design. This guide is for plugin authors.
   plugin pointed at two sites). Instances are registered via the admin UI
   or `POST /api/plugins/instances` with `wasm_file` and an optional `name`.
   The server assigns an immutable UUID (32 lowercase hex digits). Use the
-  returned `id` in API paths, `plugin_source` and `meta_plugin_source`.
+  returned `id` in API paths, `metadata.source` and `content.source`.
   Display names may repeat. `PATCH /api/plugins/instances/{id}` with a
   non-blank `name` changes only the display name, not configuration, state
   or source associations. The guest's `name()` remains `metadata.name`.
@@ -148,9 +148,10 @@ state needs no conversion for this interface change.
   the instance's configuration schema; values are validated when saved.
   Unsaved fields use schema defaults during calls, without rejecting
   missing required fields at registration.
-- Users search or look up catalog entries on demand. Books and content are
-  materialized through the unified acquisition flow (`POST /api/books` —
-  获取书籍 → 添加元数据).
+- Users search or look up catalog entries on demand. `POST /api/books` imports
+  a book and explicitly selected suggestions from its provider atomically.
+  Reimporting never updates a saved book or series. Add independently chosen
+  editions using `POST /api/books/{id}/files`, one at a time.
 - Metadata and content have independent IDs and interfaces. `get-book`
   returns only metadata; `get-content(content-id)` returns one declaration
   containing identity, loading form and chapter titles with optional bodies. Its `none` means that content ID is unavailable, not a metadata
@@ -284,11 +285,19 @@ World exports:
 | `capabilities()` | always | Supported operations as `list<capability>` |
 | `search-books(config, state, query, offset, limit)` | `search` | Paginated catalog browsing |
 | `get-book(config, state, book-id)` | `lookup` | Single book (materialize on demand, refresh) |
-| `list-content(config, state, reference)` | `content-list` | Filenames and selectable content IDs under a user-facing book ID or URL; no metadata import or file download |
+| `list-content(config, state, reference)` | `content-list` | Selectable content IDs under a book or series reference; no metadata import or file download |
 | `get-content(config, state, content-id)` | content acquisition | Identity, loading form and chapter declarations together |
 | `get-series(config, state, series-id)` | `lookup` | Series metadata plus independently addressable member books |
 | `get-chapter(config, state, content-id, index)` | `content` | One chapter body |
 | `get-book-file(config, state, content-id)` | `book-file` | Whole book file (epub/txt download) |
+
+**Suggestions require enumeration.** Advertise `content-list` and implement
+`list-content` even for a single suggestion. For a catalog book ID, return
+only editions of that book; a series reference can list different volumes
+for explicit matching. The picker previews individual options by their returned
+content IDs, never by guessing from catalog IDs. Direct content IDs still work
+without enumeration, search or lookup. The host treats the canonical ID from
+`get-content` as the edition identity within the target book and instance.
 
 **Explicit parameters.** Business exports take `config: list<config-value>`
 in schema order, then `state: borrow<state>` (`&State` in Rust), followed by
@@ -301,7 +310,7 @@ and member `BookEntry` values; member IDs are used by `get-book`. Content
 IDs are selected independently and used by the content exports.
 Chapter indices always start at zero within that book. `BookEntry.series`
 carries the parent's metadata; `volume-no` is display order, never identity.
-The host stores one book/file per selection and groups parent series by
+The host stores zero or more editions per book and groups parent series by
 (instance, plugin series ID). It never splits a flat chapter list or matches
 volumes across sources. Users choose both metadata and content books.
 
@@ -343,9 +352,9 @@ attach a JSON object with catalog-style fields to every `book-entry`
   source's job.
 - Series metadata has its own `series-entry.extra` (`SeriesExt`):
   status, total_volumes, and tags. Book metadata remains volume-specific.
-- Manual acquire overrides (`POST /api/books` multipart field `ext`)
-  merge per-key on top of what the source produced; refresh replaces it
-  wholesale.
+- On creation, `overrides.ext` merges per key with the file or plugin
+  metadata. Manual imports use `metadata.ext`. Explicit refresh replaces
+  the saved extended metadata wholesale.
 
 The search API accepts `limit` 1–50 and `offset` 0–10 000 (400 otherwise).
 Guest computation is bounded by 1 billion Wasmtime
@@ -502,9 +511,9 @@ file serves many sites (per-instance config).
 
 Plugins describe only their own source. Users independently choose metadata
 and content in the acquisition flow; the host records both source ids and
-source-local book ids. Plugins never reference another instance. A book
+source-local book and content IDs. Plugins never reference another instance. A book
 holds multiple independent content items, each with its own immutable
-source and book ID, chapter cache, reading sessions and shares. Users select
+source and content ID, chapter cache, reading sessions and shares. Users select
 an item to read; deleting one does not affect the others. There is no global
 content-source setting or source-rebinding endpoint.
 
@@ -515,7 +524,7 @@ content-source setting or source-rebinding endpoint.
   `content-list`). Users enter a book ID or URL and choose a listed filename. Configurable providers, translation and account login. See
   [Novelia setup and limitations](novelia-plugin.md).
 
-- `plugins/hello-plugin/` — small `search` + `lookup` + `content` plugin.
+- `plugins/hello-plugin/` — small `search` + `lookup` + `content` + `content-list` plugin.
   Search for `Hello` or enter `hello-1` in the acquisition picker. The
   configuration controls site name, content variant, and verbose logging,
   with a deliberate infinite-loop switch for testing fuel exhaustion.
@@ -539,15 +548,15 @@ content-source setting or source-rebinding endpoint.
   `GET /v0/subjects/{id}/subjects` (not adaptations). Relation failures
   never synthesize volumes from a count. Search stays one paginated request.
 - `plugins/reader-plugin/` — reading-site source over HTTP: `search` +
-  `lookup` + `content` + `book-file`; the upstream `content` endpoint
+  `lookup` + `content-list` + `content` + `book-file`; the upstream `content` endpoint
   supplies loading and chapter declarations in one response. Metadata responses carry no
   content availability or loading fields.
 - `plugins/wenku8-plugin/` — a **real-world** source: 轻小说文库
   (`https://www.wenku8.net/`, GBK-encoded pages). `lookup` + `content`
-  only: wenku8's search and listings are login-walled, so books are
+  + `content-list`: wenku8's search and listings are login-walled, so books are
   browsed by their numeric series id (the number in the book URL, e.g.
-  `3617`) and acquired by selecting an independently identified volume — the library source browser's manual-id entry, and the
-  add-content dialog, support lookup-only sources. Config: `base-url`
+  `3617`) and acquired by selecting an independently identified volume — the content picker lists volumes for a series ID
+  and only the selected volume for a volume ID. Config: `base-url`
   (mirror-switchable), optional `referer` override, `user-agent` (used
   for every request, including images; omitted or empty uses the default
   browser UA), and `illustration-placement` — wenku8 appends an `插图`

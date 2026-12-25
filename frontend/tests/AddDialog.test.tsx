@@ -1,10 +1,13 @@
 import { beforeEach, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { api, ApiError } from "../src/api";
-import { AddDialog } from "../src/components/AddDialog";
-import { PluginContentChoice } from "../src/components/PluginContentChoice";
-import type { LoadedPluginInstance, PluginSearchItem } from "../src/types";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { api } from "../src/api";
+import { AddBookDialog } from "../src/components/AddBookDialog";
+import { BookDetailPage } from "../src/pages/BookDetailPage";
+import { LibraryPage } from "../src/pages/LibraryPage";
+import type { FileBookImport, LoadedPluginInstance, PluginSearchItem } from "../src/types";
+import { attachmentRequest, multipart } from "./acquisitionRequest";
 
 vi.mock("../src/api", async (importOriginal) => ({
   ...await importOriginal<typeof import("../src/api")>(), api: vi.fn(),
@@ -12,280 +15,323 @@ vi.mock("../src/api", async (importOriginal) => ({
 
 const source: LoadedPluginInstance = {
   id: "wenku8", name: "轻小说文库", wasm_file: "wenku8.wasm", enabled: true,
-  metadata: { status: "loaded", name: "轻小说文库", capabilities: ["lookup", "content"], source_info: { kind: "manual-id", id_kind: "opaque" } },
+  metadata: { status: "loaded", name: "轻小说文库", capabilities: ["lookup", "content", "content-list"], source_info: { kind: "manual-id", id_kind: "opaque" } },
 };
-const metadataOnly: LoadedPluginInstance = { ...source, id: "bangumi", name: "Bangumi", metadata: { ...source.metadata, name: "Bangumi", capabilities: ["lookup"] } };
-const item: PluginSearchItem = { kind: "book", id: "3617:v1", title: "示例小说 第一卷", authors: ["作者"], book_id: null };
-let submitted: FormData[];
+const metadataOnly: LoadedPluginInstance = { ...source, id: "bangumi", name: "Bangumi", metadata: { ...source.metadata, capabilities: ["lookup"] } };
+const noList: LoadedPluginInstance = { ...source, id: "direct", name: "直接获取", metadata: { ...source.metadata, capabilities: ["lookup", "content"] } };
+const contentOnly: LoadedPluginInstance = { ...source, id: "novelia", name: "文库", metadata: { ...source.metadata, capabilities: ["book-file", "content-list"] } };
+const instances = [source, metadataOnly, noList, contentOnly];
+const item: PluginSearchItem = { kind: "book", id: "catalog", title: "示例小说 第一卷", authors: ["作者"], book_id: null };
+const entry = { book: { id: "saved", title: item.title, authors: [], ext: {}, volume_no: 0 }, files: [], series: null };
 const onAdded = vi.fn();
+const onClose = vi.fn();
+const metaFile = () => screen.getByLabelText("请选择用于读取书目信息的本地文件");
+const button = (name: string) => screen.getByRole("button", { name });
+const writes = () => vi.mocked(api).mock.calls.filter(([, init]) => init?.method === "POST");
+const uploads = (...files: File[]) => fireEvent.change(screen.getByLabelText("上传文件"), { target: { files } });
+const txt = (name = "正文.txt") => new File(["第一章\n正文"], name, { type: "text/plain" });
+let handler: (path: string, init?: RequestInit) => Promise<unknown>;
 
 beforeEach(() => {
-  submitted = [];
   vi.clearAllMocks();
-  vi.mocked(api).mockImplementation(async (path, init) => {
+  handler = async (path) => {
+    if (path === "/plugins") return instances;
+    if (path.startsWith("/books?")) return [];
     if (path.includes("/lookup?")) return { total: 1, items: [item] };
-    if (path.includes("/content?")) return { id: "3617:content1", mode: "chapters", chapter_count: 12 };
-    if (path === "/books") {
-      submitted.push(init!.body as FormData);
-      return { series: null, books: [{ book: { id: "book-1", title: item.title }, files: [] }] };
-    }
+    const q = new URLSearchParams(path.split("?")[1]).get("q");
+    if (path.includes("/content-options?")) return q === "catalog" ? [
+      { id: "alias-a", title: "版本甲", available: true }, { id: "alias-b", title: "版本乙", available: true },
+    ] : [{ id: "alias-c", title: "独立版", available: true }];
+    if (path.includes("/content?")) return { id: q?.replace("alias-", "edition-"), mode: "chapters", chapter_count: 12 };
+    if (path === "/books" || path === "/books/saved") return entry;
+    if (path === "/books/saved/files") return { id: "edition", book_id: "saved" };
     throw new Error("Unexpected API call: " + path);
-  });
+  };
+  vi.mocked(api).mockImplementation((path, init) => handler(path, init) as ReturnType<typeof api>);
 });
 
 function dialog() {
-  return render(<AddDialog open onClose={vi.fn()} instances={[source, metadataOnly]} onAdded={onAdded} />);
+  render(<AddBookDialog onClose={onClose} instances={instances} onAdded={onAdded} />);
+  return userEvent.setup();
 }
 
 async function pickMetadata(instance = source) {
   const user = userEvent.setup();
   await user.click(screen.getByLabelText("从插件源选择"));
-  const pane = document.querySelector(".source-search")! as HTMLElement;
-  await user.selectOptions(within(pane).getByRole("combobox"), instance.id);
-  await user.type(within(pane).getByLabelText("输入书籍 ID"), "3617");
-  await user.click(within(pane).getByRole("button", { name: "查找" }));
-  await user.click(await within(pane).findByRole("button", { name: "使用此书目信息" }));
-  return user;
+  const pane = within(document.querySelector(".source-search")! as HTMLElement);
+  await user.selectOptions(pane.getByRole("combobox"), instance.id);
+  await user.type(pane.getByLabelText("输入书籍 ID"), "3617");
+  await user.click(pane.getByRole("button", { name: "查找" }));
+  await user.click(await pane.findByRole("button", { name: "使用此书目信息" }));
 }
 
-// Reuse the confirmed source selection on submit and keep each edition's settings with that edition.
-it("adds confirmed source content without searching a second time and keeps per-version settings", async () => {
-  dialog();
-  const user = await pickMetadata();
-  const add = await screen.findByRole("button", { name: "添加此来源的内容" });
-  await waitFor(() => expect((add as HTMLButtonElement).disabled).toBe(false));
-  await user.click(add);
-  const note = screen.getByPlaceholderText("备注（如：epub 精校版）");
-  await user.type(note, "精校版");
-  expect(document.activeElement).toBe(note);
-  expect(screen.queryByLabelText("可见性")).toBeNull();
-  expect(screen.getByText(/所有登录用户都能阅读/)).toBeTruthy();
-  expect((screen.getByRole("button", { name: "已选择此内容" }) as HTMLButtonElement).disabled).toBe(true);
-  await user.click(screen.getByRole("button", { name: "添加书籍" }));
-  await waitFor(() => expect(onAdded).toHaveBeenCalledOnce());
-  expect(submitted).toHaveLength(1);
-  expect(submitted[0].get("meta_plugin_book_id")).toBe(item.id);
-  expect(submitted[0].get("plugin_book_id")).toBe("3617:content1");
-  expect(submitted[0].get("meta_plugin_source")).toBe(source.id);
-  expect(submitted[0].get("plugin_source")).toBe(source.id);
-  expect(submitted[0].has("visibility")).toBe(false);
-  expect(submitted[0].get("label")).toBe("精校版");
-  expect(vi.mocked(api).mock.calls.filter(([path]) => path.includes("/lookup?"))).toHaveLength(1);
-});
+async function pickListed(title: string) {
+  const row = (await screen.findByText(title)).closest("li")!;
+  await userEvent.click(await within(row).findByRole("button", { name: "选择此文件" }));
+}
 
-// Removing an optional edition must leave the metadata selection usable for another choice.
-it("keeps source content optional and allows removing and reselecting it", async () => {
-  dialog();
-  const user = await pickMetadata();
-  const add = screen.getByRole("button", { name: "添加此来源的内容" });
-  await waitFor(() => expect((add as HTMLButtonElement).disabled).toBe(false));
-  await user.click(add);
-  await user.click(screen.getByRole("button", { name: "移除" }));
-  expect((screen.getByRole("button", { name: "添加此来源的内容" }) as HTMLButtonElement).disabled).toBe(false);
-  await user.click(screen.getByRole("button", { name: "仅添加书目" }));
-  await waitFor(() => expect(submitted).toHaveLength(1));
-  expect(submitted[0].get("metadata_only")).toBe("true");
-  expect(submitted[0].has("plugin_source")).toBe(false);
-});
-
-// A metadata-only provider must not trigger content discovery or block a metadata-only submission.
-it("does not offer content from metadata-only sources", async () => {
-  dialog();
-  const user = await pickMetadata(metadataOnly);
-  expect(screen.queryByRole("button", { name: "添加此来源的内容" })).toBeNull();
-  expect(vi.mocked(api).mock.calls.some(([path]) => path.includes("/content?"))).toBe(false);
-  await user.click(screen.getByRole("button", { name: "仅添加书目" }));
-  await waitFor(() => expect(submitted).toHaveLength(1));
-  expect(submitted[0].get("meta_plugin_source")).toBe(metadataOnly.id);
-});
-
-// One upload supplies the book and its edition without sending manual or plugin metadata fields.
-it("uses a local file as both metadata and content without manual entry", async () => {
-  dialog();
-  const file = new File(["第一章\n正文"], "示例小说.txt", { type: "text/plain" });
-  fireEvent.change(screen.getByLabelText("请选择用于读取书目信息的本地文件"), { target: { files: [file] } });
-  await userEvent.click(screen.getByRole("button", { name: "添加书籍" }));
-  await waitFor(() => expect(submitted).toHaveLength(1));
-  expect(submitted[0].get("file")).toBe(file);
-  expect(submitted[0].has("title")).toBe(false);
-  expect(submitted[0].has("meta_plugin_source")).toBe(false);
-  expect(submitted[0].has("visibility")).toBe(false);
-});
-
-// Changing the metadata file must not leave the automatically paired edition pointing at the old file.
-it("replaces automatically selected local content when choosing a different local source", async () => {
-  dialog();
-  const original = new File(["原正文"], "原书.txt");
-  const replacement = new File(["新正文"], "新书.txt");
-  const picker = screen.getByLabelText("请选择用于读取书目信息的本地文件");
-  fireEvent.change(picker, { target: { files: [original] } });
-  fireEvent.change(picker, { target: { files: [replacement] } });
-  expect(screen.queryByText("原书.txt")).toBeNull();
-  await userEvent.click(screen.getByRole("button", { name: "添加书籍" }));
-  await waitFor(() => expect(submitted).toHaveLength(1));
-  expect(submitted[0].get("file")).toBe(replacement);
-});
-
-// An earlier edition selection must not override the file chosen to supply metadata.
-it("creates from the selected metadata file even when another version was picked earlier", async () => {
-  dialog();
-  const user = await pickMetadata();
-  const add = screen.getByRole("button", { name: "添加此来源的内容" });
-  await waitFor(() => expect((add as HTMLButtonElement).disabled).toBe(false));
-  await user.click(add);
-  await user.click(screen.getByLabelText("本地文件"));
-  const file = new File(["正文"], "本地版.txt");
-  fireEvent.change(screen.getByLabelText("请选择用于读取书目信息的本地文件"), { target: { files: [file] } });
-  await user.click(screen.getByRole("button", { name: "添加 2 项内容" }));
-  await waitFor(() => expect(submitted).toHaveLength(2));
-  expect(submitted[0].get("file")).toBe(file);
-  expect(submitted[0].has("meta_plugin_source")).toBe(false);
-  expect(submitted[1].get("book_id")).toBe("book-1");
-  expect(submitted[1].get("plugin_book_id")).toBe("3617:content1");
-});
-
-// Switching plugins invalidates the prior selection even if the next provider accepts similar IDs.
-it("invalidates the selected metadata when switching plugin sources", async () => {
-  dialog();
-  const user = await pickMetadata();
-  await user.click(screen.getByRole("button", { name: "更换书目信息" }));
-  const pane = document.querySelector(".source-search")! as HTMLElement;
-  await user.selectOptions(within(pane).getByRole("combobox"), metadataOnly.id);
-  expect(screen.queryByText("已选书目：《示例小说 第一卷》")).toBeNull();
-  await user.click(screen.getByRole("button", { name: "仅添加书目" }));
-  expect(await screen.findByText("请先从插件源获取并选择书目信息")).toBeTruthy();
-  expect(submitted).toHaveLength(0);
-});
-
-// A failed content lookup must not prevent the user from saving just the confirmed book entry.
-it("allows metadata-only submission when a content candidate is unavailable", async () => {
-  const implementation = vi.mocked(api).getMockImplementation()!;
-  vi.mocked(api).mockImplementation((path, init) => path.includes("/content?")
-    ? Promise.reject(new ApiError(404, "not found")) : implementation(path, init));
-  dialog();
-  const user = await pickMetadata();
-  await screen.findByText("not found");
-  expect((screen.getByRole("button", { name: "添加此来源的内容" }) as HTMLButtonElement).disabled).toBe(true);
-  await user.click(screen.getByRole("button", { name: "仅添加书目" }));
-  await waitFor(() => expect(submitted).toHaveLength(1));
-  expect(submitted[0].get("metadata_only")).toBe("true");
-});
-
-// A failed preview can be retried with a corrected content identity without starting over.
-it("can select a different content ID and retry after a transient error", async () => {
-  const implementation = vi.mocked(api).getMockImplementation()!;
-  let fail = true;
-  vi.mocked(api).mockImplementation((path, init) => {
-    if (path.includes("/content?") && fail) { fail = false; return Promise.reject(new ApiError(502, "来源暂时不可用")); }
-    return implementation(path, init);
-  });
-  dialog();
-  const user = await pickMetadata();
-  await screen.findByText("来源暂时不可用");
-  await user.click(screen.getByRole("button", { name: "重新确认" }));
-  await screen.findByText("来源提供 12 章正文，添加后在后台获取。");
-  await user.click(screen.getByText("书籍内容使用不同 ID？"));
-  const input = screen.getByLabelText("内容 ID");
-  await user.clear(input);
-  await user.type(input, "independent-id");
-  await waitFor(() => expect(vi.mocked(api).mock.calls.some(([path]) => path.includes("q=independent-id"))).toBe(true));
-  const button = screen.getByRole("button", { name: "添加此来源的内容" });
-  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
-  await user.click(button);
-  await user.click(screen.getByRole("button", { name: "添加书籍" }));
-  await waitFor(() => expect(submitted).toHaveLength(1));
-  expect(submitted[0].get("meta_plugin_book_id")).toBe(item.id);
-  expect(submitted[0].get("plugin_book_id")).toBe("3617:content1");
-});
-
-// The metadata provider stays fixed when the user adds both uploaded and remote editions.
-it("attaches local and source content to the same selected plugin metadata", async () => {
-  dialog();
-  const user = await pickMetadata();
-  const add = screen.getByRole("button", { name: "添加此来源的内容" });
-  await waitFor(() => expect((add as HTMLButtonElement).disabled).toBe(false));
-  await user.click(add);
-  const file = new File(["正文"], "另一版本.txt");
-  fireEvent.change(screen.getByLabelText("上传文件"), { target: { files: [file] } });
-  await user.click(screen.getByRole("button", { name: "添加 2 项内容" }));
-  await waitFor(() => expect(submitted).toHaveLength(2));
-  expect(submitted[0].get("meta_plugin_book_id")).toBe(item.id);
-  expect(submitted[0].get("plugin_book_id")).toBe("3617:content1");
-  expect(submitted[1].get("book_id")).toBe("book-1");
-  expect(submitted[1].get("file")).toBe(file);
-  expect(submitted[1].has("meta_plugin_book_id")).toBe(false);
-});
-
-// A manual entry needs no edition, but the draft still needs its local metadata source.
-it("allows manual metadata-only creation and rejects removal of the local metadata source", async () => {
-  dialog();
+async function independent(instance = source) {
   const user = userEvent.setup();
-  const file = new File(["正文"], "本地.txt");
-  fireEvent.change(screen.getByLabelText("请选择用于读取书目信息的本地文件"), { target: { files: [file] } });
-  await user.click(screen.getByRole("button", { name: "移除" }));
-  await user.click(screen.getByRole("button", { name: "添加书籍" }));
-  expect(screen.getByText("请选择用于读取书目信息的本地文件")).toBeTruthy();
-  expect(submitted).toHaveLength(0);
+  await user.click(button("从插件源获取"));
+  await user.selectOptions(screen.getByLabelText("选择插件源…"), instance.id);
+  await user.type(screen.getByLabelText("书籍 ID"), "independent");
+  await user.click(button("列出文件"));
+  await pickListed("独立版");
+}
+
+it("opens separate shelf dialogs and drops a closed draft", async () => {
+  render(<MemoryRouter><LibraryPage /></MemoryRouter>);
+  const user = userEvent.setup();
+  await user.click(button("添加书籍"));
+  expect(screen.queryByText("我要添加什么")).toBeNull();
+  uploads(txt());
+  await user.click(button("取消"));
+  await user.click(button("新建系列"));
+  expect(screen.getByPlaceholderText("系列名称")).toBeTruthy();
+  expect(screen.queryByText("正文.txt")).toBeNull();
+  await user.click(button("取消"));
+  await user.click(button("添加书籍"));
+  expect(screen.getByText("书籍内容：尚未添加")).toBeTruthy();
+  expect(writes()).toHaveLength(0);
+});
+
+it("requires an explicit metadata source even when an upload was added first", async () => {
+  const user = dialog();
+  uploads(txt());
+  await user.click(button("添加书籍"));
+  expect(await screen.findByText("请选择用于读取书目信息的本地文件")).toBeTruthy();
+  await user.click(screen.getByLabelText("手动填写"));
+  await user.type(screen.getByPlaceholderText("书名"), "   ");
+  await user.click(button("添加书籍"));
+  expect(await screen.findByText("请填写书名")).toBeTruthy();
+  expect(writes()).toHaveLength(0);
+  await user.type(screen.getByPlaceholderText("书名"), "手填书目");
+  await user.type(screen.getByPlaceholderText("作者（逗号分隔）"), "甲， 乙");
+  await user.click(button("添加书籍"));
+  await waitFor(() => expect(onAdded).toHaveBeenCalledOnce());
+  expect(writes().map(([path]) => path)).toEqual(["/books", "/books/saved/files"]);
+  expect(JSON.parse(writes()[0][1]!.body as string)).toEqual({ metadata: { kind: "manual", title: "手填书目", authors: ["甲", "乙"] } });
+});
+
+it("creates a manual book and independently attaches canonical content without catalog lookup", async () => {
+  const user = dialog();
   await user.click(screen.getByLabelText("手动填写"));
   await user.type(screen.getByPlaceholderText("书名"), "手填书目");
-  await user.click(screen.getByRole("button", { name: "仅添加书目" }));
-  await waitFor(() => expect(submitted).toHaveLength(1));
-  expect(submitted[0].get("title")).toBe("手填书目");
-  expect(submitted[0].get("metadata_only")).toBe("true");
+  await independent(contentOnly);
+  await user.type(screen.getByLabelText("独立版内容的备注"), " 译本 ");
+  expect(writes()).toHaveLength(0);
+  await user.click(button("添加书籍"));
+  await waitFor(() => expect(onAdded).toHaveBeenCalledOnce());
+  expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual([
+    "/plugins/novelia/content-options?q=independent", "/plugins/novelia/content?q=alias-c", "/books", "/books/saved/files",
+  ]);
+  expect(JSON.parse(writes()[0][1]!.body as string)).toEqual({ metadata: { kind: "manual", title: "手填书目" } });
+  expect(JSON.parse(writes()[1][1]!.body as string)).toEqual({ content: { kind: "plugin", source: "novelia", content_id: "edition-c" }, label: "译本" });
 });
 
-// A listed Novelia upload carries the identity required for submission without manual ID construction.
-it("acquires a listed Novelia file without asking for a constructed content ID", async () => {
-  const novelia: LoadedPluginInstance = { ...source, id: "novelia", metadata: { ...source.metadata, name: "Novelia", capabilities: ["lookup", "content", "book-file", "content-list"] } };
-  const selectedId = "wenku-volume:series:opaque-upload-filename";
-  vi.mocked(api).mockImplementation(async (path, init) => {
-    if (path.includes("/content-options?")) return [{ id: selectedId, title: "第一卷.epub", available: true }];
-    if (path === "/books") { submitted.push(init!.body as FormData); return { series: null, books: [{ book: { id: "book-1" }, files: [] }] }; }
-    throw new Error("Unexpected API call: " + path);
-  });
-  render(<AddDialog open onClose={vi.fn()} instances={[novelia]} onAdded={onAdded} />);
-  const user = userEvent.setup();
-  await user.click(screen.getByLabelText("手动填写"));
-  await user.type(screen.getByPlaceholderText("书名"), "本地书目");
-  await user.selectOptions(screen.getByRole("combobox"), "novelia");
-  await user.type(screen.getByLabelText("书籍 ID"), "series");
-  await user.click(screen.getByRole("button", { name: "列出文件" }));
-  await user.click(await screen.findByRole("button", { name: "选择此文件" }));
-  expect(screen.queryByText(selectedId)).toBeNull();
-  await user.click(screen.getByRole("button", { name: "添加书籍" }));
-  await waitFor(() => expect(submitted).toHaveLength(1));
-  expect(submitted[0].get("plugin_book_id")).toBe(selectedId);
-  expect(submitted[0].get("plugin_source")).toBe("novelia");
-  expect(submitted[0].get("title")).toBe("本地书目");
-  expect(submitted[0].has("meta_plugin_book_id")).toBe(false);
+it("sends a replacement metadata file once, with its explicit edition label", async () => {
+  const user = dialog();
+  const file = txt();
+  fireEvent.change(metaFile(), { target: { files: [txt("旧版.txt")] } });
+  fireEvent.change(metaFile(), { target: { files: [file] } });
+  expect(screen.queryByText("旧版.txt")).toBeNull();
+  expect((screen.getByLabelText("同时添加此文件作为内容") as HTMLInputElement).checked).toBe(true);
+  const note = screen.getByPlaceholderText("备注（如：epub 精校版）");
+  await user.type(note, " 精校版 ");
+  expect(document.activeElement).toBe(note);
+  expect(api).not.toHaveBeenCalled();
+  await user.click(button("添加书籍"));
+  await waitFor(() => expect(onAdded).toHaveBeenCalledOnce());
+  expect(writes()).toHaveLength(1);
+  expect(await multipart<FileBookImport>(writes()[0][1]!.body as FormData)).toEqual({ file, descriptor: { metadata: { kind: "file" }, edition: { label: "精校版" } } });
 });
 
-// A late response for a previous book must not attach its content to the current draft.
-it("discards an in-flight preview after the metadata selection changes", async () => {
-  let resolveOld!: (value: unknown) => void;
-  vi.mocked(api).mockImplementationOnce(() => new Promise((resolve) => { resolveOld = resolve; }));
-  const picked = vi.fn();
-  const view = render(<PluginContentChoice key="old" pick={{ instance: source, item }} disabled={false} selectedIds={[]} onPick={picked} />);
-  await waitFor(() => expect(resolveOld).toBeTypeOf("function"));
-  view.rerender(<PluginContentChoice key="new" pick={{ instance: source, item: { ...item, id: "other" } }} disabled={false} selectedIds={[]} onPick={picked} />);
-  resolveOld({ id: "obsolete", mode: "chapters", chapter_count: 99 });
-  await screen.findByText("来源提供 12 章正文，添加后在后台获取。");
-  await userEvent.click(screen.getByRole("button", { name: "添加此来源的内容" }));
-  expect(picked.mock.calls[0][0].item.id).toBe("3617:content1");
-});
-
-// Once confirmed, the dialog shows the chosen book and editions rather than stale search results.
-it("replaces metadata results with a compact confirmation and summarizes selected content", async () => {
-  dialog(); const user = await pickMetadata(metadataOnly);
-  expect(screen.queryByRole("button", { name: "使用此书目信息" })).toBeNull();
-  expect(screen.getByRole("button", { name: "更换书目信息" })).toBeTruthy();
-  expect(screen.getByText("书籍内容：尚未添加")).toBeTruthy();
+it("unchecks and removes the file edition without losing its metadata source", async () => {
+  const user = dialog();
+  const file = txt();
+  fireEvent.change(metaFile(), { target: { files: [file] } });
+  const include = screen.getByLabelText("同时添加此文件作为内容") as HTMLInputElement;
+  await user.click(include);
   expect(screen.getByText(/保存后暂时无法阅读/)).toBeTruthy();
-  const file = new File(["正文"], "本地.txt");
-  fireEvent.change(screen.getByLabelText("上传文件"), { target: { files: [file] } });
-  expect(screen.getByText("书籍内容：已选择 1 项")).toBeTruthy();
-  expect(screen.queryByText(/保存后暂时无法阅读/)).toBeNull();
-  await user.click(screen.getByRole("button", { name: "更换书目信息" }));
+  await user.click(include);
+  await user.click(button("移除"));
+  expect(include.checked).toBe(false);
+  expect(screen.getByText(file.name)).toBeTruthy();
+  await user.click(button("仅添加书目"));
+  await waitFor(() => expect(onAdded).toHaveBeenCalledOnce());
+  expect(writes()).toHaveLength(1);
+  const request = await multipart<FileBookImport>(writes()[0][1]!.body as FormData);
+  expect(request.file).toBe(file);
+  expect(request.descriptor).toEqual({ metadata: { kind: "file" } });
+});
+
+it("imports only metadata from the chosen file and keeps earlier independent uploads", async () => {
+  const user = dialog();
+  const file = txt("书目.epub");
+  const extra = txt();
+  uploads(extra);
+  fireEvent.change(metaFile(), { target: { files: [file] } });
+  await user.click(screen.getByLabelText("同时添加此文件作为内容"));
+  await user.click(button("添加书籍"));
+  await waitFor(() => expect(onAdded).toHaveBeenCalledOnce());
+  expect(writes().map(([path]) => path)).toEqual(["/books", "/books/saved/files"]);
+  const request = await multipart<FileBookImport>(writes()[0][1]!.body as FormData);
+  expect(request.file).toBe(file);
+  expect(request.descriptor).toEqual({ metadata: { kind: "file" } });
+  const attachment = await attachmentRequest(writes()[1][0], writes()[1][1]!);
+  expect(attachment.file).toBe(extra);
+  expect(attachment.descriptor).toEqual({ content: { kind: "file" }, label: "" });
+});
+
+it.each([metadataOnly, noList])("does not probe a catalog ID for $name without explicit enumeration", async (instance) => {
+  const user = dialog();
+  await pickMetadata(instance);
+  expect(screen.queryByRole("button", { name: "使用此书目信息" })).toBeNull();
+  expect(screen.getByText("书籍内容：尚未添加")).toBeTruthy();
+  await user.click(button("仅添加书目"));
+  await waitFor(() => expect(onAdded).toHaveBeenCalledOnce());
+  expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual(["/plugins/" + instance.id + "/lookup?q=3617", "/books"]);
+  expect(JSON.parse(writes()[0][1]!.body as string)).toEqual({ metadata: { kind: "plugin", source: instance.id, book_id: "catalog" }, selected_contents: [] });
+});
+
+it("keeps metadata usable after suggestion discovery fails", async () => {
+  const original = handler;
+  handler = (path, init) => path.includes("/content-options?") ? Promise.reject(new Error("暂不可用")) : original(path, init);
+  const user = dialog();
+  await pickMetadata();
+  await screen.findByText("暂不可用");
+  await user.click(button("仅添加书目"));
+  await waitFor(() => expect(onAdded).toHaveBeenCalledOnce());
+  expect(JSON.parse(writes()[0][1]!.body as string).selected_contents).toEqual([]);
+});
+
+it("clears selected suggestions but retains independent editions when metadata changes", async () => {
+  const user = dialog();
+  await pickMetadata();
+  await pickListed("版本甲");
+  await independent();
+  await user.click(button("更换书目信息"));
+  expect(screen.queryByText("版本甲")).toBeNull();
   expect(screen.getByText("书籍内容：已选择 1 项")).toBeTruthy();
   expect(screen.getByText("书目信息：尚未选择或填写")).toBeTruthy();
+  await user.click(button("添加书籍"));
+  expect(await screen.findByText("请先从插件源获取并选择书目信息")).toBeTruthy();
+  await user.click(screen.getByLabelText("手动填写"));
+  await user.type(screen.getByPlaceholderText("书名"), "新书");
+  await user.click(button("添加书籍"));
+  await waitFor(() => expect(onAdded).toHaveBeenCalledOnce());
+  expect(JSON.parse(writes()[0][1]!.body as string)).toEqual({ metadata: { kind: "manual", title: "新书" } });
+  expect(JSON.parse(writes()[1][1]!.body as string).content.content_id).toBe("edition-c");
+});
+
+it("deduplicates aliases across the two selection groups without moving a selection", async () => {
+  const user = dialog();
+  await independent();
+  const original = handler;
+  handler = (path, init) => path.includes("/content?q=alias-a") ? Promise.resolve({ id: "edition-c", mode: "file", chapter_count: 1 }) : original(path, init);
+  await pickMetadata();
+  const row = (await screen.findByText("版本甲")).closest("li")!;
+  expect((await within(row).findByRole("button", { name: "已选择此内容" }) as HTMLButtonElement).disabled).toBe(true);
+  await user.click(button("添加书籍"));
+  await waitFor(() => expect(onAdded).toHaveBeenCalledOnce());
+  expect(JSON.parse(writes()[0][1]!.body as string).selected_contents).toEqual([]);
+  expect(JSON.parse(writes()[1][1]!.body as string).content.content_id).toBe("edition-c");
+});
+
+it("keeps the whole import editable on failure without dispatching any extras", async () => {
+  const original = handler;
+  let fail = true;
+  handler = (path, init) => {
+    if (path === "/books" && fail) { fail = false; return Promise.reject(new Error("版本乙导入失败")); }
+    return original(path, init);
+  };
+  const user = dialog();
+  await pickMetadata();
+  await pickListed("版本甲");
+  await pickListed("版本乙");
+  uploads(txt());
+  await user.click(button("添加 3 项内容"));
+  await screen.findByText("版本乙导入失败");
+  expect(writes()).toHaveLength(1);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(onAdded).not.toHaveBeenCalled();
+  await user.type(screen.getByLabelText("版本乙内容的备注"), "修订版");
+  await user.click(button("添加 3 项内容"));
+  await waitFor(() => expect(onAdded).toHaveBeenCalledOnce());
+  expect(writes().map(([path]) => path)).toEqual(["/books", "/books", "/books/saved/files"]);
+  expect(JSON.parse(writes()[1][1]!.body as string)).toEqual({
+    metadata: { kind: "plugin", source: source.id, book_id: "catalog" },
+    selected_contents: [{ content_id: "edition-a" }, { content_id: "edition-b", label: "修订版" }],
+  });
+});
+
+it("commits suggestions together, continues past an earlier same-provider extra failure and retries it alone", async () => {
+  const original = handler;
+  let fail = true;
+  handler = (path, init) => {
+    if (path.endsWith("/files") && fail) { fail = false; return Promise.reject(new Error("独立版失败")); }
+    return original(path, init);
+  };
+  const user = dialog();
+  await independent();
+  await user.type(screen.getByLabelText("独立版内容的备注"), "精校版");
+  await pickMetadata();
+  await pickListed("版本乙");
+  await pickListed("版本甲");
+  uploads(txt());
+  await user.click(button("添加 4 项内容"));
+  await screen.findByText("独立版失败");
+  expect(onClose).not.toHaveBeenCalled();
+  expect(screen.getAllByText("内容已添加")).toHaveLength(3);
+  expect((screen.getByLabelText("手动填写").closest("fieldset") as HTMLFieldSetElement).disabled).toBe(true);
+  expect(JSON.parse(writes()[0][1]!.body as string)).toEqual({
+    metadata: { kind: "plugin", source: source.id, book_id: "catalog" },
+    selected_contents: [{ content_id: "edition-b" }, { content_id: "edition-a" }],
+  });
+  await user.click(button("重试失败内容"));
+  await waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  expect(writes().map(([path]) => path)).toEqual(["/books", "/books/saved/files", "/books/saved/files", "/books/saved/files"]);
+  expect(JSON.parse(writes()[1][1]!.body as string)).toEqual({ content: { kind: "plugin", source: source.id, content_id: "edition-c" }, label: "精校版" });
+  expect(writes()[2][1]!.body).toBeInstanceOf(FormData);
+  expect(writes()[3]).toEqual(writes()[1]);
+});
+
+it("locks a pending import and refreshes the shelf when a partial draft is closed", async () => {
+  const original = handler;
+  let resolve!: (value: unknown) => void;
+  handler = (path, init) => path === "/books" ? new Promise((done) => { resolve = done; })
+    : path.endsWith("/files") ? Promise.reject(new Error("正文失败")) : original(path, init);
+  const user = dialog();
+  await user.click(screen.getByLabelText("手动填写"));
+  await user.type(screen.getByPlaceholderText("书名"), "书名");
+  uploads(txt());
+  await user.click(button("添加书籍"));
+  await user.keyboard("{Escape}");
+  await user.click(button("提交中…"));
+  expect(onClose).not.toHaveBeenCalled();
+  expect(writes()).toHaveLength(1);
+  await act(async () => resolve(entry));
+  await screen.findByText("正文失败");
+  await user.keyboard("{Escape}");
+  expect(onClose).toHaveBeenCalledOnce();
+  expect(onAdded).toHaveBeenCalledOnce();
+});
+
+it("uses the same content editor for existing books and never posts metadata", async () => {
+  const user = userEvent.setup();
+  render(<MemoryRouter initialEntries={["/books/saved"]}><Routes><Route path="/books/:id" element={<BookDetailPage />} /></Routes></MemoryRouter>);
+  await user.click(await screen.findByRole("button", { name: "添加内容" }));
+  expect((button("添加此内容") as HTMLButtonElement).disabled).toBe(true);
+  expect(screen.queryByLabelText("手动填写")).toBeNull();
+  await independent(contentOnly);
+  uploads(txt());
+  await user.type(screen.getByLabelText("正文.txt内容的备注"), "本地版");
+  expect(writes()).toHaveLength(0);
+  await user.click(button("添加 2 项内容"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(writes().map(([path]) => path)).toEqual(["/books/saved/files", "/books/saved/files"]);
+  expect(JSON.parse(writes()[0][1]!.body as string).content).toEqual({ kind: "plugin", source: contentOnly.id, content_id: "edition-c" });
+  const attachment = await attachmentRequest(writes()[1][0], writes()[1][1]!);
+  expect(attachment.descriptor).toEqual({ content: { kind: "file" }, label: "本地版" });
+  expect(vi.mocked(api).mock.calls.filter(([path]) => path === "/books/saved")).toHaveLength(2);
 });

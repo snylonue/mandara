@@ -1,15 +1,16 @@
 // Match independent content candidates to explicitly selected metadata members.
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { api } from "../api";
-import type { BookMeta, PluginContentPreview, PluginInstance } from "../types";
-import { SourceSearchPane, type SeriesSourcePick } from "./SourceSearch";
+import type { EditionSource } from "../acquisition";
+import type { BookMeta, PluginContentOption, PluginContentPreview, PluginInstance } from "../types";
+import { PluginContentBrowser } from "./PluginContentPicker";
+import { usePreviewLoader } from "./pluginContent";
 
 export type SeriesContentTarget = Pick<BookMeta, "id" | "title">;
 
 export type SeriesContentAssignment = {
   targetId: string;
-  content: { kind: "file"; file: File } | { kind: "plugin"; source: string; id: string } | null;
+  content: EditionSource | null;
   label: string;
 };
 export type SeriesContentPlan = { ready: boolean; assignments: SeriesContentAssignment[] };
@@ -31,16 +32,17 @@ function CandidatePreview({ candidate, disabled, patch, load }: {
   candidate: Candidate;
   disabled: boolean;
   patch: (key: string, value: Partial<Candidate>, expected?: Candidate) => void;
-  load: (source: string, id: string, signal: AbortSignal) => Promise<PluginContentPreview>;
+  load: ReturnType<typeof usePreviewLoader>;
 }) {
   const { t } = useTranslation();
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    patch(candidate.key, { preview: null, loading: Boolean(candidate.candidateId.trim()), error: null }, candidate);
-    if (!candidate.candidateId.trim()) return () => controller.abort();
+    const id = candidate.contentOption ? candidate.candidateId : candidate.candidateId.trim();
+    patch(candidate.key, { preview: null, loading: Boolean(id), error: null }, candidate);
+    if (!id) return () => controller.abort();
     const timer = window.setTimeout(() => {
-      load(candidate.source!, candidate.candidateId.trim(), controller.signal)
+      load(candidate.source!, id, controller.signal)
         .then((preview) => { if (!controller.signal.aborted) patch(candidate.key, { preview, loading: false }, candidate); })
         .catch((error) => {
           if (!controller.signal.aborted) patch(candidate.key, {
@@ -48,9 +50,9 @@ function CandidatePreview({ candidate, disabled, patch, load }: {
             error: error instanceof Error && error.message ? error.message : t("common.failed"),
           }, candidate);
         });
-    }, 250);
+    }, candidate.contentOption ? 0 : 250);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [candidate.key, candidate.source, candidate.candidateId, candidate.revision, retry, patch, load, t]);
+  }, [candidate.key, candidate.source, candidate.candidateId, candidate.contentOption, candidate.revision, retry, patch, load, t]);
   return (
     <li className="series-match-row">
       <span className="strong">{candidate.title}</span>
@@ -64,7 +66,7 @@ function CandidatePreview({ candidate, disabled, patch, load }: {
           ?? (candidate.preview ? candidate.preview.mode === "file" ? t("library.sourceContentFile")
             : t("library.sourceContentChapters", { count: candidate.preview.chapter_count }) : t("library.seriesUnconfirmedContent"))}
       </div>
-      {candidate.error && <button className="btn link" disabled={disabled} onClick={() => setRetry((value) => value + 1)}>{t("library.retryContent")}</button>}
+      {candidate.error && <button type="button" className="btn link" disabled={disabled} onClick={() => setRetry((value) => value + 1)}>{t("library.retryContent")}</button>}
     </li>
   );
 }
@@ -89,19 +91,7 @@ export function SeriesContentMatch({ targets, selectedIds, instances, disabled, 
   const nextFile = useRef(0);
   const nextPick = useRef(0);
   const [sourceLoading, setSourceLoading] = useState(false);
-  const previewLanes = useRef<Promise<unknown>[]>(Array.from({ length: 4 }, () => Promise.resolve()));
-  const nextLane = useRef(0);
-  // Bound expensive plugin previews, and discard aborted work before dispatch.
-  const load = useCallback((source: string, id: string, signal: AbortSignal) => {
-    const lane = nextLane.current++ % previewLanes.current.length;
-    const request = previewLanes.current[lane].then(() => {
-      signal.throwIfAborted();
-      const params = new URLSearchParams({ q: id });
-      return api<PluginContentPreview>("/plugins/" + encodeURIComponent(source) + "/content?" + params, { signal });
-    });
-    previewLanes.current[lane] = request.then(() => undefined, () => undefined);
-    return request;
-  }, []);
+  const load = usePreviewLoader();
   const patch = useCallback((key: string, value: Partial<Candidate>, expected?: Candidate) => {
     setCandidates((prev) => prev.map((candidate) => candidate.key === key
       && (!expected || (candidate.candidateId === expected.candidateId && candidate.revision === expected.revision))
@@ -116,18 +106,14 @@ export function SeriesContentMatch({ targets, selectedIds, instances, disabled, 
     setContentTitle(title);
   }
   function clear() { chooseCandidates([], ""); }
-  function chooseSeries(pick: SeriesSourcePick) {
+  function choosePlugin(source: string, options: Pick<PluginContentOption, "id" | "title">[], reference?: string) {
     const revision = ++nextPick.current;
-    const seen = new Set<string>();
-    const items = pick.books.filter((book) => {
-      if (seen.has(book.id)) return false;
-      seen.add(book.id);
-      return true;
-    }).map((book) => ({
-      key: pick.instance.id + ":" + book.id, title: book.title, source: pick.instance.id,
-      candidateId: book.id, contentOption: pick.instance.metadata.capabilities.includes("content-list"), revision, preview: null, loading: true, error: null,
+    const items = options.map(({ id, title }, index) => ({
+      key: reference === undefined ? "direct:" + index : source + ":" + id,
+      title, source, candidateId: id, contentOption: reference !== undefined,
+      revision, preview: null, loading: true, error: null,
     }));
-    chooseCandidates(items, pick.item.title);
+    chooseCandidates(items, reference ?? "");
   }
   function changeMatch(targetId: string, key: string) {
     setMatches((prev) => {
@@ -169,11 +155,9 @@ export function SeriesContentMatch({ targets, selectedIds, instances, disabled, 
           <label className="radio"><input type="radio" checked={mode === "plugin"} onChange={() => { setMode("plugin"); setSourceLoading(false); clear(); }} />{t("library.tabPlugin")}</label>
           <label className="radio"><input type="radio" checked={mode === "file"} onChange={() => { setMode("file"); setSourceLoading(false); clear(); }} />{t("library.tabUpload")}</label>
         </div>
-        {mode === "plugin" ? <SourceSearchPane
-          purpose="content" target="series" instances={instances} disabled={disabled} onLoadingChange={setSourceLoading}
-          filter={(instance) => instance.enabled && instance.metadata.capabilities.includes("lookup")
-            && (instance.metadata.capabilities.includes("content") || instance.metadata.capabilities.includes("book-file"))}
-          pickLabel={() => t("library.useAsSeriesContentSource")} onPick={chooseSeries} onClear={clear}
+        {mode === "plugin" ? <PluginContentBrowser series
+          instances={instances} disabled={disabled} onLoadingChange={setSourceLoading}
+          onPick={choosePlugin} onClear={clear}
         /> : <label className="file-picker">
           <span>{t("library.pickFile")}</span>
           <input type="file" accept=".epub,.txt,.text" multiple hidden aria-label={t("library.seriesContentFiles")}
@@ -187,12 +171,13 @@ export function SeriesContentMatch({ targets, selectedIds, instances, disabled, 
         {contentTitle && candidates.length === 0 && <p className="hint">{t("library.seriesContentEmpty")}</p>}
         {candidates.length > 0 && <>
           <div className="row">
-            <button onClick={() => setMatches(matchInOrder(candidates))}>{t("library.seriesMatchByOrder")}</button>
-            <button className="btn link" onClick={clear}>{t("library.seriesClearContent")}</button>
+            <button type="button" onClick={() => setMatches(matchInOrder(candidates))}>{t("library.seriesMatchByOrder")}</button>
+            <button type="button" className="btn link" onClick={clear}>{t("library.seriesClearContent")}</button>
           </div>
           {candidates.length !== targets.length && <p className="hint">{t("library.seriesContentCountMismatch", { metadata: targets.length, content: candidates.length })}</p>}
           <details className="additional-content">
-            <summary>{t("library.seriesContentCandidates", { count: candidates.length })}</summary>
+            <summary>{t(candidates[0].file || candidates[0].contentOption
+              ? "library.seriesListedCandidates" : "library.seriesContentCandidates", { count: candidates.length })}</summary>
             <ul className="source-results">
               {candidates.map((candidate) => candidate.file ? <li key={candidate.key} className="series-match-row">{candidate.title}</li>
                 : <CandidatePreview key={candidate.key} candidate={candidate} disabled={disabled} patch={patch} load={load} />)}

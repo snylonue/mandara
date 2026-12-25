@@ -1,130 +1,68 @@
-//! Parse the multipart form shared by book acquisition and file attachment.
+//! Only the file variant of each library operation accepts multipart data.
 
-use axum::extract::multipart::{Field, MultipartError, MultipartRejection};
+use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{FromRequest, Multipart, Request};
-use axum::response::{IntoResponse, Response};
+use axum::http::header;
 use serde::de::DeserializeOwned;
-use serde_json::{Map, Value};
 
 use crate::{error::ApiError, state::St};
 
-#[derive(Default)]
-pub struct BookUpload {
-    pub fields: UploadFields,
-    pub file: Option<(Vec<u8>, String)>,
-    pub label: String,
+pub enum BookUpload<J, F> {
+    Json(J),
+    File {
+        descriptor: F,
+        filename: String,
+        bytes: Bytes,
+    },
 }
 
-/// Metadata and source fields distinct from the uploaded file itself.
-#[derive(Default)]
-pub struct UploadFields {
-    pub book_id: Option<String>,
-    pub plugin_source: Option<String>,
-    pub plugin_book_id: Option<String>,
-    pub meta_plugin_source: Option<String>,
-    pub meta_plugin_book_id: Option<String>,
-    pub title: Option<String>,
-    pub authors: Option<Vec<String>>,
-    pub description: Option<String>,
-    pub cover_url: Option<String>,
-    pub ext: Option<Map<String, Value>>,
-    pub metadata_only: bool,
-}
-
-impl FromRequest<St> for BookUpload {
-    type Rejection = BookUploadError;
+impl<J, F> FromRequest<St> for BookUpload<J, F>
+where
+    J: DeserializeOwned + Send,
+    F: DeserializeOwned + Send,
+{
+    type Rejection = ApiError;
 
     async fn from_request(req: Request, state: &St) -> Result<Self, Self::Rejection> {
-        let mut form = Multipart::from_request(req, state).await?;
-        let mut upload = Self::default();
-        let fields = &mut upload.fields;
-        while let Some(mut field) = form.next_field().await? {
+        let multipart = req
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("multipart/form-data"));
+        if !multipart {
+            let Json(value) = Json::<J>::from_request(req, state)
+                .await
+                .map_err(|err| ApiError::bad_request(err.body_text()))?;
+            return Ok(Self::Json(value));
+        }
+
+        let mut form = Multipart::from_request(req, state)
+            .await
+            .map_err(ApiError::invalid_input)?;
+        let mut descriptor = None;
+        let mut file = None;
+        while let Some(field) = form.next_field().await.map_err(ApiError::invalid_input)? {
             match field.name() {
-                Some("file") => {
-                    let filename = field.file_name().unwrap_or("book.unknown").to_owned();
-                    let mut bytes = Vec::new();
-                    while let Some(chunk) = field.chunk().await? {
-                        bytes.extend_from_slice(&chunk);
-                    }
-                    upload.file = Some((bytes, filename));
+                Some("descriptor") if descriptor.is_none() => {
+                    let json = field.bytes().await.map_err(ApiError::invalid_input)?;
+                    descriptor =
+                        Some(serde_json::from_slice(&json).map_err(ApiError::invalid_input)?);
                 }
-                Some("label") => upload.label = field_text(field).await?,
-                Some("book_id") => fields.book_id = Some(field_text(field).await?),
-                Some("plugin_source") => fields.plugin_source = Some(field_text(field).await?),
-                Some("plugin_book_id") => fields.plugin_book_id = Some(field_text(field).await?),
-                Some("meta_plugin_source") => {
-                    fields.meta_plugin_source = Some(field_text(field).await?)
+                Some("file") if file.is_none() => {
+                    let filename = field.file_name().unwrap_or_default().to_owned();
+                    let bytes = field.bytes().await.map_err(ApiError::invalid_input)?;
+                    file = Some((filename, bytes));
                 }
-                Some("meta_plugin_book_id") => {
-                    fields.meta_plugin_book_id = Some(field_text(field).await?)
-                }
-                Some("metadata_only") => {
-                    fields.metadata_only = field_text(field).await?.parse()?;
-                }
-                Some("title") => fields.title = Some(field_text(field).await?),
-                Some("authors") => {
-                    if let Some(authors) = parse_optional_json(&field_text(field).await?)? {
-                        fields.authors = Some(authors);
-                    }
-                }
-                Some("description") => {
-                    let value = field_text(field).await?;
-                    if !value.is_empty() {
-                        fields.description = Some(value);
-                    }
-                }
-                Some("cover_url") => {
-                    let value = field_text(field).await?;
-                    if !value.is_empty() {
-                        fields.cover_url = Some(value);
-                    }
-                }
-                Some("ext") => {
-                    if let Some(object) = parse_optional_json(&field_text(field).await?)? {
-                        fields.ext = Some(object);
-                    }
-                }
-                Some(other) => {
-                    // Unknown fields are ignored per the HTTP contract. Log
-                    // them so typos are not silently dropped without trace.
-                    tracing::debug!(field = other, "ignoring unknown upload field");
-                }
-                None => {}
+                _ => return Err(ApiError::bad_request("unknown or repeated multipart field")),
             }
         }
-        Ok(upload)
-    }
-}
-
-async fn field_text(field: Field<'_>) -> Result<String, MultipartError> {
-    Ok(field.text().await?.trim().to_string())
-}
-
-fn parse_optional_json<T: DeserializeOwned>(text: &str) -> serde_json::Result<Option<T>> {
-    if text.is_empty() {
-        Ok(None)
-    } else {
-        serde_json::from_str(text).map(Some)
-    }
-}
-
-#[derive(Debug, thiserror::Error)]
-pub enum BookUploadError {
-    #[error(transparent)]
-    Request(#[from] MultipartRejection),
-    #[error("multipart: {0}")]
-    Multipart(#[from] MultipartError),
-    #[error("`metadata_only` must be true or false")]
-    MetadataOnly(#[from] std::str::ParseBoolError),
-    #[error("invalid JSON")]
-    Json(#[from] serde_json::Error),
-}
-
-impl IntoResponse for BookUploadError {
-    fn into_response(self) -> Response {
-        match self {
-            Self::Request(error) => error.into_response(),
-            error => ApiError::invalid_input(error).into_response(),
-        }
+        let (filename, bytes) = file.ok_or_else(|| ApiError::bad_request("missing file"))?;
+        Ok(Self::File {
+            descriptor: descriptor.ok_or_else(|| ApiError::bad_request("missing descriptor"))?,
+            filename,
+            bytes,
+        })
     }
 }

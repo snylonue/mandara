@@ -15,13 +15,9 @@ import {
 import { Modal } from "../components/Modal";
 import { ExtMetaForm, extMergePatch, type ExtRecord } from "../components/ExtMetaForm";
 import { useToast } from "../components/toast";
-import {
-  SourceSearchPane,
-  usePluginInstances,
-  type SourcePick,
-} from "../components/SourceSearch";
+import { usePluginInstances } from "../components/SourceSearch";
+import { AttachContentDialog } from "../components/AttachContentDialog";
 import type {
-  AcquireResult,
   BookEntry,
   BookMeta,
   CreateShare,
@@ -199,8 +195,9 @@ export function BookDetailPage() {
   const [detail, setDetail] = useState<BookEntry | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [share, setShare] = useState<ShareInfo | null>(null);
-  const [attachLabel, setAttachLabel] = useState("");
-  const [attaching, setAttaching] = useState(false);
+  const [attachDraft, setAttachDraft] = useState<{ bookId: string } | null>(null);
+  const currentId = useRef(id);
+  currentId.current = id;
   const [deleting, setDeleting] = useState(false);
   const coverInput = useRef<HTMLInputElement>(null);
   const [coverUploading, setCoverUploading] = useState(false);
@@ -211,24 +208,25 @@ export function BookDetailPage() {
   const [extOpen, setExtOpen] = useState(false);
   const [extDraft, setExtDraft] = useState<ExtRecord>({});
   const [extSaving, setExtSaving] = useState(false);
-  const attachRef = { current: null as HTMLInputElement | null };
-  // Unified "add a file to this book" dialog: upload tab + plugin tab.
-  const [attachOpen, setAttachOpen] = useState(false);
-  const [attachTab, setAttachTab] = useState<"upload" | "plugin">("upload");
-  const [attachPluginPick, setAttachPluginPick] = useState<SourcePick | null>(null);
-  const [attachBusy, setAttachBusy] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
 
   const load = useCallback(async () => {
+    if (currentId.current !== id) return;
+    setRefreshing(true);
     try {
       const d = await api<BookEntry>(`/books/${id}`);
+      if (currentId.current !== id) return;
       setDetail(d);
       setLoadError(null);
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : t("common.failed"));
+      if (currentId.current === id) setLoadError(err instanceof Error ? err.message : t("common.failed"));
+    } finally {
+      if (currentId.current === id) setRefreshing(false);
     }
   }, [id, t]);
 
   useEffect(() => {
+    setAttachDraft(null);
     setShareSelection(null);
     setShare(null);
     void load();
@@ -250,55 +248,6 @@ export function BookDetailPage() {
     } finally {
       setCoverUploading(false);
     }
-  }
-
-  async function attach(e: ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setAttaching(true);
-    try {
-      const form = new FormData();
-      form.append("file", file);
-      if (attachLabel.trim()) form.append("label", attachLabel.trim());
-      await api<FileMeta>(`/books/${id}/files`, { method: "POST", body: form });
-      setAttachLabel("");
-      await load();
-    } catch (err) {
-      toast.push("error", err instanceof Error ? err.message : t("book.attachFailed"));
-    } finally {
-      setAttaching(false);
-      if (attachRef.current) attachRef.current.value = "";
-    }
-  }
-
-  /** Attach a plugin book's content to this metadata entry. The unified
-   *  acquisition endpoint handles `book_id` (attach) + plugin content. */
-  async function attachPlugin(pick: SourcePick) {
-    setAttachBusy(true);
-    try {
-      const form = new FormData();
-      form.append("book_id", id);
-      form.append("plugin_source", pick.instance.id);
-      form.append("plugin_book_id", pick.item.id);
-      if (attachLabel.trim()) form.append("label", attachLabel.trim());
-      const result = await api<AcquireResult>("/books", { method: "POST", body: form });
-      const file = result.books[0]?.files[0];
-      if (!file) throw new Error(t("book.attachNoFile"));
-      setAttachLabel("");
-      setAttachPluginPick(null);
-      toast.push("success", t("book.attachedPlugin", { title: pick.item.title }));
-      await load();
-    } catch (err) {
-      toast.push("error", err instanceof Error ? err.message : t("book.attachFailed"));
-    } finally {
-      setAttachBusy(false);
-    }
-  }
-
-  function closeAttachDialog() {
-    setAttachOpen(false);
-    setAttachPluginPick(null);
-    setAttachTab("upload");
   }
 
   /** Book links use explicit selection; progress links stay scoped to one file. */
@@ -576,119 +525,14 @@ export function BookDetailPage() {
 
       <section className="detail-section">
         <h2>{t("book.attachTitle")}</h2>
-        <div className="panel-box">
-          <div className="inline-form">
-            <input
-              placeholder={t("book.attachPlaceholder")}
-              value={attachLabel}
-              onChange={(e) => setAttachLabel(e.target.value)}
-            />
-            <button className="btn primary" onClick={() => setAttachOpen(true)}>
-              {t("book.attachOpen")}
-            </button>
-            <input
-              ref={(el) => {
-                attachRef.current = el;
-              }}
-              type="file"
-              accept=".epub,.txt,.text"
-              hidden
-              onChange={attach}
-            />
-          </div>
-        </div>
+        <button className="btn primary" disabled={refreshing || book.id !== id}
+          onClick={() => setAttachDraft({ bookId: book.id })}>
+          {t("book.attachOpen")}
+        </button>
       </section>
-
-      {/* Unified attach dialog: upload a file or pull content from a
-          plugin source (metadata stays on this book). */}
-      <Modal
-        open={attachOpen}
-        onClose={closeAttachDialog}
-        title={t("book.attachTitle")}
-        wide
-      >
-        <div className="row">
-          <label className="radio">
-            <input
-              type="radio"
-              checked={attachTab === "upload"}
-              onChange={() => setAttachTab("upload")}
-            />
-            {t("library.tabUpload")}
-          </label>
-          <label className="radio">
-            <input
-              type="radio"
-              checked={attachTab === "plugin"}
-              onChange={() => setAttachTab("plugin")}
-            />
-            {t("library.tabPlugin")}
-          </label>
-        </div>
-        <p className="hint">{t("library.sharedHint")}</p>
-        {attachTab === "upload" && (
-          <div className="field">
-            <p className="hint">{t("book.attachUploadHint")}</p>
-            <button
-              className="file-picker"
-              disabled={attaching}
-              onClick={() => attachRef.current?.click()}
-            >
-              {attaching ? t("library.uploading") : t("book.attach")}
-            </button>
-            <input
-              ref={(el) => {
-                attachRef.current = el;
-              }}
-              type="file"
-              accept=".epub,.txt,.text"
-              hidden
-              onChange={(e) => {
-                void attach(e);
-                setAttachOpen(false);
-              }}
-            />
-          </div>
-        )}
-
-        {attachTab === "plugin" && (
-          <div className="field">
-            <SourceSearchPane
-              purpose="content"
-              instances={instances}
-              filter={(i) =>
-                i.enabled &&
-                (i.metadata.capabilities.includes("content") ||
-                  i.metadata.capabilities.includes("book-file"))
-              }
-              pickLabel={() => t("book.useAsContentSource")}
-              onPick={(pick) => {
-                setAttachPluginPick(pick);
-              }}
-              onClear={() => setAttachPluginPick(null)}
-            />
-            {attachPluginPick && (
-              <p className="hint">
-                {t("book.attachPluginPicked", {
-                  title: attachPluginPick.item.title,
-                  plugin: attachPluginPick.instance.name,
-                })}
-              </p>
-            )}
-          </div>
-        )}
-
-        <div className="modal-actions">
-          <button onClick={closeAttachDialog}>{t("library.cancel")}</button>
-          <button
-            className="btn primary"
-            disabled={!attachPluginPick || attachBusy}
-            onClick={() => attachPluginPick && void attachPlugin(attachPluginPick)}
-          >
-            {attachBusy ? t("library.uploading") : t("book.attachConfirm")}
-          </button>
-        </div>
-      </Modal>
+      {attachDraft && attachDraft.bookId === id && <AttachContentDialog
+        bookId={attachDraft.bookId} instances={instances} onChanged={load}
+        onClose={() => setAttachDraft((prev) => prev === attachDraft ? null : prev)} />}
 
       {/* Series membership control. */}
       <Modal

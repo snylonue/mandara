@@ -14,7 +14,7 @@ use crate::state::St;
 
 mod book_upload;
 mod books;
-pub use book_upload::{BookUpload, UploadFields};
+pub use book_upload::BookUpload;
 pub use books::CoverUpload;
 
 /// Extracts a database-backed user after verifying request credentials.

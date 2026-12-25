@@ -9,7 +9,12 @@ use mandara_core::model::Sha256Digest;
 use mandara_plugin::ImageStoreError;
 
 use super::blobs::BlobStore;
-use crate::{db::DieselDb, error::ApiError, schema, writes::ImageDimensions};
+use crate::{
+    db::{DbConnection, DieselDb},
+    error::ApiError,
+    schema,
+    writes::ImageDimensions,
+};
 
 /// Content-addressed image bytes and metadata, shared by HTTP and plugin imports.
 #[derive(Clone)]
@@ -38,28 +43,52 @@ impl DbImageStore {
         Ok(self.blobs.get(id).await?.map(|bytes| (bytes, mime)))
     }
 
-    /// Publish image bytes in the shared object store and register the digest
-    /// for use as `/api/images/{id}`.
-    pub async fn store(&self, bytes: &[u8], mime: &str) -> anyhow::Result<Sha256Digest> {
+    /// Preparing a file may write blobs but must not expose them via HTTP.
+    pub(super) async fn prepare(&self, bytes: &[u8], mime: &str) -> anyhow::Result<PreparedImage> {
         let id = self.blobs.put(bytes).await?;
-        let dims = imagesize::blob_size(bytes).ok().and_then(|size| {
+        let dimensions = imagesize::blob_size(bytes).ok().and_then(|size| {
             let width = u32::try_from(size.width).ok()?;
             let height = u32::try_from(size.height).ok()?;
             Some(ImageDimensions { width, height })
         });
+        Ok(PreparedImage {
+            id,
+            mime: mime.to_owned(),
+            size: i64::try_from(bytes.len()).context("image size exceeds SQLite integer range")?,
+            dimensions,
+        })
+    }
+
+    /// Guest store-image calls publish immediately, outside library imports.
+    pub async fn store(&self, bytes: &[u8], mime: &str) -> anyhow::Result<Sha256Digest> {
+        let image = self.prepare(bytes, mime).await?;
+        let mut conn = self.db.get().await?;
+        image.register(&mut conn).await?;
+        Ok(image.id)
+    }
+}
+
+pub(super) struct PreparedImage {
+    pub id: Sha256Digest,
+    pub dimensions: Option<ImageDimensions>,
+    mime: String,
+    size: i64,
+}
+
+impl PreparedImage {
+    pub async fn register(&self, conn: &mut DbConnection) -> anyhow::Result<()> {
         diesel::insert_into(schema::images::table)
             .values((
                 schema::images::created_at.eq(chrono::Utc::now()),
-                schema::images::id.eq(id.as_str()),
-                schema::images::mime.eq(mime),
-                schema::images::size.eq(i64::try_from(bytes.len())
-                    .context("image size exceeds SQLite integer range")?),
-                dims,
+                schema::images::id.eq(self.id.as_str()),
+                schema::images::mime.eq(&self.mime),
+                schema::images::size.eq(self.size),
+                self.dimensions,
             ))
             .on_conflict_do_nothing()
-            .execute(&mut self.db.get().await?)
+            .execute(conn)
             .await?;
-        Ok(id)
+        Ok(())
     }
 }
 

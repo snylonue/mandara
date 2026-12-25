@@ -1,114 +1,18 @@
-//! Book metadata endpoints: catalog, upload (attach / auto / manual
-//! metadata), metadata edit, refresh-from-plugin, deletion, and attaching
-//! files to an existing metadata entry.
+//! Book metadata, explicit imports and independent edition attachments.
 
 use axum::Json;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
-use serde::Serialize;
-
-use mandara_core::BookExt;
+use serde::Deserialize;
 
 use crate::error::ApiError;
-use crate::extractors::{AuthenticatedUser, BookUpload, CoverUpload, UploadFields};
-use crate::routes::series::SeriesBrief;
+use crate::extractors::{AuthenticatedUser, BookUpload, CoverUpload};
 use crate::routes::{ListParams, St};
 use crate::service::library::{
-    AcquireContent, AcquireMetadata, BookEntry, MetadataOverrides, PatchBook,
+    AttachContent, ImportBook, MetadataOverrides, PatchBook, SelectedContent, present,
 };
-
-/// Response of acquiring one volume book (`POST /api/books`), including
-/// its parent series when present. `books` contains exactly one entry.
-#[derive(Serialize)]
-pub struct AcquireResult {
-    pub series: Option<SeriesBrief>,
-    pub books: Vec<BookEntry>,
-}
-
-/// The fully resolved acquisition request: content source and metadata
-/// source as a single product type. Constructed from the parsed fields
-/// right after parsing — the two axes are resolved there, so illegal
-/// field combinations are rejected at construction rather than by later
-/// hand-rolled mode functions.
-///
-/// Borrows from the field/file/override buffers it is built from, so it
-/// lives in the handler scope that owns them.
-struct AcquisitionRequest<'a> {
-    content: AcquireContent<'a>,
-    metadata: AcquireMetadata<'a>,
-    label: String,
-}
-
-impl<'a> AcquisitionRequest<'a> {
-    /// Resolve the parsed fields into the orthogonal content/metadata modes.
-    fn resolve(
-        fields: &'a UploadFields,
-        file: &'a Option<(Vec<u8>, String)>,
-        overrides: &'a MetadataOverrides,
-        label: String,
-    ) -> Result<Self, ApiError> {
-        let content = match (
-            fields.metadata_only,
-            file,
-            fields.plugin_source.as_deref(),
-            fields.plugin_book_id.as_deref(),
-        ) {
-            (true, None, None, None) => AcquireContent::None,
-            (false, Some((bytes, filename)), None, None) => {
-                AcquireContent::File { bytes, filename }
-            }
-            (false, None, Some(source), Some(book_id_in_source)) => AcquireContent::Plugin {
-                source,
-                book_id_in_source,
-            },
-            _ => {
-                return Err(ApiError::bad_request(
-                    "choose exactly one of `file`, `plugin_source` with `plugin_book_id`, or `metadata_only`",
-                ));
-            }
-        };
-
-        let metadata = match (
-            fields.book_id.as_deref(),
-            fields.meta_plugin_source.as_deref(),
-            fields.meta_plugin_book_id.as_deref(),
-        ) {
-            (Some(book_id), None, None) => AcquireMetadata::Attach { book_id },
-            (None, Some(source), Some(book_id_in_source)) => AcquireMetadata::Plugin {
-                source,
-                book_id_in_source,
-                overrides,
-            },
-            (None, None, None) => AcquireMetadata::New { overrides },
-            _ => {
-                return Err(ApiError::bad_request(
-                    "provide `meta_plugin_source` and `meta_plugin_book_id` together without `book_id`",
-                ));
-            }
-        };
-
-        Ok(AcquisitionRequest {
-            content,
-            metadata,
-            label,
-        })
-    }
-}
-
-/// Build the user-supplied metadata overrides from the parsed fields.
-/// Kept tiny on purpose: the mode resolution itself lives in
-/// [`AcquisitionRequest::resolve`].
-fn overrides(fields: &UploadFields) -> Result<MetadataOverrides, ApiError> {
-    Ok(MetadataOverrides {
-        title: fields.title.clone(),
-        authors: fields.authors.clone(),
-        description: fields.description.clone(),
-        cover_url: fields.cover_url.clone(),
-        ext: fields.ext.clone().map(BookExt::try_from).transpose()?,
-    })
-}
 
 // GET /api/books -----------------------------------------------------------
 
@@ -124,83 +28,176 @@ pub async fn list_books(
     Ok(Json(entries))
 }
 
-// POST /api/books (multipart) ------------------------------------------------
-//
-// The single library acquisition endpoint (获取书籍 → 添加元数据): the
-// content is either an uploaded `file` or a plugin book
-// (`plugin_source` + `plugin_book_id`); the metadata entry is created
-// automatically, taken from the plugin catalog, or attached to an
-// existing entry (`book_id`). Manual `title`/`authors`/`description`/
-// `cover_url` override the produced metadata (never when attaching).
+// POST /api/books -----------------------------------------------------------
 
-pub async fn upload_book(
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+enum Metadata {
+    Manual(Box<MetadataOverrides>),
+    Plugin { source: String, book_id: String },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JsonImport {
+    metadata: Metadata,
+    #[serde(default, deserialize_with = "present")]
+    overrides: Option<MetadataOverrides>,
+    // Even an empty array is not a valid field for a manual import.
+    #[serde(default, deserialize_with = "present")]
+    selected_contents: Option<Vec<SelectedContent>>,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum FileSource {
+    File {},
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Edition {
+    #[serde(default)]
+    label: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileImport {
+    metadata: FileSource,
+    #[serde(default)]
+    overrides: MetadataOverrides,
+    #[serde(default, deserialize_with = "present")]
+    edition: Option<Edition>,
+}
+
+fn nonblank(value: &str) -> Result<&str, ApiError> {
+    if value.trim().is_empty() {
+        return Err(ApiError::bad_request(
+            "title and source IDs must not be blank",
+        ));
+    }
+    Ok(value)
+}
+
+fn validate(fields: MetadataOverrides) -> Result<MetadataOverrides, ApiError> {
+    if let Some(title) = &fields.title {
+        nonblank(title)?;
+    }
+    Ok(fields)
+}
+
+pub async fn import_book(
     _: AuthenticatedUser,
     State(st): State<St>,
-    BookUpload {
-        fields,
-        file,
-        label,
-    }: BookUpload,
+    body: BookUpload<JsonImport, FileImport>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let overrides = overrides(&fields)?;
-    let request = AcquisitionRequest::resolve(&fields, &file, &overrides, label)?;
-    let outcome = st
-        .library()
-        .acquire_book(request.content, request.metadata, &request.label)
-        .await?;
-    // `series` is a full brief (with the member count) per the contract.
-    let series = match outcome.series {
-        Some(s) => Some(SeriesBrief::from_meta(&st, s).await?),
-        None => None,
+    let request = match body {
+        BookUpload::Json(JsonImport {
+            metadata: Metadata::Manual(fields),
+            overrides: None,
+            selected_contents: None,
+        }) => {
+            if fields.title.is_none() {
+                return Err(ApiError::bad_request("manual metadata requires a title"));
+            }
+            ImportBook::Manual {
+                fields: validate(*fields)?,
+            }
+        }
+        BookUpload::Json(JsonImport {
+            metadata: Metadata::Manual(_),
+            ..
+        }) => {
+            return Err(ApiError::bad_request(
+                "manual metadata cannot have overrides or selected contents",
+            ));
+        }
+        BookUpload::Json(JsonImport {
+            metadata:
+                Metadata::Plugin {
+                    ref source,
+                    ref book_id,
+                },
+            overrides,
+            selected_contents,
+        }) => {
+            let selected_contents = selected_contents.unwrap_or_default();
+            for item in &selected_contents {
+                nonblank(&item.content_id)?;
+            }
+            ImportBook::Plugin {
+                source: nonblank(source)?,
+                book_id: nonblank(book_id)?,
+                overrides: validate(overrides.unwrap_or_default())?,
+                selected_contents,
+            }
+        }
+        BookUpload::File {
+            descriptor:
+                FileImport {
+                    metadata: FileSource::File {},
+                    overrides,
+                    edition,
+                },
+            ref filename,
+            ref bytes,
+        } => ImportBook::File {
+            bytes,
+            filename,
+            overrides: validate(overrides)?,
+            edition: edition.map(|e| e.label),
+        },
     };
     Ok((
         StatusCode::CREATED,
-        Json(AcquireResult {
-            series,
-            books: vec![BookEntry {
-                series: None,
-                book: outcome.book,
-                files: outcome.file.into_iter().collect(),
-            }],
-        }),
+        Json(st.library().import_book(request).await?),
     ))
 }
 
-// POST /api/books/{id}/files (multipart: attach another edition) -------------
+// POST /api/books/{id}/files -------------------------------------------------
+
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum PluginContent {
+    Plugin { source: String, content_id: String },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Attachment<T> {
+    content: T,
+    #[serde(default)]
+    label: String,
+}
 
 pub async fn attach_file(
     _: AuthenticatedUser,
     State(st): State<St>,
     Path(book_id): Path<String>,
-    BookUpload {
-        fields,
-        file,
-        label,
-    }: BookUpload,
+    body: BookUpload<Attachment<PluginContent>, Attachment<FileSource>>,
 ) -> Result<impl IntoResponse, ApiError> {
-    // Only file content here — the target metadata is the URL's book. The
-    // parsed request is still resolved (so a malformed combination fails
-    // loudly), but its metadata mode is ignored in favour of `Attach`.
-    let overrides = overrides(&fields)?;
-    let request = AcquisitionRequest::resolve(&fields, &file, &overrides, label)?;
-    let some_file = match request.content {
-        AcquireContent::File { bytes, filename } => (bytes, filename),
-        _ => return Err(ApiError::bad_request("missing `file` field")),
-    };
-    let outcome = st
-        .library()
-        .acquire_book(
-            AcquireContent::File {
-                bytes: some_file.0,
-                filename: some_file.1,
+    let (content, label) = match &body {
+        BookUpload::Json(Attachment {
+            content: PluginContent::Plugin { source, content_id },
+            label,
+        }) => (
+            AttachContent::Plugin {
+                source: nonblank(source)?,
+                content_id: nonblank(content_id)?,
             },
-            AcquireMetadata::Attach { book_id: &book_id },
-            &request.label,
-        )
+            label,
+        ),
+        BookUpload::File {
+            descriptor,
+            filename,
+            bytes,
+        } => (AttachContent::File { bytes, filename }, &descriptor.label),
+    };
+    let file = st
+        .library()
+        .attach_content(&book_id, content, label)
         .await?;
-    let file = outcome
-        .file
-        .ok_or_else(|| ApiError::bad_request("metadata-only acquisition produced no file"))?;
     Ok((StatusCode::CREATED, Json(file)))
 }
 

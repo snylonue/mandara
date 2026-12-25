@@ -4,7 +4,7 @@ use crate::service::plugins::PluginRegistry;
 use mandara_formats::ParsedBook;
 use std::sync::Arc;
 
-struct TestLibrary {
+pub(super) struct TestLibrary {
     db: DieselDb,
     plugins: Arc<PluginRegistry>,
     blobs: BlobStore,
@@ -27,7 +27,7 @@ impl TestLibrary {
             downloads: Arc::default(),
         }
     }
-    fn library(&self) -> Library<'_> {
+    pub(super) fn library(&self) -> Library<'_> {
         Library::new(
             &self.db,
             self.plugins.clone(),
@@ -42,7 +42,7 @@ use mandara_formats::ParsedImage;
 
 mod collections;
 
-async fn plugin_fixture() -> (Arc<TestLibrary>, tempfile::TempDir) {
+pub(super) async fn plugin_fixture() -> (Arc<TestLibrary>, tempfile::TempDir) {
     let dir = tempdir("mandara-plugin-");
     let path = dir.path().join("library.db");
     crate::db::run_migrations(&path).await.unwrap();
@@ -67,7 +67,7 @@ async fn plugin_fixture() -> (Arc<TestLibrary>, tempfile::TempDir) {
     (Arc::new(TestLibrary::new(db, plugins, blobs, images)), dir)
 }
 
-async fn download_fixture() -> (Arc<TestLibrary>, FileMeta, tempfile::TempDir) {
+pub(super) async fn download_fixture() -> (Arc<TestLibrary>, FileMeta, tempfile::TempDir) {
     let (resources, dir) = plugin_fixture().await;
     let library = resources.library();
     library
@@ -80,51 +80,40 @@ async fn download_fixture() -> (Arc<TestLibrary>, FileMeta, tempfile::TempDir) {
         .set_config("fixture", serde_json::json!({"site-name": "示例"}))
         .await
         .unwrap();
-    let book = SourceBook {
-        id: "hello-1".into(),
-        title: "示例".into(),
-        authors: vec![],
-        description: None,
-        cover_url: None,
-        ext: Default::default(),
-        series: None,
-        volume_no: 0,
-    };
-    let book_id = Library::resolve_plugin_metadata(
-        &mut library.diesel_db.get().await.unwrap(),
-        "fixture",
-        &book,
-    )
-    .await
-    .unwrap();
-    let file = Library::attach_plugin_file(
-        &mut library.diesel_db.get().await.unwrap(),
-        "fixture",
-        "hello-content-1",
-        ContentMode::Chapters,
-        &book_id,
-        "",
-    )
-    .await
-    .unwrap();
+    let book = library
+        .import_book(ImportBook::Plugin {
+            source: "fixture",
+            book_id: "hello-1",
+            overrides: MetadataOverrides {
+                title: Some("示例".into()),
+                ..Default::default()
+            },
+            selected_contents: vec![],
+        })
+        .await
+        .unwrap()
+        .book;
+    // Seed a declared directory without starting background downloads.
     let content = library
         .plugins()
         .get_content("fixture", "hello-content-1", true)
         .await
         .unwrap()
         .unwrap();
-    let file = Library::import_plugin_content(
+    let file = Library::attach_plugin_file(
         &mut library.diesel_db.get().await.unwrap(),
-        &file,
+        "fixture",
         &content,
         None,
+        &book.id,
+        "",
     )
     .await
     .unwrap();
     (resources, file, dir)
 }
 
-async fn await_download(library: &Library<'_>, id: &str) {
+pub(super) async fn await_download(library: &Library<'_>, id: &str) {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         loop {
             let file = library.get_file(id).await.unwrap().unwrap();
@@ -170,25 +159,23 @@ async fn content_attachment_does_not_require_book_metadata_from_its_provider() {
         .await
         .unwrap();
     let original = library.get_book(&fixture.book_id).await.unwrap().unwrap();
-    let result = library
-        .acquire_book(
-            AcquireContent::Plugin {
+    let content = library
+        .attach_content(
+            &fixture.book_id,
+            AttachContent::Plugin {
                 source: "fixture",
-                book_id_in_source: "hello-content-2",
-            },
-            AcquireMetadata::Attach {
-                book_id: &fixture.book_id,
+                content_id: "hello-content-2",
             },
             "正文",
         )
         .await
         .unwrap();
+    let result = library.get_book_entry(&fixture.book_id).await.unwrap();
     assert_eq!(
         result.series.as_ref().map(|series| series.id.as_str()),
         Some("parent")
     );
     let book = result.book;
-    let content = result.file.unwrap();
     assert_eq!(book.series_id, original.series_id);
     assert_eq!(book.id, original.id);
     assert_eq!(book.title, original.title);
@@ -782,27 +769,19 @@ async fn background_downloads_reuse_cache_and_keep_content_items_independent() {
         .set_config("second", serde_json::json!({"site-name":"示例", "mode":1}))
         .await
         .unwrap();
-    let second = Library::attach_plugin_file(
-        &mut library.diesel_db.get().await.unwrap(),
-        "second",
-        "hello-content-1",
-        ContentMode::Chapters,
-        &first.book_id,
-        "校对版",
-    )
-    .await
-    .unwrap();
     let content = library
         .plugins()
         .get_content("second", "hello-content-1", true)
         .await
         .unwrap()
         .unwrap();
-    let second = Library::import_plugin_content(
+    let second = Library::attach_plugin_file(
         &mut library.diesel_db.get().await.unwrap(),
-        &second,
+        "second",
         &content,
         None,
+        &first.book_id,
+        "校对版",
     )
     .await
     .unwrap();
@@ -835,126 +814,6 @@ async fn background_downloads_reuse_cache_and_keep_content_items_independent() {
         library.get_chapter(&second, 0).await.unwrap().content,
         alternate
     );
-}
-
-/// A guest result arriving after instance removal cannot create a dangling source reference.
-#[tokio::test]
-async fn completed_guest_calls_cannot_create_references_after_unregistration() {
-    let (resources, file, _dir) = download_fixture().await;
-    let library = resources.library();
-    let plugins = library.plugins();
-    let source = plugins.register("fixture.wasm", None).await.unwrap().id;
-    let entry = plugins.get_book(&source, "hello-1").await.unwrap().unwrap();
-    let book = SourceBook::try_from(entry).unwrap();
-    let content = plugins
-        .get_content(&source, "hello-1", true)
-        .await
-        .unwrap()
-        .unwrap();
-    let mut importer = library.diesel_db.get().await.unwrap();
-    // Delete through another connection, leaving the in-process registry stale.
-    diesel::delete(schema::sources::table.find(&source))
-        .execute(&mut library.diesel_db.get().await.unwrap())
-        .await
-        .unwrap();
-    assert!(
-        Library::resolve_plugin_metadata(&mut importer, &source, &book)
-            .await
-            .is_err()
-    );
-    assert!(
-        Library::attach_plugin_file(
-            &mut importer,
-            &source,
-            &content.id,
-            content.mode,
-            &file.book_id,
-            ""
-        )
-        .await
-        .is_err()
-    );
-
-    use diesel::dsl::exists;
-    let references = diesel::select((
-        exists(schema::books::table.filter(schema::books::meta_source.eq(&source))),
-        exists(schema::book_files::table.filter(schema::book_files::source.eq(&source))),
-    ))
-    .get_result::<(bool, bool)>(&mut importer)
-    .await
-    .unwrap();
-    assert_eq!(references, (false, false));
-}
-
-/// Group books by both instance and opaque series ID so similarly named series stay distinct.
-#[tokio::test]
-async fn explicit_series_groups_books_by_instance_and_opaque_series_id() {
-    let (resources, _dir) = plugin_fixture().await;
-    let db = &resources.db;
-    let library = resources.library();
-    for id in ["source-a", "source-b"] {
-        library
-            .plugins()
-            .register_fixture(id, "fixture.wasm")
-            .await
-            .unwrap();
-    }
-    let mut book = SourceBook {
-        id: "opaque-volume-alpha".into(),
-        title: "第一卷".into(),
-        authors: vec![],
-        description: None,
-        cover_url: None,
-        ext: Default::default(),
-        series: Some(SourceSeries {
-            id: "opaque-series".into(),
-            title: "系列".into(),
-            authors: vec![],
-            description: None,
-            cover_url: None,
-            ext: Default::default(),
-        }),
-        volume_no: 1,
-    };
-    let first = Library::resolve_plugin_metadata(
-        &mut library.diesel_db.get().await.unwrap(),
-        "source-a",
-        &book,
-    )
-    .await
-    .unwrap();
-    book.id = "opaque-volume-beta".into();
-    book.title = "第二卷".into();
-    book.volume_no = 2;
-    let second = Library::resolve_plugin_metadata(
-        &mut library.diesel_db.get().await.unwrap(),
-        "source-a",
-        &book,
-    )
-    .await
-    .unwrap();
-    let other = Library::resolve_plugin_metadata(
-        &mut library.diesel_db.get().await.unwrap(),
-        "source-b",
-        &book,
-    )
-    .await
-    .unwrap();
-    let first = library.get_book(&first).await.unwrap().unwrap();
-    let second = library.get_book(&second).await.unwrap().unwrap();
-    let other = library.get_book(&other).await.unwrap().unwrap();
-    assert_ne!(first.id, second.id);
-    assert_eq!(first.series_id, second.series_id);
-    assert_ne!(first.series_id, other.series_id);
-    assert_ne!(first.id, "opaque-volume-alpha");
-    assert_eq!(second.volume_no, 2);
-    let count: i64 = schema::book_files::table
-        .filter(schema::book_files::book_id.eq(&second.id))
-        .count()
-        .get_result(&mut db.get().await.unwrap())
-        .await
-        .unwrap();
-    assert_eq!(count, 0);
 }
 
 /// Ingestion stores extracted illustration bytes and replaces
@@ -997,7 +856,13 @@ async fn ingest_stores_images_and_rewrites_placeholders() {
         toc: vec![],
     };
     let images = DbImageStore::new(db.clone(), BlobStore::new(dir.path().join("files")));
-    store_parsed_images(&images, &mut parsed).await.unwrap();
+    let prepared = prepare_parsed_images(&images, &mut parsed).await.unwrap();
+    let mut conn = db.get().await.unwrap();
+    for image in prepared {
+        assert!(images.get(&image.id).await.unwrap().is_none());
+        image.register(&mut conn).await.unwrap();
+    }
+    drop(conn);
 
     // Both placeholders rewritten to the canonical reference form.
     let content = &parsed.chapters[0].content;

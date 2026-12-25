@@ -1,88 +1,50 @@
-// Confirm candidate content independently of metadata before offering acquisition.
+// A listed or explicitly entered content ID must resolve before it can be picked.
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { api } from "../api";
 import type { PluginContentPreview } from "../types";
-import type { SourcePick } from "./SourceSearch";
-import { ContentFilePicker } from "./ContentFilePicker";
+import type { ContentSelection, usePreviewLoader } from "./pluginContent";
 
-type Props = {
-  pick: SourcePick;
+type Props = ContentSelection & {
+  source: string;
+  id: string;
+  title?: string;
   disabled: boolean;
-  selectedIds: string[];
-  onPick: (pick: SourcePick) => void;
+  load: ReturnType<typeof usePreviewLoader>;
 };
 
-export function PluginContentChoice(props: Props) {
-  const { pick, disabled, selectedIds, onPick } = props;
-  if (pick.instance.metadata.capabilities.includes("content-list")) return <ContentFilePicker
-    key={pick.instance.id + ":" + pick.item.id} instance={pick.instance} initialReference={pick.item.id}
-    disabled={disabled} selectedIds={selectedIds}
-    onPick={([option]) => onPick({ ...pick, item: { ...pick.item, id: option.id, title: option.title } })}
-  />;
-  return <DeclaredContentChoice {...props} />;
-}
-
-function DeclaredContentChoice({ pick, disabled, selectedIds, onPick }: {
-  pick: SourcePick;
-  disabled: boolean;
-  selectedIds: string[];
-  onPick: (pick: SourcePick) => void;
-}) {
+/** Key this component by candidate so that a new ID never displays an old preview. */
+export function PluginContentChoice({ source, id, title, disabled, selected, onPick, load }: Props) {
   const { t } = useTranslation();
-  const [candidate, setCandidate] = useState(pick.item.id);
   const [preview, setPreview] = useState<PluginContentPreview | null>(null);
-  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     const controller = new AbortController();
-    setPreview(null);
+    const { signal } = controller;
     setError(null);
-    if (!candidate.trim()) { setLoading(false); return; }
-    setLoading(true);
-    // A metadata ID is only a candidate; never infer content from capabilities.
     const timer = window.setTimeout(() => {
-      const params = new URLSearchParams({ q: candidate.trim() });
-      api<PluginContentPreview>(
-        "/plugins/" + encodeURIComponent(pick.instance.id) + "/content?" + params,
-        { signal: controller.signal },
-      ).then((value) => { if (!controller.signal.aborted) setPreview(value); })
+      load(source, id, signal)
+        .then((value) => { if (!signal.aborted) setPreview(value); })
         .catch((err) => {
-          if (!controller.signal.aborted) setError(err instanceof Error && err.message ? err.message : t("common.failed"));
-        })
-        .finally(() => { if (!controller.signal.aborted) setLoading(false); });
-    }, 250);
+          if (!signal.aborted) setError(err instanceof Error && err.message ? err.message : t("common.failed"));
+        });
+    }, title === undefined ? 250 : 0);
     return () => { window.clearTimeout(timer); controller.abort(); };
-  }, [pick.instance.id, candidate, retry, t]);
+  }, [source, id, title, load, retry, t]);
 
-  const added = preview !== null && selectedIds.includes(preview.id);
-  return (
-    <div className="field">
-      <p className="hint">{t("library.sourceContentHint")}</p>
-      <details>
-        <summary>{t("library.changeContentId")}</summary>
-        <input
-          aria-label={t("library.contentId")}
-          value={candidate}
-          disabled={disabled}
-          onChange={(event) => { setPreview(null); setCandidate(event.target.value); }}
-        />
-      </details>
-      <div role="status" aria-live="polite">
-        {loading && <p className="hint">{t("library.checkingSourceContent")}</p>}
-        {error && <div className="hint">{error} <button className="btn link" disabled={disabled || loading} onClick={() => setRetry((value) => value + 1)}>{t("library.retryContent")}</button></div>}
-        {preview && <p className="hint">{preview.mode === "file" ? t("library.sourceContentFile") : t("library.sourceContentChapters", { count: preview.chapter_count })}</p>}
-      </div>
-      <button
-        disabled={disabled || !preview || loading || added}
-        onClick={() => {
-          if (preview) onPick({ ...pick, item: { ...pick.item, id: preview.id } });
-        }}
-      >
-        {t(added ? "library.sourceContentSelected" : "library.addSourceContent")}
-      </button>
+  const added = preview && selected.some((item) => item.source === source && item.id === preview.id);
+  return <div className="field">
+    <div role="status" className="hint">
+      {error ? <>{error} <button type="button" className="btn link" disabled={disabled}
+        onClick={() => setRetry((value) => value + 1)}>{t("library.retryContent")}</button></>
+        : !preview ? t("library.checkingSourceContent")
+        : preview.mode === "file" ? t("library.sourceContentFile")
+        : t("library.sourceContentChapters", { count: preview.chapter_count })}
     </div>
-  );
+    {preview && <button type="button" disabled={disabled || !!added}
+      onClick={() => onPick({ source, id: preview.id, title: title || preview.id })}>
+      {t(added ? "library.sourceContentSelected" : title === undefined ? "library.addSourceContent" : "plugin.chooseContentFile")}
+    </button>}
+  </div>;
 }

@@ -238,11 +238,11 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * List selectable content files under a book ID or URL
-         * @description Requires an enabled content-list source. Returns filenames for explicit
-         *     selection without importing metadata or downloading book files. Unavailable
-         *     uploads remain visible with available=false. IDs are passed back by the UI,
-         *     never constructed by the user. A known book without files returns [].
+         * Enumerate content choices under a book or series reference
+         * @description Requires content-list, not search or lookup. A catalog book ID lists
+         *     editions of that book; a series reference can list distinct volumes for
+         *     explicit matching. Preview available options by their returned content IDs.
+         *     This does not import metadata or download book files.
          */
         get: operations["listPluginContent"];
         put?: never;
@@ -316,7 +316,9 @@ export interface paths {
          *     requested member books are added; an empty book_ids creates just the
          *     series. No content files or chapters are acquired, even for a content
          *     source. All selected IDs must be distinct members of this series and
-         *     resolve via get-book before any metadata is written.
+         *     resolve via get-book before any metadata is written. Existing books
+         *     and series keep their saved fields and memberships. The member mapping
+         *     uses provider book IDs and local book IDs, not list positions.
          */
         post: operations["importPluginSeries"];
         delete?: never;
@@ -335,8 +337,7 @@ export interface paths {
         /**
          * Paginated catalog search of a search-capable instance. The library
          *     does not enumerate large sources; users pick books here and add
-         *     them through the unified acquisition endpoint (POST /api/books
-         *     with plugin_source + plugin_book_id). Caps: limit 1..50,
+         *     them through POST /api/books with plugin metadata. Caps: limit 1..50,
          *     offset <= 10000.
          */
         get: operations["searchPlugins"];
@@ -359,28 +360,14 @@ export interface paths {
         get: operations["listBooks"];
         put?: never;
         /**
-         * Add a book to the library — the single acquisition flow
-         *     (获取书籍 → 添加元数据). The content is either an uploaded
-         *     `file`, a plugin book (`plugin_source` + `plugin_book_id`
-         *     without a `file`; `get-content` declares the content identity,
-         *     loading form and chapter list. Chapter-mode declarations are saved
-         *     with the content at creation, and missing bodies download in the
-         *     background. File-mode content is parsed and saved at creation),
-         *     or none (`metadata_only`: a bare metadata entry — add
-         *     the content later by attaching a file/plugin book to it). The
-         *     metadata entry is created automatically (parsed from the file /
-         *     the plugin's own entry), taken from a plugin catalog
-         *     (`meta_plugin_source` + `meta_plugin_book_id`), attached to an
-         *     existing entry (`book_id`), or described manually. The metadata
-         *     source is independent of the content source: metadata may come
-         *     from plugin A while the content comes from plugin B.
-         *     `title`/`authors`/`description`/`cover_url`/`ext` override the
-         *     produced metadata (never applied when attaching). One plugin book
-         *     is one volume. Parent series metadata groups independently identified
-         *     books; the host never slices a flat chapter list or matches volume
-         *     counts across sources. Select a specific volume in the source picker.
+         * Import a book and its selected editions atomically
+         * @description Send manual or plugin metadata as JSON. For file metadata, send a JSON
+         *     descriptor and one file as multipart; omit edition to keep only metadata.
+         *     Plugin selections inherit the metadata source. A reused book and its
+         *     parent keep their saved metadata. Attach independent editions afterwards
+         *     with POST /api/books/{id}/files.
          */
-        post: operations["uploadBook"];
+        post: operations["importBook"];
         delete?: never;
         options?: never;
         head?: never;
@@ -471,7 +458,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Attach another file (format/edition) to existing metadata */
+        /** Attach one edition without modifying book metadata */
         post: operations["attachFile"];
         delete?: never;
         options?: never;
@@ -1137,13 +1124,69 @@ export interface components {
             /** @description Member books in volume order, including all editions */
             books: components["schemas"]["BookEntry"][];
         };
-        /**
-         * @description Result of one acquisition (`POST /api/books`). Exactly one volume
-         *     book is acquired; series identifies its parent grouping when present.
-         */
-        AcquireResult: {
-            series: components["schemas"]["SeriesBrief"] | null;
-            books: components["schemas"]["BookEntry"][];
+        SeriesImportResult: {
+            series: components["schemas"]["SeriesBrief"];
+            members: {
+                external_id: string;
+                book_id: string;
+            }[];
+        };
+        ManualBookImport: {
+            metadata: {
+                /** @constant */
+                kind: "manual";
+                title: string;
+                authors?: string[];
+                description?: string;
+                cover_url?: string;
+                ext?: components["schemas"]["BookExt"];
+            };
+        };
+        /** @description Applied only to newly created books. Extended fields merge per key. */
+        ImportOverrides: {
+            title?: string;
+            authors?: string[];
+            description?: string;
+            cover_url?: string;
+            ext?: components["schemas"]["BookExt"];
+        };
+        FileSource: {
+            /** @constant */
+            kind: "file";
+        };
+        FileBookImport: {
+            metadata: components["schemas"]["FileSource"];
+            overrides?: components["schemas"]["ImportOverrides"];
+            edition?: {
+                label?: string;
+            };
+        };
+        PluginBookImport: {
+            metadata: {
+                /** @constant */
+                kind: "plugin";
+                source: string;
+                book_id: string;
+            };
+            overrides?: components["schemas"]["ImportOverrides"];
+            /** @description Omit or send [] for metadata alone. Repeated canonical IDs attach once; the first label wins. */
+            selected_contents?: {
+                content_id: string;
+                label?: string;
+            }[];
+        };
+        FileAttachment: {
+            content: components["schemas"]["FileSource"];
+            label?: string;
+        };
+        PluginAttachment: {
+            content: {
+                /** @constant */
+                kind: "plugin";
+                source: string;
+                content_id: string;
+            };
+            label?: string;
         };
         BookEntry: {
             book: components["schemas"]["BookMeta"];
@@ -1839,7 +1882,7 @@ export interface operations {
     listPluginContent: {
         parameters: {
             query: {
-                /** @description User-facing book identifier or website URL */
+                /** @description Provider book or series identifier or supported URL */
                 q: string;
             };
             header?: never;
@@ -1965,18 +2008,19 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Created or refreshed series, including its current library member count */
+            /** @description Created or reused series and the local IDs of exactly the selected members */
             201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SeriesBrief"];
+                    "application/json": components["schemas"]["SeriesImportResult"];
                 };
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
         };
     };
     searchPlugins: {
@@ -2035,7 +2079,7 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
         };
     };
-    uploadBook: {
+    importBook: {
         parameters: {
             query?: never;
             header?: never;
@@ -2044,88 +2088,27 @@ export interface operations {
         };
         requestBody: {
             content: {
+                "application/json": components["schemas"]["ManualBookImport"] | components["schemas"]["PluginBookImport"];
                 "multipart/form-data": {
-                    /**
-                     * Format: binary
-                     * @description Epub or txt file — the content. Mutually exclusive
-                     *     with `plugin_source` + `plugin_book_id` (plugin
-                     *     content) and with `metadata_only`: exactly one content
-                     *     source is used. Use `meta_plugin_source` and
-                     *     `meta_plugin_book_id` for plugin metadata.
-                     */
-                    file?: string;
-                    /**
-                     * @description Create a bare metadata entry without any content
-                     *     (no file is created). `meta_plugin_source` +
-                     *     `meta_plugin_book_id` name the metadata source
-                     *     (catalog entry), or `title`/`authors`/… describe the
-                     *     entry manually (a title is required). Content may be
-                     *     attached later via `POST /api/books/{id}/files`.
-                     * @default false
-                     */
-                    metadata_only?: boolean;
-                    /** @description Edition label, defaulting to the current instance name for plugin content (e.g. "proofread") */
-                    label?: string;
-                    /**
-                     * @description Attach the content to this existing metadata entry
-                     *     instead of creating one. Mutually exclusive with the plugin
-                     *     metadata modes. Content reuse is scoped to this book.
-                     */
-                    book_id?: string;
-                    /**
-                     * @description Together with `plugin_book_id`: the *content* comes
-                     *     from this plugin source's content ID. Its independent
-                     *     `get-content` declares loading and chapter information together;
-                     *     content acquisition does not call `get-book`. The response
-                     *     does not wait for all chapter bodies. When no `file`,
-                     *     `meta_plugin_source`, or `book_id` is given, the
-                     *     plugin's own entry also provides the metadata.
-                     */
-                    plugin_source?: string;
-                    /** @description Opaque content ID accepted by the content exports, independent of metadata IDs */
-                    plugin_book_id?: string;
-                    /**
-                     * @description Together with `meta_plugin_book_id`: the metadata
-                     *     comes from this plugin source's catalog — possibly a
-                     *     different plugin than the content source. Overrides
-                     *     (`title`/…) apply on top of its entry.
-                     */
-                    meta_plugin_source?: string;
-                    /** @description Id of the metadata book inside its plugin's catalog */
-                    meta_plugin_book_id?: string;
-                    /** @description Manual metadata: overrides the title (auto mode uses the parsed/identified one) */
-                    title?: string;
-                    /** @description Manual metadata: JSON string array, e.g. `["A","B"]` */
-                    authors?: string;
-                    /** @description Manual metadata: overrides the description */
-                    description?: string;
-                    /** @description Manual metadata: cover image URL */
-                    cover_url?: string;
-                    /**
-                     * @description Manual metadata: extended fields as a JSON object
-                     *     (see `BookExt`), e.g.
-                     *     `{"isbn":"9787536692930","publisher":"出版社"}`.
-                     *     Overrides the parsed/identified value per-key.
-                     */
-                    ext?: string;
+                    descriptor: components["schemas"]["FileBookImport"];
+                    /** Format: binary */
+                    file: string;
                 };
             };
         };
         responses: {
-            /**
-             * @description The acquired book, its optional parent series and its first file
-             *     (empty files array for a metadata-only addition).
-             */
+            /** @description Created or reused book with its current parent and all editions */
             201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["AcquireResult"];
+                    "application/json": components["schemas"]["BookEntry"];
                 };
             };
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
             409: components["responses"]["Conflict"];
         };
     };
@@ -2323,6 +2306,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
         };
     };
     attachFile: {
@@ -2337,10 +2321,11 @@ export interface operations {
         };
         requestBody: {
             content: {
+                "application/json": components["schemas"]["PluginAttachment"];
                 "multipart/form-data": {
+                    descriptor: components["schemas"]["FileAttachment"];
                     /** Format: binary */
                     file: string;
-                    label?: string;
                 };
             };
         };

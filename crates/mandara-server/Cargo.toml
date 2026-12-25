@@ -44,4 +44,5 @@ diesel-async = { workspace = true }
 tempfile = "3"
 
 [dev-dependencies]
+zip = { workspace = true }
 tower = { version = "0.5", features = ["util"] }

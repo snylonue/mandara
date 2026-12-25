@@ -7,14 +7,32 @@ import ts from "typescript";
 test("API models share canonical schemas and distinguish metadata from summaries", () => {
   const file = fileURLToPath(new URL("api-model-contract.ts", import.meta.url));
   const source = `
-    import type { AcquireResult, BookEntry, BookMeta, SeriesBrief, SeriesMeta, ValidationErrorResponse } from "../src/types";
-    import type { components } from "../src/api/schema";
+    import type { BookEntry, BookMeta, SeriesBrief, SeriesMeta, ValidationErrorResponse, SeriesImportResult,
+      FileAttachment, PluginAttachment, FileBookImport, ManualBookImport, PluginBookImport } from "../src/types";
+    import type { components, operations } from "../src/api/schema";
     declare const book: BookMeta;
     declare const metadata: SeriesMeta;
     const member: BookEntry = { book, files: [], series: metadata };
     const standalone: BookEntry = { book, files: [], series: null };
     const summary: SeriesBrief = { ...metadata, volume_count: 1 };
-    const acquisition: AcquireResult = { series: null, books: [standalone] };
+    type Import = operations["importBook"]["requestBody"]["content"];
+    type Attach = operations["attachFile"]["requestBody"]["content"];
+    const acquisition: operations["importBook"]["responses"][201]["content"]["application/json"] = standalone;
+    const series: SeriesImportResult = { series: summary, members: [{ external_id: "volume", book_id: book.id }] };
+    const imported: operations["importPluginSeries"]["responses"][201]["content"]["application/json"] = series;
+    declare const manual: ManualBookImport, plugin: PluginBookImport, file: FileBookImport;
+    declare const local: FileAttachment, remote: PluginAttachment;
+    const manualImport: Import["application/json"] = manual;
+    const pluginImport: Import["application/json"] = plugin;
+    const fileImport: Import["multipart/form-data"]["descriptor"] = file;
+    const jsonAttachment: Attach["application/json"] = remote;
+    const fileAttachment: Attach["multipart/form-data"]["descriptor"] = local;
+    // @ts-expect-error A manual book always needs its own title.
+    const untitled: ManualBookImport = { metadata: { kind: "manual" } };
+    // @ts-expect-error Content references cannot stand in for catalog references.
+    const noMetadata: PluginBookImport = { metadata: remote.content, selected_contents: [] };
+    // @ts-expect-error Catalog references are not content references.
+    const noContent: PluginAttachment = { content: plugin.metadata };
     const status = summary.ext.status;
     // @ts-expect-error Metadata is not a summary: it has no member count.
     const invalidSummary: SeriesBrief = metadata;

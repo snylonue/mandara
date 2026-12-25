@@ -32,7 +32,7 @@ pub struct SessionCoordinates {
     pub offset: u32,
 }
 
-#[derive(diesel::Insertable)]
+#[derive(Clone, Copy, diesel::Insertable)]
 #[diesel(table_name = crate::schema::images)]
 pub struct ImageDimensions {
     #[diesel(serialize_as = i64)]

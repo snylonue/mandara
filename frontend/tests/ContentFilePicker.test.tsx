@@ -3,23 +3,33 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { api, ApiError } from "../src/api";
 import { ContentFilePicker } from "../src/components/ContentFilePicker";
-import { SourceSearchPane } from "../src/components/SourceSearch";
+import { PluginContentPicker } from "../src/components/PluginContentPicker";
 import { SeriesContentMatch } from "../src/components/SeriesContentMatch";
 import type { PluginContentOption, LoadedPluginInstance } from "../src/types";
 
 vi.mock("../src/api", async (original) => ({ ...await original<typeof import("../src/api")>(), api: vi.fn() }));
 const source: LoadedPluginInstance = { id: "novelia", name: "Novelia", wasm_file: "novelia.wasm", enabled: true,
-  metadata: { status: "loaded", name: "Novelia", capabilities: ["search", "lookup", "content", "book-file", "content-list"],
+  metadata: { status: "loaded", name: "Novelia", capabilities: ["book-file", "content-list"],
     source_info: { kind: "", id_kind: "" } } };
 const options: PluginContentOption[] = [
   { id: "wenku-volume:series:encoded-file", title: "第一卷 100%.epub", available: true },
   { id: "wenku-volume:series:other-file", title: "第二卷.txt", available: true },
   { id: "wenku-volume:series:untranslated", title: "第三卷.epub", available: false },
 ];
-beforeEach(() => { vi.clearAllMocks(); vi.mocked(api).mockResolvedValue(options); });
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(api).mockImplementation(async (path) => {
+    if (path.includes("/content-options?")) return options;
+    if (path.includes("/content?")) {
+      const id = new URLSearchParams(path.split("?")[1]).get("q");
+      return { id: "canonical:" + id, mode: "file", chapter_count: 0 };
+    }
+    throw new Error("Unexpected API call: " + path);
+  });
+});
 
 // A book-level reference lists uploads; the chosen row returns its provider ID rather than its label.
-it("lists filenames from only a book reference and returns the exact selected identity", async () => {
+it("lists filenames from only a book reference and previews only available content IDs", async () => {
   const onPick = vi.fn();
   const user = userEvent.setup();
   render(<ContentFilePicker instance={source} onPick={onPick} />);
@@ -30,10 +40,12 @@ it("lists filenames from only a book reference and returns the exact selected id
   const rows = screen.getAllByRole("listitem");
   expect(rows).toHaveLength(3);
   expect((within(rows[2]).getByRole("button") as HTMLButtonElement).disabled).toBe(true);
-  await user.click(within(rows[1]).getByRole("button", { name: "选择此文件" }));
-  expect(onPick).toHaveBeenCalledWith([options[1]], "https://n.novelia.cc/wenku/series");
-  expect(api).toHaveBeenCalledOnce();
-  expect(vi.mocked(api).mock.calls[0][0]).toContain("/content-options?q=");
+  await user.click(await within(rows[1]).findByRole("button", { name: "选择此文件" }));
+  expect(onPick).toHaveBeenCalledWith({ source: source.id, id: "canonical:" + options[1].id, title: options[1].title });
+  expect(vi.mocked(api).mock.calls.map(([path]) => path)).toEqual([
+    "/plugins/novelia/content-options?q=https%3A%2F%2Fn.novelia.cc%2Fwenku%2Fseries",
+    ...options.slice(0, 2).map(({ id }) => "/plugins/novelia/content?q=" + encodeURIComponent(id)),
+  ]);
 });
 
 // Changing the query while a request is pending prevents the old file list from being selected.
@@ -67,15 +79,15 @@ it("distinguishes an empty book from lookup failure and permits retry", async ()
 it("uses content discovery instead of metadata lookup in the content pane", async () => {
   const user = userEvent.setup();
   const onPick = vi.fn();
-  render(<SourceSearchPane purpose="content" instances={[source]} filter={() => true} onPick={onPick} />);
+  render(<PluginContentPicker instances={[source]} disabled={false} selected={[]} onPick={onPick} />);
   await user.selectOptions(screen.getByRole("combobox"), source.id);
   expect(api).not.toHaveBeenCalled();
   expect(screen.queryByLabelText("输入书籍 ID")).toBeNull();
   await user.type(screen.getByLabelText("书籍 ID"), "series");
   await user.click(screen.getByRole("button", { name: "列出文件" }));
   await screen.findByText(options[0].title);
-  await user.click(within(screen.getAllByRole("listitem")[0]).getByRole("button"));
-  expect(onPick).toHaveBeenCalledWith(expect.objectContaining({ item: expect.objectContaining({ id: options[0].id, title: options[0].title }) }));
+  await user.click(await within(screen.getAllByRole("listitem")[0]).findByRole("button"));
+  expect(onPick).toHaveBeenCalledWith({ source: source.id, id: "canonical:" + options[0].id, title: options[0].title });
 });
 
 // Removing an in-flight provider must release the parent's busy state without awaiting the response.
@@ -90,11 +102,6 @@ it("clears its busy state when a pending source is unmounted", async () => {
 
 // Match by the displayed filenames while keeping provider identifiers out of the volume labels.
 it("matches listed files to local volumes without exposing internal IDs", async () => {
-  vi.mocked(api).mockImplementation(async (path) => {
-    if (path.includes("/content-options?")) return options;
-    if (path.includes("/content?")) return { id: new URLSearchParams(path.split("?")[1]).get("q"), mode: "file", chapter_count: 0 };
-    throw new Error("Unexpected API call: " + path);
-  });
   const onChange = vi.fn();
   const user = userEvent.setup();
   render(<SeriesContentMatch targets={[{ id: "local-1", title: "本地第一卷" }, { id: "local-2", title: "本地第二卷" }]}
@@ -104,8 +111,8 @@ it("matches listed files to local volumes without exposing internal IDs", async 
   await user.click(screen.getByRole("button", { name: "列出文件" }));
   await user.click(await screen.findByRole("button", { name: "使用这些文件并匹配卷册" }));
   await waitFor(() => expect(onChange).toHaveBeenLastCalledWith(expect.objectContaining({ ready: true, assignments: [
-    expect.objectContaining({ targetId: "local-1", content: { kind: "plugin", source: "novelia", id: options[0].id } }),
-    expect.objectContaining({ targetId: "local-2", content: { kind: "plugin", source: "novelia", id: options[1].id } }),
+    expect.objectContaining({ targetId: "local-1", content: { kind: "plugin", source: "novelia", id: "canonical:" + options[0].id } }),
+    expect.objectContaining({ targetId: "local-2", content: { kind: "plugin", source: "novelia", id: "canonical:" + options[1].id } }),
   ] })));
   expect(screen.queryByText(options[0].id)).toBeNull();
   expect(screen.queryByText("内容 ID")).toBeNull();
@@ -115,12 +122,11 @@ it("matches listed files to local volumes without exposing internal IDs", async 
 it("offers all available files for explicit series matching without metadata import", async () => {
   const user = userEvent.setup();
   const onPick = vi.fn();
-  render(<SourceSearchPane purpose="content" target="series" instances={[source]} filter={() => true} onPick={onPick} onClear={vi.fn()} />);
-  await user.selectOptions(screen.getByRole("combobox"), source.id);
+  render(<ContentFilePicker instance={source} multiple onPick={onPick} />);
   await user.type(screen.getByLabelText("书籍 ID"), "series");
   await user.click(screen.getByRole("button", { name: "列出文件" }));
   await user.click(await screen.findByRole("button", { name: "使用这些文件并匹配卷册" }));
-  expect(onPick.mock.calls[0][0].books.map((book: { id: string }) => book.id)).toEqual(options.slice(0, 2).map((option) => option.id));
+  expect(onPick).toHaveBeenCalledWith(options.slice(0, 2), "series");
   expect(api).toHaveBeenCalledOnce();
 });
 
@@ -129,7 +135,7 @@ it.each([404, 403, 502])("preserves API details for HTTP %s and retries the same
   const message = "插件返回的具体错误";
   vi.mocked(api).mockRejectedValueOnce(new ApiError(status, message)).mockResolvedValueOnce(options);
   const user = userEvent.setup();
-  render(<ContentFilePicker instance={source} onPick={vi.fn()} />);
+  render(<ContentFilePicker instance={source} multiple onPick={vi.fn()} />);
   await user.type(screen.getByLabelText("书籍 ID"), "series{Enter}");
   const alert = await screen.findByRole("alert");
   expect(within(alert).getByText(message)).toBeTruthy();

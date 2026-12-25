@@ -54,15 +54,25 @@ def main():
                         return None
                     raise AssertionError(f"{method} {path}: {error.code}: {error.read().decode()}") from error
 
-            def acquire(fields, upload=False, expected=None):
+            def import_book(source, book_id, **kwargs):
+                return request("POST", "/books", {"metadata": {
+                    "kind": "plugin", "source": source, "book_id": book_id,
+                }, **kwargs})
+
+            def attach(book_id, source, content_id):
+                return request("POST", f"/books/{book_id}/files", {"content": {
+                    "kind": "plugin", "source": source, "content_id": content_id,
+                }})
+
+            def upload(path, descriptor):
                 boundary = "mandara-test-boundary"
-                data = bytearray()
-                for name, value in fields.items():
-                    data.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="{name}"\r\n\r\n{value}\r\n'.encode())
-                if upload:
-                    data.extend(f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="sample.txt"\r\nContent-Type: text/plain\r\n\r\n第一章 测试\n正文\r\n'.encode())
-                data.extend(f"--{boundary}--\r\n".encode())
-                return request("POST", "/books", bytes(data), f"multipart/form-data; boundary={boundary}", expected)
+                data = (
+                    f'--{boundary}\r\nContent-Disposition: form-data; name="descriptor"; filename="descriptor.json"\r\n'
+                    f'Content-Type: application/json\r\n\r\n{json.dumps(descriptor)}\r\n'
+                    f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="sample.txt"\r\n'
+                    f'Content-Type: text/plain\r\n\r\n第一章 测试\n正文\r\n--{boundary}--\r\n'
+                ).encode()
+                return request("POST", path, data, f"multipart/form-data; boundary={boundary}")
 
             # Readiness is bounded; these are test-owned processes, not harness jobs.
             deadline = time.monotonic() + 30
@@ -90,13 +100,16 @@ def main():
             assert len(search["items"]) == 3 and all(i["kind"] == "book" for i in search["items"])
             lookup = request("GET", f"/plugins/{reader}/lookup?q=r-9")
             assert [b["id"] for b in lookup["items"]] == ["r-alpha", "r-beta"]
-            acquire({"plugin_source": reader, "plugin_book_id": "r-9"}, expected=400)
-            print("ok: series lookup exposes real book IDs, not one combined book")
+            options = request("GET", f"/plugins/{reader}/content-options?q=r-9")
+            assert [item["id"] for item in options] == ["r-alpha", "r-beta"]
+            assert [item["id"] for item in request("GET", f"/plugins/{reader}/content-options?q=r-beta")] == ["r-beta"]
+            assert request("GET", "/books") == []
+            print("ok: series lookup and per-volume discovery write nothing")
 
-            result = acquire({"plugin_source": reader, "plugin_book_id": "r-beta", "meta_plugin_source": wiki, "meta_plugin_book_id": "w-beta"})
-            assert len(result["books"]) == 1 and result["series"] is not None
-            detail = result["books"][0]
-            book_id, file = detail["book"]["id"], detail["files"][0]
+            detail = import_book(wiki, "w-beta")
+            assert detail["series"] and not detail["files"]
+            book_id = detail["book"]["id"]
+            file = attach(book_id, reader, "r-beta")
             assert detail["book"]["volume_no"] == 2
             assert file["external_id"] == "r-beta" and file["content_mode"] == "chapters"
             assert "volume_offset" not in file and "volume_no" not in file
@@ -113,24 +126,38 @@ def main():
             print("ok: selected metadata/content books stay independent; chapter zero is volume-local")
 
             hello = register("hello", {"site-name": "独立内容源"})
-            attached = acquire({"plugin_source": hello, "plugin_book_id": "hello-content-2", "book_id": book_id})["books"][0]
-            assert attached["book"]["id"] == book_id
-            assert attached["book"]["title"] == detail["book"]["title"]
-            content_only = next(f for f in attached["files"] if f["source"] == hello)
+            content_only = attach(book_id, hello, "hello-content-2")
+            assert content_only["book_id"] == book_id
+            assert request("GET", f"/books/{book_id}")["book"] == detail["book"]
             assert content_only["external_id"] == "hello-content-2"
             assert content_only["content_mode"] == "chapters"
             assert request("GET", f'/files/{content_only["id"]}/chapters/2')["content"] == ""
             request("DELETE", f'/files/{content_only["id"]}')
             print("ok: content IDs attach without provider metadata lookup")
 
-            first = acquire({"plugin_source": wiki, "plugin_book_id": "w-alpha", "metadata_only": "true"})
-            assert first["series"]["id"] == result["series"]["id"]
-            assert first["books"][0]["files"] == []
-            request("POST", f'/books/{book_id}/refresh')
-            assert request("GET", f'/files/{file["id"]}/chapters/0')["content"] == chapter["content"]
-            print("ok: separately acquired metadata-only volumes share their explicit parent series")
+            series_id = detail["series"]["id"]
+            request("PATCH", f"/series/{series_id}", {"title": "自定义系列"})
+            request("PATCH", f"/books/{book_id}", {"title": "自定义书名"})
+            def import_volumes(ids):
+                return request("POST", f"/plugins/{wiki}/series", {"series_id": "w-9", "book_ids": ids})
 
-            second = acquire({"plugin_source": reader, "plugin_book_id": "r-alpha", "book_id": book_id})["books"][0]["files"][0]
+            empty = import_volumes([])
+            assert empty["members"] == [] and empty["series"]["volume_count"] == 1
+            result = import_volumes(["w-beta", "w-alpha"])
+            assert result["series"]["id"] == series_id and result["series"]["title"] == "自定义系列"
+            assert result["series"]["volume_count"] == 2
+            first = import_book(wiki, "w-alpha")
+            assert first["series"]["title"] == "自定义系列" and first["files"] == []
+            ids = {row["external_id"]: row["book_id"] for row in result["members"]}
+            assert ids == {"w-alpha": first["book"]["id"], "w-beta": book_id}
+            assert import_volumes(["w-beta"])["members"] == [{"external_id": "w-beta", "book_id": book_id}]
+            reused = import_book(wiki, "w-beta", overrides={"title": "不应覆盖"})
+            assert reused["book"]["title"] == "自定义书名" and reused["files"][0]["id"] == file["id"]
+            assert request("POST", f'/books/{book_id}/refresh')["title"] == detail["book"]["title"]
+            assert request("GET", f'/files/{file["id"]}/chapters/0')["content"] == chapter["content"]
+            print("ok: selected series members map to local IDs and saved edits survive reuse")
+
+            second = attach(book_id, reader, "r-alpha")
             assert second["id"] != file["id"]
             assert request("POST", f'/files/{second["id"]}/chapters/0/retry')["title"] == "第一章 相遇"
             request("POST", f'/books/{book_id}/refresh')
@@ -143,18 +170,21 @@ def main():
             request("POST", f'/files/{file["id"]}/content-source', {"content_source": reader}, expected=405)
             print("ok: multiple content items are independently selectable, refreshable and deletable")
 
-            uploaded = acquire({}, upload=True)["books"][0]
+            bare = upload("/books", {"metadata": {"kind": "file"}})
+            assert bare["files"] == []
+            uploaded = upload("/books", {"metadata": {"kind": "file"}, "edition": {"label": "精校版"}})
             local = uploaded["files"][0]
             assert local["content_mode"] == "file"
             before = request("GET", f'/files/{local["id"]}/chapters/0')
             request("POST", f'/files/{local["id"]}/rebuild')
             assert request("GET", f'/files/{local["id"]}/chapters/0') == before
-            attached = acquire({"book_id": uploaded["book"]["id"]}, upload=True)
-            assert attached["books"][0]["book"]["id"] == uploaded["book"]["id"]
-            plugin = acquire({"plugin_source": reader, "plugin_book_id": "r-2", "book_id": uploaded["book"]["id"]})
-            assert plugin["books"][0]["files"][0]["format"] == "epub"
-            another = acquire({"plugin_source": reader, "plugin_book_id": "r-2", "book_id": book_id})
-            assert another["books"][0]["files"][0]["id"] != plugin["books"][0]["files"][0]["id"]
+            uploaded_id = uploaded["book"]["id"]
+            attached = upload(f"/books/{uploaded_id}/files", {"content": {"kind": "file"}})
+            assert attached["book_id"] == uploaded_id and attached["id"] != local["id"]
+            plugin = attach(uploaded_id, reader, "r-2")
+            assert plugin["format"] == "epub"
+            another = attach(book_id, reader, "r-2")
+            assert another["id"] != plugin["id"]
             print("ok: upload/attach/file-mode acquisition remains supported")
         finally:
             for child in reversed(children):

@@ -1,5 +1,5 @@
 use super::*;
-use crate::service::library::{AcquireContent, AcquireMetadata, MetadataOverrides};
+use crate::service::library::{ImportBook, MetadataOverrides};
 
 /// Identical uploads share the original bytes, but deleting one edition leaves the other usable.
 #[tokio::test]
@@ -7,23 +7,18 @@ async fn identical_uploads_share_storage_but_delete_independently() {
     let f = Fixture::new().await;
     let library = f.state.library();
     let bytes = "第一章 示例\n同一个原件。\n".as_bytes();
-    let overrides = MetadataOverrides::default();
     let acquire = || {
-        library.acquire_book(
-            AcquireContent::File {
-                bytes,
-                filename: "book.txt",
-            },
-            AcquireMetadata::New {
-                overrides: &overrides,
-            },
-            "",
-        )
+        library.import_book(ImportBook::File {
+            bytes,
+            filename: "book.txt",
+            overrides: MetadataOverrides::default(),
+            edition: Some(String::new()),
+        })
     };
     let first = acquire().await.unwrap();
     let second = acquire().await.unwrap();
-    let a = first.file.unwrap();
-    let b = second.file.unwrap();
+    let a = &first.files[0];
+    let b = &second.files[0];
     let digest = &a.original.as_ref().unwrap().sha256;
     assert_ne!(a.id, b.id);
     assert_eq!(digest, &b.original.as_ref().unwrap().sha256);

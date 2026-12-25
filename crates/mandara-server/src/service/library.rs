@@ -54,7 +54,7 @@ diesel::define_sql_function! {
 use super::blobs::BlobStore;
 use super::downloads::{CacheKey, DownloadError, DownloadWriter, DownloadedContent};
 use super::files::{self, detect_format};
-use super::images::DbImageStore;
+use super::images::{DbImageStore, PreparedImage};
 use crate::db::{DbConnection, DieselDb};
 use crate::schema;
 use diesel::BoolExpressionMethods as _;
@@ -75,72 +75,74 @@ use crate::service::plugins::{
 };
 use crate::writes::{BookVolume, ChapterIndex, FileChapterCount, SessionCoordinates};
 
-/// Where the *content* of a library addition comes from. Every addition
-/// to the library is "acquire content, then attach metadata": this is the
-/// content half, orthogonal to how the metadata entry is resolved (see
-/// [`AcquireMetadata`]).
-pub enum AcquireContent<'a> {
-    /// An uploaded local file (bytes in memory).
-    File { bytes: &'a [u8], filename: &'a str },
-    /// Independently identified plugin content; its own declaration selects
-    /// file or chapter loading without consulting book metadata.
+mod import;
+
+/// Only editions selected from the metadata source belong to an import.
+pub enum ImportBook<'a> {
+    Manual {
+        fields: MetadataOverrides,
+    },
+    File {
+        bytes: &'a [u8],
+        filename: &'a str,
+        overrides: MetadataOverrides,
+        edition: Option<String>,
+    },
     Plugin {
         source: &'a str,
-        book_id_in_source: &'a str,
+        book_id: &'a str,
+        overrides: MetadataOverrides,
+        selected_contents: Vec<SelectedContent>,
     },
-    /// No content: add a metadata entry on its own (a book without any
-    /// file yet). Only valid with [`AcquireMetadata::Plugin`] (metadata
-    /// from a plugin catalog) or [`AcquireMetadata::New`] (a manually
-    /// described entry, which needs a title); [`AcquireMetadata::Attach`]
-    /// has nothing to attach and is rejected.
-    None,
 }
 
-/// How the metadata entry of a library addition is resolved (the
-/// metadata half; orthogonal to the content source).
-pub enum AcquireMetadata<'a> {
-    /// New metadata entry. For local files the entry is parsed from the
-    /// file; for plugin content it is the plugin's own `book-entry`.
-    /// `overrides` correct the produced metadata.
-    New { overrides: &'a MetadataOverrides },
-    /// Metadata from a named plugin source's `get-book` (e.g. a plugin
-    /// catalog picker). The content is independent of this source: an
-    /// uploaded file, another plugin's book, or none (metadata only).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectedContent {
+    pub content_id: String,
+    #[serde(default)]
+    pub label: String,
+}
+
+/// An independently chosen edition for an existing local book.
+pub enum AttachContent<'a> {
+    File {
+        bytes: &'a [u8],
+        filename: &'a str,
+    },
     Plugin {
         source: &'a str,
-        book_id_in_source: &'a str,
-        overrides: &'a MetadataOverrides,
+        content_id: &'a str,
     },
-    /// Attach to an existing metadata entry. The existing metadata wins;
-    /// `overrides` are ignored.
-    Attach { book_id: &'a str },
+}
+
+#[derive(serde::Serialize)]
+pub struct ImportedMember {
+    pub external_id: String,
+    pub book_id: String,
 }
 
 /// User-supplied fields that override the metadata produced by the file
 /// parser or a plugin source. `ext` overrides per-key (see
 /// [`BookExt::apply_override`]).
-#[derive(Default)]
+#[derive(Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct MetadataOverrides {
+    #[serde(default, deserialize_with = "present")]
     pub title: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     pub authors: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "present")]
     pub description: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     pub cover_url: Option<String>,
+    #[serde(default, deserialize_with = "present")]
     pub ext: Option<BookExt>,
 }
 
-impl MetadataOverrides {
-    fn is_empty(&self) -> bool {
-        self.title.is_none()
-            && self.authors.is_none()
-            && self.description.is_none()
-            && self.cover_url.is_none()
-            && self.ext.is_none()
-    }
-}
-
-// Serde calls this only for present keys. An explicit null becomes
-// Some(None), while a missing key uses the field default of None.
-fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+/// Deserialize present keys as T, distinguishing omission from explicit null.
+/// Only nullable fields (T = Option<_>) accept null.
+pub(crate) fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::Deserialize<'de>,
@@ -165,16 +167,10 @@ pub struct PatchBook {
     pub volume_no: Option<Option<u32>>,
 }
 
-/// Result of acquiring one independently addressable book and its parent series.
-pub struct AcquireOutcome {
-    pub series: Option<SeriesMeta>,
-    pub book: BookMeta,
-    pub file: Option<FileMeta>,
-}
-
 /// Guest calls, parsing and content-addressed storage finish before SQLite
 /// takes the writer lock. Only the library graph is committed together.
 struct PreparedFile {
+    images: Vec<PreparedImage>,
     parsed: mandara_formats::ParsedBook,
     format: FileFormat,
     original: OriginalInfo,
@@ -189,22 +185,6 @@ enum DownloadSource {
     File,
     Chapter(u32),
     Chapters(Vec<SourceDeclaredChapter>),
-}
-
-enum PreparedMetadata<'a> {
-    Attach(&'a str),
-    Plugin(&'a str, Box<SourceBook>, &'a MetadataOverrides),
-    New(&'a MetadataOverrides),
-}
-
-enum PreparedContent<'a> {
-    Upload(PreparedFile, Option<String>),
-    Plugin {
-        source: &'a str,
-        content: SourceDeclaredContent,
-        file: Option<PreparedFile>,
-    },
-    None,
 }
 
 /// A use-case context borrowing storage inputs and owning shared background-task handles.
@@ -357,11 +337,21 @@ impl<'resources> Library<'resources> {
     }
 
     async fn prepare_file(&self, bytes: &[u8], filename: &str) -> Result<PreparedFile, ApiError> {
-        let mut parsed = mandara_formats::parse(bytes, filename)?;
-        store_parsed_images(&self.images, &mut parsed).await?;
+        let parsed = mandara_formats::parse(bytes, filename)?;
+        self.prepare_parsed_file(parsed, bytes, filename).await
+    }
+
+    async fn prepare_parsed_file(
+        &self,
+        mut parsed: mandara_formats::ParsedBook,
+        bytes: &[u8],
+        filename: &str,
+    ) -> Result<PreparedFile, ApiError> {
+        let images = prepare_parsed_images(&self.images, &mut parsed).await?;
         let format = detect_format(filename);
         let original = files::store_original(self.blobs, format.as_ref(), bytes).await?;
         Ok(PreparedFile {
+            images,
             parsed,
             format,
             original,
@@ -375,10 +365,14 @@ impl<'resources> Library<'resources> {
         prepared: &PreparedFile,
     ) -> Result<(), ApiError> {
         let PreparedFile {
+            images,
             parsed,
             format,
             original,
         } = prepared;
+        for image in images {
+            image.register(conn).await?;
+        }
         let chapter_count =
             u32::try_from(parsed.chapters.len()).context("too many parsed chapters")?;
         let toc_json = serde_json::to_string(&parsed.toc).unwrap_or_else(|_| "[]".into());
@@ -441,201 +435,6 @@ impl<'resources> Library<'resources> {
         Ok(())
     }
 
-    /// Import explicit series metadata and only the selected member books, without content.
-    pub async fn import_plugin_series(
-        &self,
-        source: &str,
-        series_id: &str,
-        book_ids: &[String],
-    ) -> Result<SeriesMeta, ApiError> {
-        if series_id.trim().is_empty() {
-            return Err(ApiError::bad_request("series ID must not be empty"));
-        }
-        let result = self
-            .plugins()
-            .get_series(source, series_id)
-            .await?
-            .ok_or_else(|| ApiError::not_found("plugin series"))?;
-        let series = SourceSeries::try_from(result.series)?;
-        let members: std::collections::HashSet<_> =
-            result.books.iter().map(|b| b.id.as_str()).collect();
-        let mut selected = std::collections::HashSet::new();
-        // Resolve metadata in request order before writing anything. Plugin calls
-        // may update plugin state, so do not speculatively execute later members.
-        let books: Vec<_> = stream::iter(book_ids)
-            .then(|id| {
-                let valid = members.contains(id.as_str()) && selected.insert(id);
-                let series_id = &series.id;
-                async move {
-                    if !valid {
-                        return Err(ApiError::bad_request(
-                            "book IDs must be distinct members of the selected series",
-                        ));
-                    }
-                    let book = self
-                        .plugins()
-                        .get_book(source, id)
-                        .await?
-                        .ok_or_else(|| ApiError::not_found("plugin member book"))?;
-                    let book = SourceBook::try_from(book)?;
-                    if book.id != *id || book.series.as_ref().map(|s| &s.id) != Some(series_id) {
-                        return Err(ApiError::bad_request(
-                            "member book does not belong to the selected series",
-                        ));
-                    }
-                    Ok(book)
-                }
-            })
-            .try_collect()
-            .await?;
-        let mut conn = self.diesel_db.get().await?;
-        conn.immediate_transaction::<_, ApiError, _>(async |conn| {
-            for book in &books {
-                Self::resolve_plugin_metadata(conn, source, book).await?;
-            }
-            let id = Self::resolve_plugin_series(conn, source, &series).await?;
-            Ok(schema::series::table
-                .find(id)
-                .select(SERIES_COLUMNS)
-                .first(conn)
-                .await?)
-        })
-        .await
-    }
-
-    /// Resolve series metadata by canonical plugin-instance provenance.
-    async fn resolve_plugin_series(
-        conn: &mut DbConnection,
-        source: &str,
-        series: &SourceSeries,
-    ) -> Result<String, ApiError> {
-        let id = uuid::Uuid::new_v4().simple().to_string();
-        let authors = Authors(series.authors.clone());
-        diesel::insert_into(schema::series::table)
-            .values((
-                schema::series::created_at.eq(chrono::Utc::now()),
-                schema::series::id.eq(&id),
-                schema::series::title.eq(&series.title),
-                schema::series::authors.eq(&authors),
-                schema::series::description.eq(&series.description),
-                schema::series::cover_url.eq(&series.cover_url),
-                schema::series::ext.eq(&series.ext),
-                schema::series::meta_source.eq(source),
-                schema::series::meta_external_id.eq(&series.id),
-            ))
-            .on_conflict((
-                schema::series::meta_source,
-                schema::series::meta_external_id,
-            ))
-            .do_update()
-            .set((
-                schema::series::title.eq(&series.title),
-                schema::series::authors.eq(&authors),
-                schema::series::description.eq(&series.description),
-                schema::series::cover_url.eq(&series.cover_url),
-                schema::series::ext.eq(&series.ext),
-            ))
-            .execute(conn)
-            .await?;
-        Ok(schema::series::table
-            .filter(
-                schema::series::meta_source
-                    .eq(source)
-                    .and(schema::series::meta_external_id.eq(&series.id)),
-            )
-            .select(schema::series::id)
-            .first(conn)
-            .await?)
-    }
-
-    /// Resolve book metadata and its explicit parent series without creating content files.
-    async fn resolve_plugin_metadata(
-        conn: &mut DbConnection,
-        source: &str,
-        book: &SourceBook,
-    ) -> Result<String, ApiError> {
-        let authors = Authors(book.authors.clone());
-        let series_id = match &book.series {
-            Some(series) => Some(Self::resolve_plugin_series(conn, source, series).await?),
-            None => None,
-        };
-
-        let existing: Option<String> = schema::books::table
-            .filter(
-                schema::books::meta_source
-                    .eq(source)
-                    .and(schema::books::meta_external_id.eq(&book.id)),
-            )
-            .select(schema::books::id)
-            .order(schema::books::created_at.asc())
-            .first::<String>(conn)
-            .await
-            .optional()?;
-        let book_id = match existing {
-            Some(book_id) => book_id,
-            None => {
-                let book_id = uuid::Uuid::new_v4().simple().to_string();
-                diesel::insert_into(schema::books::table)
-                    .values((
-                        schema::books::created_at.eq(chrono::Utc::now()),
-                        schema::books::id.eq(&book_id),
-                        schema::books::title.eq(&book.title),
-                        schema::books::authors.eq(&authors),
-                        schema::books::description.eq(&book.description),
-                        schema::books::cover_url.eq(&book.cover_url),
-                        schema::books::ext.eq(&book.ext),
-                        // The metadata source is this plugin itself.
-                        schema::books::meta_source.eq(source),
-                        schema::books::meta_external_id.eq(&book.id),
-                    ))
-                    .execute(conn)
-                    .await?;
-                book_id
-            }
-        };
-
-        diesel::update(schema::books::table.find(&book_id))
-            .set((
-                schema::books::title.eq(&book.title),
-                schema::books::authors.eq(&authors),
-                schema::books::description.eq(&book.description),
-                schema::books::cover_url.eq(&book.cover_url),
-                // Refresh replaces the extended metadata wholesale (same
-                // overwrite rule as title/description/cover).
-                schema::books::ext.eq(&book.ext),
-                schema::books::series_id.eq(&series_id),
-                BookVolume {
-                    volume_no: book.volume_no,
-                },
-            ))
-            .execute(conn)
-            .await?;
-        Ok(book_id)
-    }
-
-    /// Apply user-supplied metadata overrides on top of a produced entry
-    /// (title/authors/description/cover/ext). No-op when empty.
-    async fn apply_overrides(
-        conn: &mut DbConnection,
-        book_id: &str,
-        overrides: &MetadataOverrides,
-    ) -> Result<(), ApiError> {
-        if overrides.is_empty() {
-            return Ok(());
-        }
-        Self::update_book_fields(
-            conn,
-            book_id,
-            overrides.title.as_deref(),
-            overrides.description.as_deref(),
-            overrides.authors.as_ref(),
-            overrides.cover_url.as_deref(),
-            overrides.ext.as_ref(),
-        )
-        .await?;
-        Ok(())
-    }
-
     /// Store declared chapter rows; missing bodies remain lazy placeholders.
     async fn upsert_chapters(
         conn: &mut DbConnection,
@@ -694,335 +493,47 @@ impl<'resources> Library<'resources> {
         Ok(row)
     }
 
-    /// Insert a manually described, metadata-only book.
-    async fn create_metadata_entry(
-        conn: &mut DbConnection,
-        overrides: &MetadataOverrides,
-    ) -> Result<String, ApiError> {
-        let title = overrides
-            .title
-            .as_deref()
-            .map(str::trim)
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| ApiError::bad_request("a metadata-only addition needs a title"))?;
-        let book_id = uuid::Uuid::new_v4().simple().to_string();
-        let authors = Authors(overrides.authors.clone().unwrap_or_default());
-        let ext = overrides.ext.clone().unwrap_or_default();
-        diesel::insert_into(schema::books::table)
-            .values((
-                schema::books::created_at.eq(chrono::Utc::now()),
-                schema::books::id.eq(&book_id),
-                schema::books::title.eq(title),
-                schema::books::authors.eq(authors),
-                schema::books::description.eq(&overrides.description),
-                schema::books::cover_url.eq(&overrides.cover_url),
-                schema::books::ext.eq(&ext),
-            ))
-            .execute(conn)
-            .await?;
-        Ok(book_id)
-    }
-
-    // ---- acquisition (获取书籍 → 添加元数据) --------------------------------
-
-    /// Add a book to the library: one unified flow for every content
-    /// source. [`AcquireContent`] is where the book's content comes from
-    /// (uploaded file or plugin source), [`AcquireMetadata`] how the
-    /// metadata entry is resolved (new / from a plugin / attach to
-    /// existing). The label applies to either content source.
-    ///
-    /// Resolve both inputs before starting the transaction; plugins may
-    /// themselves need to write state using another connection.
-    pub async fn acquire_book(
-        &self,
-        content: AcquireContent<'_>,
-        metadata: AcquireMetadata<'_>,
-        label: &str,
-    ) -> Result<AcquireOutcome, ApiError> {
-        let metadata = match metadata {
-            AcquireMetadata::Attach { book_id } => {
-                if matches!(content, AcquireContent::None) {
-                    return Err(ApiError::bad_request(
-                        "a metadata-only addition has no content to attach — drop `book_id` or provide a file / plugin book",
-                    ));
-                }
-                self.ensure_book_exists(book_id).await?;
-                PreparedMetadata::Attach(book_id)
-            }
-            AcquireMetadata::Plugin {
-                source,
-                book_id_in_source,
-                overrides,
-            } => {
-                let book = self.plugin_book_entry(source, book_id_in_source).await?;
-                PreparedMetadata::Plugin(source, Box::new(book), overrides)
-            }
-            AcquireMetadata::New { overrides } => match content {
-                AcquireContent::Plugin {
-                    source,
-                    book_id_in_source,
-                } => {
-                    let book = self.plugin_book_entry(source, book_id_in_source).await?;
-                    PreparedMetadata::Plugin(source, Box::new(book), overrides)
-                }
-                _ => PreparedMetadata::New(overrides),
-            },
-        };
-        let content = match content {
-            AcquireContent::File { bytes, filename } => {
-                let file = self.prepare_file(bytes, filename).await?;
-                let cover = match &file.parsed.cover {
-                    Some(cover) if !matches!(metadata, PreparedMetadata::Plugin(..)) => {
-                        Some(self.blobs.put(&cover.bytes).await?.into_string())
-                    }
-                    _ => None,
-                };
-                PreparedContent::Upload(file, cover)
-            }
-            AcquireContent::Plugin {
-                source,
-                book_id_in_source,
-            } => {
-                let content = self
-                    .plugins()
-                    .get_content(source, book_id_in_source, true)
-                    .await?
-                    .ok_or_else(|| ApiError::not_found("content"))?;
-                let file = if content.mode.has_file() {
-                    let book_file = self
-                        .plugins()
-                        .get_book_file(source, &content.id)
-                        .await?
-                        .ok_or_else(|| ApiError::not_found("book file"))?;
-                    Some(
-                        self.prepare_file(&book_file.bytes, &book_file.filename)
-                            .await?,
-                    )
-                } else {
-                    None
-                };
-                PreparedContent::Plugin {
-                    source,
-                    content,
-                    file,
-                }
-            }
-            AcquireContent::None => PreparedContent::None,
-        };
-        let outcome = self
-            .diesel_db
-            .get()
-            .await?
-            .immediate_transaction(async |conn| {
-                Self::commit_acquisition(conn, &metadata, &content, label).await
-            })
-            .await?;
-        if let Some(file) = &outcome.file {
-            self.queue_download(file, DownloadJob::Missing);
-        }
-        Ok(outcome)
-    }
-
-    async fn commit_acquisition(
-        conn: &mut DbConnection,
-        metadata: &PreparedMetadata<'_>,
-        content: &PreparedContent<'_>,
-        label: &str,
-    ) -> Result<AcquireOutcome, ApiError> {
-        let book_id = match metadata {
-            PreparedMetadata::Attach(id) => {
-                if let PreparedContent::Upload(file, Some(digest)) = content
-                    && let Some(cover) = &file.parsed.cover
-                {
-                    Self::store_cover_if_missing(conn, id, cover, digest).await?;
-                }
-                id.to_string()
-            }
-            PreparedMetadata::Plugin(source, book, overrides) => {
-                let id = Self::resolve_plugin_metadata(conn, source, book).await?;
-                Self::apply_overrides(conn, &id, overrides).await?;
-                id
-            }
-            PreparedMetadata::New(overrides) => match content {
-                PreparedContent::Upload(file, cover) => {
-                    Self::create_book(conn, &file.parsed, overrides, cover.as_deref()).await?
-                }
-                PreparedContent::None => Self::create_metadata_entry(conn, overrides).await?,
-                PreparedContent::Plugin { .. } => unreachable!("plugin supplies its own metadata"),
-            },
-        };
-        let book: BookMeta = schema::books::table
-            .find(&book_id)
-            .select(book_columns())
-            .first(conn)
-            .await
-            .optional()?
-            .ok_or_else(|| ApiError::not_found("book"))?;
-        let series = match &book.series_id {
-            Some(id) => Some(
-                schema::series::table
-                    .find(id)
-                    .select(SERIES_COLUMNS)
-                    .first(conn)
-                    .await?,
-            ),
-            None => None,
-        };
-        let file = match content {
-            PreparedContent::Upload(file, _) => {
-                Some(Self::store_local_file(conn, file, &book_id, label).await?)
-            }
-            PreparedContent::Plugin {
-                source,
-                content,
-                file,
-            } => {
-                let attached = Self::attach_plugin_file(
-                    conn,
-                    source,
-                    &content.id,
-                    content.mode,
-                    &book_id,
-                    label,
-                )
-                .await?;
-                Some(Self::import_plugin_content(conn, &attached, content, file.as_ref()).await?)
-            }
-            PreparedContent::None => None,
-        };
-        Ok(AcquireOutcome { series, book, file })
-    }
-
-    /// Fetch one entry from a plugin source by id (`lookup` capability).
-    async fn plugin_book_entry(&self, source: &str, book_id: &str) -> Result<SourceBook, ApiError> {
-        let entry = self.plugins().get_book(source, book_id).await?;
-        entry
-            .map(SourceBook::try_from)
-            .transpose()?
-            .ok_or_else(|| ApiError::bad_request(format!("plugin does not offer book `{book_id}`")))
-    }
-
-    /// Attach a content identity to the selected metadata entry; no metadata lookup.
+    /// Canonical content identity is scoped to the local book. Reusing an edition
+    /// must not rebuild its cache, reset progress, or change its saved label.
     async fn attach_plugin_file(
         conn: &mut DbConnection,
         source: &str,
-        content_id: &str,
-        mode: ContentMode,
+        content: &SourceDeclaredContent,
+        prepared: Option<&PreparedFile>,
         book_id: &str,
         label: &str,
     ) -> Result<FileMeta, ApiError> {
-        if let Some(file) = Self::plugin_file(conn, source, content_id, book_id).await? {
+        if let Some(file) = Self::plugin_file(conn, source, &content.id, book_id).await? {
+            if file.content_mode != content.mode {
+                return Err(ApiError::bad_request("plugin content mode changed"));
+            }
             return Ok(file);
         }
         let file_id = uuid::Uuid::new_v4().simple().to_string();
+        let chapter_count =
+            u32::try_from(content.chapters.len()).context("too many declared chapters")?;
         diesel::insert_into(schema::book_files::table)
             .values((
                 schema::book_files::created_at.eq(chrono::Utc::now()),
                 schema::book_files::id.eq(&file_id),
                 schema::book_files::book_id.eq(book_id),
                 schema::book_files::source.eq(source),
-                schema::book_files::external_id.eq(content_id),
-                schema::book_files::content_mode.eq(mode),
+                schema::book_files::external_id.eq(&content.id),
+                schema::book_files::content_mode.eq(content.mode),
                 schema::book_files::format.eq(FileFormat::Plugin),
-                FileChapterCount { chapter_count: 0 },
+                FileChapterCount { chapter_count },
                 schema::book_files::label.eq(label),
             ))
             .execute(conn)
             .await?;
+        if let Some(prepared) = prepared {
+            Self::store_parsed_file(conn, &file_id, prepared).await?;
+        } else {
+            Self::upsert_chapters(conn, &file_id, &content.chapters).await?;
+        }
         Self::file_by_id(conn, &file_id)
             .await?
             .ok_or_else(|| ApiError::not_found("file"))
-    }
-
-    /// Execute the content form declared by the plugin at acquisition.
-    async fn import_plugin_content(
-        conn: &mut DbConnection,
-        file: &FileMeta,
-        content: &SourceDeclaredContent,
-        prepared: Option<&PreparedFile>,
-    ) -> Result<FileMeta, ApiError> {
-        if file.content_mode != content.mode {
-            return Err(ApiError::bad_request("plugin content mode changed"));
-        }
-        if let Some(prepared) = prepared {
-            Self::store_parsed_file(conn, &file.id, prepared).await?;
-            return Self::file_by_id(conn, &file.id)
-                .await?
-                .ok_or_else(|| ApiError::not_found("file"));
-        }
-        let mut file = file.clone();
-        file.chapter_count = Self::upsert_chapters(conn, &file.id, &content.chapters).await?;
-        diesel::update(schema::book_files::table.find(&file.id))
-            .set(FileChapterCount {
-                chapter_count: file.chapter_count,
-            })
-            .execute(conn)
-            .await?;
-        Ok(file)
-    }
-
-    /// Create a fresh metadata entry from the parsed file, applying user
-    /// overrides on top.
-    async fn create_book(
-        conn: &mut DbConnection,
-        parsed: &mandara_formats::ParsedBook,
-        overrides: &MetadataOverrides,
-        cover_sha256: Option<&str>,
-    ) -> Result<String, ApiError> {
-        let book_id = uuid::Uuid::new_v4().simple().to_string();
-        let authors = match &overrides.authors {
-            Some(a) => Authors(a.clone()),
-            None => Authors(parsed.authors.clone()),
-        };
-        // Extended metadata: parsed (epub OPF) first, manual overrides
-        // win per-key.
-        let mut ext = parsed.ext.clone();
-        if let Some(o) = &overrides.ext {
-            ext.apply_override(o);
-        }
-        diesel::insert_into(schema::books::table)
-            .values((
-                schema::books::created_at.eq(chrono::Utc::now()),
-                schema::books::id.eq(&book_id),
-                schema::books::title.eq(overrides
-                    .title
-                    .clone()
-                    .unwrap_or_else(|| parsed.title.clone())),
-                schema::books::authors.eq(authors),
-                schema::books::description.eq(overrides
-                    .description
-                    .clone()
-                    .or_else(|| parsed.description.clone())),
-                schema::books::cover_url.eq(overrides
-                    .cover_url
-                    .clone()
-                    .or_else(|| parsed.cover_url.clone())),
-                schema::books::cover_sha256.eq(cover_sha256),
-                schema::books::cover_mime.eq(parsed.cover.as_ref().map(|c| c.mime.clone())),
-                schema::books::ext.eq(&ext),
-            ))
-            .execute(conn)
-            .await?;
-        Ok(book_id)
-    }
-
-    /// Store cover bytes on the metadata entry when it has none yet
-    /// (attach-mode uploads; creation always overwrites via INSERT).
-    async fn store_cover_if_missing(
-        conn: &mut DbConnection,
-        book_id: &str,
-        cover: &mandara_formats::CoverImage,
-        digest: &str,
-    ) -> Result<(), ApiError> {
-        diesel::update(schema::books::table.find(book_id))
-            .filter(schema::books::cover_sha256.is_null())
-            .set((
-                schema::books::cover_sha256.eq(digest),
-                schema::books::cover_mime.eq(cover.mime.clone()),
-            ))
-            .execute(conn)
-            .await?;
-        Ok(())
     }
 
     /// Replace the cover on the metadata entry without changing its source URL.
@@ -1173,10 +684,14 @@ impl<'resources> Library<'resources> {
         .await
     }
 
-    // Check the target before preparing or storing new objects for it.
     async fn ensure_book_exists(&self, id: &str) -> Result<(), ApiError> {
+        let mut conn = self.diesel_db.get().await?;
+        Self::check_book_exists(&mut conn, id).await
+    }
+
+    async fn check_book_exists(conn: &mut DbConnection, id: &str) -> Result<(), ApiError> {
         let exists = diesel::select(diesel::dsl::exists(schema::books::table.find(id)))
-            .get_result::<bool>(&mut self.diesel_db.get().await?)
+            .get_result::<bool>(conn)
             .await?;
         if !exists {
             return Err(ApiError::not_found("book"));
@@ -1185,23 +700,43 @@ impl<'resources> Library<'resources> {
     }
 
     pub async fn get_book(&self, id: &str) -> Result<Option<BookMeta>, ApiError> {
-        let row: Option<BookMeta> = schema::books::table
+        let mut conn = self.diesel_db.get().await?;
+        Self::book_by_id(&mut conn, id).await
+    }
+
+    async fn book_by_id(conn: &mut DbConnection, id: &str) -> Result<Option<BookMeta>, ApiError> {
+        Ok(schema::books::table
             .find(id)
             .select(book_columns())
-            .first(&mut self.diesel_db.get().await?)
+            .first(conn)
             .await
-            .optional()?;
-        Ok(row)
+            .optional()?)
     }
 
     pub async fn get_book_entry(&self, id: &str) -> Result<BookEntry, ApiError> {
-        let book = self
-            .get_book(id)
+        let mut conn = self.diesel_db.get().await?;
+        Self::book_entry(&mut conn, id).await
+    }
+
+    // Also used inside the import transaction, so a failed projection rolls back
+    // the write and a successful response includes every pre-existing edition.
+    async fn book_entry(conn: &mut DbConnection, id: &str) -> Result<BookEntry, ApiError> {
+        let book = Self::book_by_id(conn, id)
             .await?
             .ok_or_else(|| ApiError::not_found("book"))?;
-        let files = self.files_of_book(id).await?;
-        let series = match book.series_id.as_deref() {
-            Some(id) => self.get_series(id).await?,
+        let files = schema::book_files::table
+            .filter(schema::book_files::book_id.eq(id))
+            .order(schema::book_files::created_at.desc())
+            .select(file_columns())
+            .load(conn)
+            .await?;
+        let series = match &book.series_id {
+            Some(id) => schema::series::table
+                .find(id)
+                .select(SERIES_COLUMNS)
+                .first(conn)
+                .await
+                .optional()?,
             None => None,
         };
         Ok(BookEntry {
@@ -1268,109 +803,6 @@ impl<'resources> Library<'resources> {
                 Ok(book)
             })
             .await
-    }
-
-    async fn update_book_fields(
-        conn: &mut DbConnection,
-        id: &str,
-        title: Option<&str>,
-        description: Option<&str>,
-        authors: Option<&Vec<String>>,
-        cover_url: Option<&str>,
-        ext: Option<&BookExt>,
-    ) -> Result<(), ApiError> {
-        let authors_value = authors.map(|a| Authors(a.clone()));
-        // Existence check first: a missing book is a 404, never a DB
-        // error (the old path surfaced `diesel::result::Error::NotFound`
-        // as a 500 from the ext read).
-        let stored_ext: Option<BookExt> = schema::books::table
-            .find(id)
-            .select(schema::books::ext)
-            .first(conn)
-            .await
-            .optional()?;
-        let mut stored_ext = stored_ext.ok_or_else(|| ApiError::not_found("book"))?;
-        let ext_value = ext.map(|overrides| {
-            stored_ext.apply_override(overrides);
-            stored_ext
-        });
-        diesel::update(schema::books::table.find(id))
-            .set((
-                schema::books::title.eq(coalesce_opt_nn(title, schema::books::title)),
-                schema::books::description.eq(coalesce_opt(
-                    description.map(str::to_string),
-                    schema::books::description,
-                )),
-                schema::books::authors.eq(coalesce_opt_nn(authors_value, schema::books::authors)),
-                schema::books::cover_url.eq(coalesce_opt(
-                    cover_url.map(str::to_string),
-                    schema::books::cover_url,
-                )),
-                schema::books::ext.eq(coalesce_opt_nn(ext_value, schema::books::ext)),
-            ))
-            .execute(conn)
-            .await?;
-        Ok(())
-    }
-
-    /// Refresh only the book's recorded metadata. Attached files have their own rebuild endpoint.
-    pub async fn refresh_book(&self, book_id: &str) -> Result<BookMeta, ApiError> {
-        use schema::books;
-
-        let (source, external_id) = books::table
-            .find(book_id)
-            .select((books::meta_source, books::meta_external_id))
-            .first::<(Option<String>, Option<String>)>(&mut self.diesel_db.get().await?)
-            .await
-            .optional()?
-            .ok_or_else(|| ApiError::not_found("book"))?;
-        let (meta_src, meta_ext_id) = source
-            .zip(external_id)
-            .ok_or_else(|| ApiError::bad_request("book has no plugin metadata source"))?;
-        let entry = self.plugins().get_book(&meta_src, &meta_ext_id).await?;
-        let entry = entry.ok_or_else(|| {
-            ApiError::NotFound(format!(
-                "source `{meta_src}` no longer offers book `{meta_ext_id}`"
-            ))
-        })?;
-        let entry = SourceBook::try_from(entry)?;
-        let authors = Authors(entry.authors.clone());
-        self.diesel_db
-            .get()
-            .await?
-            .immediate_transaction::<_, ApiError, _>(async |conn| {
-                let series_id = match &entry.series {
-                    Some(series) => {
-                        Some(Self::resolve_plugin_series(conn, &meta_src, series).await?)
-                    }
-                    None => None,
-                };
-                let updated = diesel::update(schema::books::table.find(book_id))
-                    .set((
-                        schema::books::title.eq(&entry.title),
-                        schema::books::authors.eq(authors),
-                        schema::books::description.eq(&entry.description),
-                        schema::books::cover_url.eq(&entry.cover_url),
-                        // Refresh replaces the extended metadata wholesale.
-                        schema::books::ext.eq(&entry.ext),
-                        schema::books::series_id.eq(&series_id),
-                        BookVolume {
-                            volume_no: entry.volume_no,
-                        },
-                    ))
-                    .execute(conn)
-                    .await?;
-                if updated == 0 {
-                    return Err(ApiError::not_found("book"));
-                }
-                Ok(())
-            })
-            .await?;
-        info!(book = %book_id, source = %meta_src, "book metadata refreshed from its metadata source");
-
-        self.get_book(book_id)
-            .await?
-            .ok_or_else(|| ApiError::not_found("book"))
     }
 
     /// Delete a metadata entry. File deletion is deliberately a separate
@@ -1614,7 +1046,7 @@ impl<'resources> Library<'resources> {
         Ok(())
     }
 
-    /// Allocate or validate a volume under the patch writer lock.
+    /// Allocate or validate a volume under the writer lock.
     async fn resolve_volume(
         conn: &mut DbConnection,
         book_id: &str,
@@ -1668,11 +1100,6 @@ impl<'resources> Library<'resources> {
     }
 
     // ---- files -----------------------------------------------------------
-
-    pub async fn files_of_book(&self, book_id: &str) -> Result<Vec<FileMeta>, ApiError> {
-        let mut files = std::pin::pin!(self.files_of_books([book_id]));
-        Ok(files.try_next().await?.unwrap_or_default())
-    }
 
     /// Stream files grouped in input order, preserving duplicates and empty groups.
     /// Files within each group are newest first.
@@ -2022,37 +1449,32 @@ impl<'resources> Library<'resources> {
     }
 }
 
-/// Store images extracted by the file parser and resolve its chapter placeholders.
-async fn store_parsed_images(
+/// Resolve placeholders now, but publish images only with their chapter rows.
+async fn prepare_parsed_images(
     images: &DbImageStore,
     parsed: &mut mandara_formats::ParsedBook,
-) -> anyhow::Result<()> {
-    if parsed.images.is_empty() {
-        return Ok(());
-    }
-    let mut ids = Vec::with_capacity(parsed.images.len());
-    for image in &parsed.images {
-        ids.push(images.store(&image.bytes, &image.mime).await?);
-    }
-    for chapter in &mut parsed.chapters {
-        for (n, id) in ids.iter().enumerate() {
-            let placeholder = format!("src=\"image:{n}\"");
-            // width/height attributes reserve layout space before the
-            // bytes load (otherwise every image load grows the page and
-            // the reader view keeps re-anchoring while scrolling).
-            let reference = match imagesize::blob_size(&parsed.images[n].bytes) {
-                Ok(size) => format!(
-                    "src=\"/api/images/{id}\" width=\"{}\" height=\"{}\"",
-                    size.width, size.height,
-                ),
-                Err(_) => format!("src=\"/api/images/{id}\""),
-            };
+) -> anyhow::Result<Vec<PreparedImage>> {
+    let mut prepared = Vec::with_capacity(parsed.images.len());
+    for (n, image) in parsed.images.drain(..).enumerate() {
+        let image = images.prepare(&image.bytes, &image.mime).await?;
+        let placeholder = format!(r#"src="image:{n}""#);
+        // Reserve layout space before the image loads to keep reading positions stable.
+        let id = &image.id;
+        let reference = match image.dimensions {
+            Some(size) => format!(
+                r#"src="/api/images/{id}" width="{}" height="{}""#,
+                size.width, size.height,
+            ),
+            None => format!(r#"src="/api/images/{id}""#),
+        };
+        for chapter in &mut parsed.chapters {
             if chapter.content.contains(&placeholder) {
                 chapter.content = chapter.content.replace(&placeholder, &reference);
             }
         }
+        prepared.push(image);
     }
-    Ok(())
+    Ok(prepared)
 }
 
 /// One-shot upgrade migration (`--reparse-originals`, owner decision:
@@ -2098,17 +1520,23 @@ pub async fn reparse_originals(
                 continue;
             }
         };
-        if let Err(e) = store_parsed_images(images, &mut parsed).await {
-            warn!(file = %file_id, ext = %ext, error = %e, "reparse: image ingest failed");
-            failed += 1;
-            continue;
-        }
+        let prepared = match prepare_parsed_images(images, &mut parsed).await {
+            Ok(prepared) => prepared,
+            Err(e) => {
+                warn!(file = %file_id, ext = %ext, error = %e, "reparse: image ingest failed");
+                failed += 1;
+                continue;
+            }
+        };
         let toc_json = serde_json::to_string(&parsed.toc)?;
         let chapter_count =
             u32::try_from(parsed.chapters.len()).context("too many parsed chapters")?;
         db.get()
             .await?
             .immediate_transaction::<_, anyhow::Error, _>(async |conn| {
+                for image in &prepared {
+                    image.register(conn).await?;
+                }
                 Library::replace_chapter_rows(conn, &file_id, &parsed.chapters).await?;
                 diesel::update(schema::book_files::table.find(&file_id))
                     .set((

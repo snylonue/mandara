@@ -1,4 +1,4 @@
-// Reusable plugin source picker (design v2/v3, lazy catalog browsing).
+// Browse catalog metadata. Content discovery is independent of this picker.
 //
 // Interaction abstraction: a source is presented according to its
 // *interaction kind* (`sourceInteraction`, derived from the plugin's
@@ -11,16 +11,10 @@
 // The declared kind wins only when it matches this frontend's
 // capabilities-derived reality; unsupported future kinds degrade to the
 // capability default, so one new plugin cannot break the picker.
-//
-// Used by:
-//   - the unified add-book dialog (获取书籍 step, file/plugin tabs),
-//   - book detail "添加内容" (add an independent content item).
 
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { api, ApiError } from "../api";
-import { Modal } from "./Modal";
-import { ContentFilePicker } from "./ContentFilePicker";
+import { api } from "../api";
 import type { LoadedPluginInstance, PluginInstance, PluginSearchItem, PluginSearchResponse, PluginSeriesLookupResponse } from "../types";
 
 export const SEARCH_PAGE_SIZE = 10;
@@ -97,29 +91,28 @@ export async function searchSource(
   instanceId: string,
   q: string,
   offset: number,
+  signal?: AbortSignal,
 ): Promise<PluginSearchResponse> {
   const params = new URLSearchParams({
     q,
     offset: String(offset),
     limit: String(SEARCH_PAGE_SIZE),
   });
-  return api<PluginSearchResponse>(`/plugins/${instanceId}/search?${params}`);
+  return api<PluginSearchResponse>(`/plugins/${instanceId}/search?${params}`, { signal });
 }
 
 type SourceSearchProps = {
-  purpose?: "metadata" | "content";
   instances: PluginInstance[];
   filter: (i: LoadedPluginInstance) => boolean;
   pickLabel?: (item: PluginSearchItem) => string;
   disabled?: boolean;
-  onLoadingChange?: (loading: boolean) => void;
 } & ({
   target?: "book";
-  onPick: (pick: SourcePick) => Promise<void> | void;
+  onPick: (pick: SourcePick) => void;
   onClear?: () => void;
 } | {
   target: "series";
-  onPick: (pick: SeriesSourcePick) => Promise<void> | void;
+  onPick: (pick: SeriesSourcePick) => void;
   onClear: () => void;
 });
 
@@ -134,21 +127,22 @@ export function SourceSearchPane(props: SourceSearchProps) {
   const [result, setResult] = useState<PluginSearchResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
-  const [picking, setPicking] = useState<string | null>(null);
-  const [pickError, setPickError] = useState<string | null>(null);
   const [manual, setManual] = useState("");
   const [searchMode, setSearchMode] = useState(false);
   const [nextOffset, setNextOffset] = useState(0);
-  const seq = useRef(0);
-  useEffect(() => () => { ++seq.current; }, []);
-  useEffect(() => { props.onLoadingChange?.(loading || picking !== null); }, [loading, picking, props.onLoadingChange]);
+  const request = useRef<AbortController | null>(null);
+  function beginRequest() {
+    request.current?.abort();
+    request.current = new AbortController();
+    return request.current.signal;
+  }
+  useEffect(() => () => request.current?.abort(), []);
 
   const selected = options.find((i) => i.id === sel);
   const interaction = selected ? sourceInteraction(selected) : null;
   // ID lookup is primary; search is an explicit alternative when supported.
-  const contentList = props.purpose === "content" && selected?.metadata.capabilities.includes("content-list");
-  const canSearch = !contentList && (interaction?.canSearch ?? false);
-  const canManualId = !contentList && (interaction?.canManualId ?? false);
+  const canSearch = interaction?.canSearch ?? false;
+  const canManualId = interaction?.canManualId ?? false;
   const showSearch = canSearch && (searchMode || !canManualId);
   const showManualId = canManualId && !showSearch;
 
@@ -159,18 +153,18 @@ export function SourceSearchPane(props: SourceSearchProps) {
   }, [options, sel]);
 
   async function load(instanceId: string, query: string, offset: number) {
-    const mySeq = ++seq.current;
+    const signal = beginRequest();
     setLoading(true);
     setError(null);
     try {
-      const r = await searchSource(instanceId, query, offset);
-      if (seq.current === mySeq) { setResult(r); setNextOffset(offset + r.items.length); }
+      const r = await searchSource(instanceId, query, offset, signal);
+      if (!signal.aborted) { setResult(r); setNextOffset(offset + r.items.length); }
     } catch (e) {
-      if (seq.current !== mySeq) return;
+      if (signal.aborted) return;
       setError(e instanceof Error ? e.message : t("common.failed"));
       setResult(null);
     } finally {
-      if (seq.current === mySeq) setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }
 
@@ -179,10 +173,9 @@ export function SourceSearchPane(props: SourceSearchProps) {
   // clears the stale result page (old pagination does not survive a new
   // search term).
   useEffect(() => {
-    ++seq.current;
+    request.current?.abort();
     props.onClear?.();
     setNextOffset(0);
-    setPickError(null);
     if (!sel || !showSearch || !q.trim()) {
       setLoading(false);
       setResult(null);
@@ -201,49 +194,44 @@ export function SourceSearchPane(props: SourceSearchProps) {
 
   async function lookup(key: string) {
     if (!selected || props.disabled) return;
-    const mySeq = ++seq.current;
+    const signal = beginRequest();
     props.onClear?.();
     setLoading(true);
     setError(null);
     try {
       const params = new URLSearchParams({ q: key });
       if (props.target === "series") {
-        const r = await api<PluginSeriesLookupResponse>(`/plugins/${selected.id}/series?${params}`);
-        if (seq.current === mySeq) {
+        const r = await api<PluginSeriesLookupResponse>(`/plugins/${selected.id}/series?${params}`, { signal });
+        if (!signal.aborted) {
           setResult({ total: 1, items: [r.series] });
           setNextOffset(1);
-          await props.onPick({ instance: selected, item: r.series, books: r.books });
+          props.onPick({ instance: selected, item: r.series, books: r.books });
         }
       } else {
-        const r = await api<PluginSearchResponse>(`/plugins/${selected.id}/lookup?${params}`);
-        if (seq.current === mySeq) { setResult(r); setNextOffset(r.total); }
+        const r = await api<PluginSearchResponse>(`/plugins/${selected.id}/lookup?${params}`, { signal });
+        if (!signal.aborted) { setResult(r); setNextOffset(r.total); }
       }
     } catch (e) {
-      if (seq.current === mySeq) {
+      if (!signal.aborted) {
         setResult(null);
         setError(e instanceof Error ? e.message : t("common.failed"));
       }
     } finally {
-      if (seq.current === mySeq) setLoading(false);
+      if (!signal.aborted) setLoading(false);
     }
   }
 
   function pick(item: PluginSearchItem) {
     if (!selected || props.disabled) return;
-    if (props.target === "series") { if (item.kind === "series") void lookup(item.id); return; }
-    if (item.kind === "series") { void lookup(item.id); return; }
-    setPickError(null);
-    setPicking(item.id);
-    Promise.resolve(props.onPick({ instance: selected, item }))
-      .catch((e) => setPickError(e instanceof ApiError ? e.message : String(e)))
-      .finally(() => setPicking(null));
+    if (item.kind === "series") void lookup(item.id);
+    else if (props.target !== "series") props.onPick({ instance: selected, item });
   }
 
   return (
     <div className="source-search">
       <div className="row">
-        <select aria-label={t("plugin.chooseSource")} disabled={props.disabled || picking !== null} value={sel} onChange={(e) => {
-          ++seq.current; setSel(e.target.value); setManual(""); setQ(""); setSearchMode(false);
+        <select aria-label={t("plugin.chooseSource")} disabled={props.disabled} value={sel} onChange={(e) => {
+          request.current?.abort(); setSel(e.target.value); setManual(""); setQ(""); setSearchMode(false);
         }}>
           <option value="">{t("plugin.chooseSource")}</option>
           {options.map((i) => (
@@ -254,29 +242,16 @@ export function SourceSearchPane(props: SourceSearchProps) {
         </select>
       </div>
       {canSearch && canManualId && <div className="row" role="group" aria-label={t("plugin.lookupMethod")}>
-        <button type="button" disabled={props.disabled || picking !== null} aria-pressed={!showSearch} onClick={() => setSearchMode(false)}>{t("plugin.byId")}</button>
-        <button type="button" className="btn link" disabled={props.disabled || picking !== null} aria-pressed={showSearch} onClick={() => setSearchMode(true)}>{t("plugin.bySearch")}</button>
+        <button type="button" disabled={props.disabled} aria-pressed={!showSearch} onClick={() => setSearchMode(false)}>{t("plugin.byId")}</button>
+        <button type="button" className="btn link" disabled={props.disabled} aria-pressed={showSearch} onClick={() => setSearchMode(true)}>{t("plugin.bySearch")}</button>
       </div>}
       {showSearch && selected && <label className="field">
         <span>{t("plugin.bySearch")}</span>
-        <input className="search" disabled={props.disabled || picking !== null}
+        <input className="search" disabled={props.disabled}
           placeholder={props.target === "series" ? t("plugin.seriesSearchPlaceholder") : searchPlaceholder(selected, t("plugin.searchPlaceholder"))}
           value={q} onChange={(e) => setQ(e.target.value)} />
       </label>}
 
-      {contentList && selected && <ContentFilePicker
-        key={selected.id} instance={selected} disabled={props.disabled} multiple={props.target === "series"}
-        onClear={props.onClear} onLoadingChange={props.onLoadingChange}
-        onPick={(options, reference) => {
-          const books: PluginSeriesLookupResponse["books"] = options.map((option) => ({
-            kind: "book", id: option.id, title: option.title, authors: [], book_id: null,
-          }));
-          if (props.target === "series") {
-            return props.onPick({ instance: selected, item: { kind: "series", id: reference, title: reference, authors: [], book_id: null }, books });
-          }
-          return props.onPick({ instance: selected, item: books[0] });
-        }}
-      />}
       {error && <div role="alert" className="error">{error}</div>}
       {loading && <p className="hint">{t("common.loading")}</p>}
       {!loading && !error && sel && result && items.length === 0 && (
@@ -287,26 +262,26 @@ export function SourceSearchPane(props: SourceSearchProps) {
           <p className="hint">{props.target === "series" ? t("plugin.manualSeriesIdAlso") : idHint(selected, t("plugin.manualIdAlso"))}</p>
           <div className="row">
             <input
-              disabled={props.disabled || picking !== null}
+              disabled={props.disabled}
               onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && manual.trim() && !loading) { event.preventDefault(); void lookup(manual.trim()); } }}
               placeholder={props.target === "series" ? t("plugin.seriesIdPlaceholder") : idHint(selected, t("plugin.manualIdPlaceholder"))}
               value={manual}
               onChange={(e) => {
-                setManual(e.target.value);
-                ++seq.current; props.onClear?.(); setResult(null); setLoading(false);
+                setManual(e.target.value); setError(null);
+                request.current?.abort(); props.onClear?.(); setResult(null); setLoading(false);
               }}
               aria-label={t(props.target === "series" ? "plugin.seriesIdPlaceholder" : "plugin.manualIdPlaceholder")}
             />
-            <button
-                disabled={props.disabled || picking !== null || loading || !manual.trim()}
+            <button type="button"
+                disabled={props.disabled || loading || !manual.trim()}
                 onClick={() => void lookup(manual.trim())}
               >
-                {picking !== null ? t("common.loading") : t("plugin.useManualId")}
+                {t("plugin.useManualId")}
               </button>
           </div>
         </div>
       )}
-      {!contentList && !loading && !error && interaction?.kind === "none" && sel && (
+      {!loading && !error && interaction?.kind === "none" && sel && (
         <p className="hint">{t("plugin.sourcePickerUnavailable")}</p>
       )}
       <ul className="source-results">
@@ -321,19 +296,19 @@ export function SourceSearchPane(props: SourceSearchProps) {
               </div>
               {item.description && <details className="source-description"><summary>{t("plugin.viewDescription")}</summary><p className="hint">{item.description}</p></details>}
             </div>
-            <button
+            <button type="button"
               className="btn link"
-              disabled={props.disabled || picking !== null || loading}
+              disabled={props.disabled || loading}
               onClick={() => pick(item)}
             >
-              {picking === item.id ? t("common.loading") : (item.kind === "series" && props.target !== "series" ? t("plugin.browseSeries") : (pickLabel?.(item) ?? t("plugin.addToShelf")))}
+              {item.kind === "series" && props.target !== "series" ? t("plugin.browseSeries") : pickLabel?.(item) ?? t("plugin.addToShelf")}
             </button>
           </li>
         ))}
       </ul>
       {!loading && total > nextOffset && (
         <div className="row">
-          <button
+          <button type="button"
             className="btn link"
             disabled={props.disabled || sel === "" || loading}
             onClick={() => void load(sel, q, nextOffset)}
@@ -342,47 +317,7 @@ export function SourceSearchPane(props: SourceSearchProps) {
           </button>
         </div>
       )}
-      {pickError && <div className="error">{pickError}</div>}
     </div>
-  );
-}
-
-/** Modal wrapper around the pane, for one-shot pick dialogs. */
-export function SourceBrowserDialog({
-  open,
-  onClose,
-  instances,
-  filter,
-  onPick,
-  title,
-  pickLabel,
-}: {
-  open: boolean;
-  onClose: () => void;
-  instances: PluginInstance[];
-  filter: (i: LoadedPluginInstance) => boolean;
-  onPick: (pick: SourcePick) => Promise<void> | void;
-  title: string;
-  pickLabel?: (item: PluginSearchItem) => string;
-}) {
-  const [pickError, setPickError] = useState<string | null>(null);
-
-  if (!open) return null;
-  return (
-    <Modal open onClose={onClose} title={title} wide>
-      <SourceSearchPane
-        instances={instances}
-        filter={filter}
-        pickLabel={pickLabel}
-        onPick={(p) => {
-          setPickError(null);
-          Promise.resolve(onPick(p))
-            .catch((e) => setPickError(e instanceof ApiError ? e.message : String(e)))
-            .finally(() => undefined);
-        }}
-      />
-      {pickError && <div className="error">{pickError}</div>}
-    </Modal>
   );
 }
 

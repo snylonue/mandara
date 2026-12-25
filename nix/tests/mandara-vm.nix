@@ -130,12 +130,12 @@ pkgs.testers.runNixOSTest {
         content = "第一章 开端\n第一段正文\n第二章 后续\n第二段正文\n"
         encoded = base64.b64encode(content.encode()).decode()
         machine.succeed(f"echo {encoded} | base64 -d > /tmp/book.txt")
-        upload = json.loads(machine.succeed(
+        descriptor = json.dumps({"metadata": {"kind": "file"}, "edition": {}, "overrides": {"title": "测试书"}})
+        detail = json.loads(machine.succeed(
             "curl -fsS -X POST http://127.0.0.1:8080/api/books "
             f"-H 'Authorization: Bearer {token}' "
-            "-F file=@/tmp/book.txt -F title=测试书"
+            f"-F file=@/tmp/book.txt -F 'descriptor={descriptor};type=application/json'"
         ))
-        detail = upload["books"][0]
         assert detail["book"]["title"] == "测试书", detail
         assert detail["files"][0]["chapter_count"] == 2, detail
         file_id = detail["files"][0]["id"]

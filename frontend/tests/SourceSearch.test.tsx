@@ -7,7 +7,7 @@ import type { LoadedPluginInstance, PluginInstance } from "../src/types";
 
 vi.mock("../src/api", async (original) => ({ ...await original<typeof import("../src/api")>(), api: vi.fn() }));
 const source: LoadedPluginInstance = { id: "bangumi", name: "我的书目", wasm_file: "test.wasm", enabled: true,
-  metadata: { status: "loaded", name: "bangumi", capabilities: ["search", "lookup"], source_info: { kind: "", id_kind: "" } } };
+  metadata: { status: "loaded", name: "bangumi", capabilities: ["search", "lookup", "book-file", "content-list"], source_info: { kind: "", id_kind: "" } } };
 const item = { kind: "book", id: "123", title: "示例书籍", authors: ["作者"], description: "一段很长的简介", book_id: null };
 beforeEach(() => { vi.clearAllMocks(); vi.mocked(api).mockResolvedValue({ total: 1, items: [item] }); });
 function pane(instances: PluginInstance[] = [source]) {
@@ -72,6 +72,7 @@ it("clears the ID and ignores pending lookup results when switching sources", as
   fireEvent.click(screen.getByRole("button", { name: "查找" }));
   await waitFor(() => expect(resolve).toBeTypeOf("function"));
   fireEvent.change(screen.getByRole("combobox"), { target: { value: "other" } });
+  expect(vi.mocked(api).mock.calls[0][1]?.signal?.aborted).toBe(true);
   await act(async () => { resolve({ total: 1, items: [item] }); });
   expect(screen.queryByText(item.title)).toBeNull();
   expect((screen.getByLabelText("输入书籍 ID") as HTMLInputElement).value).toBe("");

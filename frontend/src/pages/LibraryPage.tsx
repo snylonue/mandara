@@ -9,7 +9,8 @@ import { useSelectedProgress } from "../readingSessions";
 import { api } from "../api";
 import { shelfBookTitle } from "../shelfTitle";
 import { groupBySeries, type ShelfItem } from "../shelfGroups";
-import { AddDialog, type AddMode } from "../components/AddDialog";
+import { AddBookDialog } from "../components/AddBookDialog";
+import { AddSeriesDialog } from "../components/AddSeriesDialog";
 import {
   ShelfBookCard,
   ShelfCardSkeleton,
@@ -97,9 +98,7 @@ export function LibraryPage() {
   const adopted = useRef(false);
   const sessions = useSelectedProgress();
   const [q, setQ] = useState("");
-  // The unified add dialog (添加书籍 / 新建系列 → 一个对话框).
-  const [addOpen, setAddOpen] = useState(false);
-  const [addMode, setAddMode] = useState<AddMode>("book");
+  const [draft, setDraft] = useState<"book" | "series" | null>(null);
   // Monotonic sequence for the search requests: only the latest response
   // lands (a slow earlier query must not clobber a newer one).
   const searchSeq = useRef(0);
@@ -200,6 +199,11 @@ export function LibraryPage() {
     );
   }, [shelf, prefs]);
 
+  function onAdded() {
+    setQ("");
+    void load("");
+  }
+
   function renderCards(list: ShelfItem[]) {
     if (prefs.view === "list") {
       return (
@@ -236,24 +240,8 @@ export function LibraryPage() {
           value={q}
           onChange={(e) => setQ(e.target.value)}
         />
-        <button
-          className="btn"
-          onClick={() => {
-            setAddMode("book");
-            setAddOpen(true);
-          }}
-        >
-          {t("library.addBook")}
-        </button>
-        <button
-          className="btn"
-          onClick={() => {
-            setAddMode("series");
-            setAddOpen(true);
-          }}
-        >
-          {t("series.create")}
-        </button>
+        <button className="btn" onClick={() => setDraft("book")}>{t("library.addBook")}</button>
+        <button className="btn" onClick={() => setDraft("series")}>{t("series.create")}</button>
       </div>
 
       <div className="shelf-bar">
@@ -332,19 +320,9 @@ export function LibraryPage() {
         </div>
       )}
 
-      <AddDialog
-        open={addOpen}
-        onClose={() => setAddOpen(false)}
-        instances={instances}
-        initialMode={addMode}
-        onAdded={() => {
-          setQ("");
-          void load("");
-        }}
-        onSeriesCreated={(s) => {
-          navigate(`/series/${s.id}`);
-        }}
-      />
+      {draft === "book" && <AddBookDialog instances={instances} onAdded={onAdded} onClose={() => setDraft(null)} />}
+      {draft === "series" && <AddSeriesDialog instances={instances} onAdded={onAdded} onClose={() => setDraft(null)}
+        onSeriesCreated={(series) => navigate(`/series/${series.id}`)} />}
     </div>
   );
 }

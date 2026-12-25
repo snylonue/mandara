@@ -212,19 +212,28 @@ pub struct ImportSeries {
     pub book_ids: Vec<String>,
 }
 
+#[derive(Serialize)]
+struct SeriesImportResult {
+    series: crate::routes::series::SeriesBrief,
+    members: Vec<crate::service::library::ImportedMember>,
+}
+
 pub async fn import_series(
     _: AuthenticatedUser,
     State(st): State<St>,
     Path(id): Path<String>,
     Json(req): Json<ImportSeries>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let series = st
+    let (series, members) = st
         .library()
         .import_plugin_series(&id, &req.series_id, &req.book_ids)
         .await?;
     Ok((
         axum::http::StatusCode::CREATED,
-        Json(crate::routes::series::SeriesBrief::from_meta(&st, series).await?),
+        Json(SeriesImportResult {
+            series: crate::routes::series::SeriesBrief::from_meta(&st, series).await?,
+            members,
+        }),
     ))
 }
 

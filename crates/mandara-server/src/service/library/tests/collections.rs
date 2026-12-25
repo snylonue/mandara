@@ -46,17 +46,11 @@ async fn metadata_only_acquisition_returns_one_book_without_a_file() {
         ..Default::default()
     };
     let outcome = library
-        .acquire_book(
-            AcquireContent::None,
-            AcquireMetadata::New {
-                overrides: &overrides,
-            },
-            "",
-        )
+        .import_book(ImportBook::Manual { fields: overrides })
         .await
         .unwrap();
     assert_eq!(outcome.book.title, "独立元数据");
-    assert!(outcome.file.is_none());
+    assert!(outcome.files.is_empty());
     assert!(outcome.series.is_none());
     let entry = library.get_book_entry(&outcome.book.id).await.unwrap();
     assert_eq!(
