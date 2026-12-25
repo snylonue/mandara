@@ -36,7 +36,9 @@ def main():
     children = []
     with tempfile.TemporaryDirectory(prefix="mandara-http-e2e-") as tmp:
         try:
-            children.append(subprocess.Popen(["python3", "scripts/mock-source.py", str(mock_port)], cwd=root, stdout=subprocess.DEVNULL))
+            mock_log = Path(tmp) / "mock.log"
+            with mock_log.open("wb") as log:
+                children.append(subprocess.Popen(["python3", "scripts/mock-source.py", str(mock_port)], cwd=root, stdout=log))
             env = os.environ | {"MANDARA_ADDR": f"127.0.0.1:{host_port}", "MANDARA_DB": f"{tmp}/library.db", "MANDARA_DATA_DIR": tmp, "MANDARA_JWT_SECRET": "isolated-e2e-secret-not-for-production", "MANDARA_PLUGINS_DIR": str(root / "plugins-built")}
             children.append(subprocess.Popen([str(root / "target/debug/mandara-server")], cwd=root, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
 
@@ -185,7 +187,13 @@ def main():
             assert plugin["format"] == "epub"
             another = attach(book_id, reader, "r-2")
             assert another["id"] != plugin["id"]
-            print("ok: upload/attach/file-mode acquisition remains supported")
+            assert attach(uploaded_id, reader, "r-2") == plugin
+            selections = [{"content_id": "r-2"}]
+            imported = import_book(reader, "r-2", selected_contents=selections)
+            assert import_book(reader, "r-2", selected_contents=selections) == imported
+            # Three distinct local targets, no extra downloads for either reuse path.
+            assert mock_log.read_text().count("GET /reader/api/books/r-2/download ") == 3
+            print("ok: file-mode imports and attachments download once per target")
         finally:
             for child in reversed(children):
                 if child.poll() is None:

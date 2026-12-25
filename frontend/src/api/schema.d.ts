@@ -365,7 +365,9 @@ export interface paths {
          *     descriptor and one file as multipart; omit edition to keep only metadata.
          *     Titles and plugin source, book and content IDs are trimmed before use.
          *     Plugin selections inherit the metadata source. A reused book and its
-         *     parent keep their saved metadata. Attach independent editions afterwards
+         *     parent keep their saved metadata. Existing plugin files are reused without
+         *     downloading their bytes again. If a reused edition disappears during the
+         *     import, retry after a 409. Attach independent editions afterwards
          *     with POST /api/books/{id}/files.
          */
         post: operations["importBook"];
@@ -462,6 +464,8 @@ export interface paths {
         /**
          * Attach one edition without modifying book metadata
          * @description Leading and trailing whitespace is removed from plugin source and content IDs.
+         *     Existing plugin files are reused without downloading their bytes again.
+         *     Retry after a 409 if a reused edition disappears during attachment.
          */
         post: operations["attachFile"];
         delete?: never;
@@ -2340,6 +2344,7 @@ export interface operations {
             400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
         };
     };
     listSeries: {

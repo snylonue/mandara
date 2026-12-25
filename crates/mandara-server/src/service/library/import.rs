@@ -135,6 +135,21 @@ impl<'a> PreparedMetadata<'a> {
         Ok((Some(series_id), BookVolume { volume_no }))
     }
 
+    /// Use the same deterministic target for file preflight and the final write.
+    async fn existing_id(&self, conn: &mut DbConnection) -> Result<Option<String>, ApiError> {
+        let Some(book) = &self.catalog else {
+            return Ok(None);
+        };
+        Ok(books::table
+            .filter(books::meta_source.eq(book.source))
+            .filter(books::meta_external_id.eq(&book.book_id))
+            .select(books::id)
+            .order((books::created_at.asc(), books::id.asc()))
+            .first(conn)
+            .await
+            .optional()?)
+    }
+
     /// Must run under BEGIN IMMEDIATE: book provenance is indexed, not unique.
     /// Check before resolving the parent so reuse cannot create a new association
     /// (or even an unused series) after a reader has edited the book.
@@ -143,20 +158,11 @@ impl<'a> PreparedMetadata<'a> {
         conn: &mut DbConnection,
         resolved_parent: Option<&SeriesMeta>,
     ) -> Result<String, ApiError> {
-        let source = self.catalog.as_ref().map(|book| book.source);
-        let external_id = self.catalog.as_ref().map(|book| book.book_id.as_str());
-        if let Some(book) = &self.catalog
-            && let Some(id) = books::table
-                .filter(books::meta_source.eq(book.source))
-                .filter(books::meta_external_id.eq(&book.book_id))
-                .select(books::id)
-                .order((books::created_at.asc(), books::id.asc()))
-                .first::<String>(conn)
-                .await
-                .optional()?
-        {
+        if let Some(id) = self.existing_id(conn).await? {
             return Ok(id);
         }
+        let source = self.catalog.as_ref().map(|book| book.source);
+        let external_id = self.catalog.as_ref().map(|book| book.book_id.as_str());
         let id = uuid::Uuid::new_v4().simple().to_string();
         let (series_id, volume) = self.assignment(conn, &id, resolved_parent).await?;
         diesel::insert_into(books::table)
@@ -243,12 +249,20 @@ impl Library<'_> {
                     })?;
                 let metadata =
                     PreparedMetadata::plugin(source, SourceBook::try_from(book)?, overrides)?;
+                let target = if selected_contents.is_empty() {
+                    None
+                } else {
+                    let mut conn = self.diesel_db.get().await?;
+                    metadata.existing_id(&mut conn).await?
+                };
                 let mut seen = HashSet::new();
                 for SelectedContent { content_id, label } in selected_contents {
                     let declaration = self.declare_content(source, content_id.as_str()).await?;
                     // Validate every supplied ID, but prepare a canonical file only once.
                     if seen.insert(declaration.id.clone()) {
-                        let content = self.prepare_plugin_content(source, declaration).await?;
+                        let content = self
+                            .prepare_plugin_content(target.as_deref(), source, declaration)
+                            .await?;
                         editions.push(PreparedEdition { label, content });
                     }
                 }
@@ -271,10 +285,23 @@ impl Library<'_> {
 
     async fn prepare_plugin_content<'a>(
         &self,
+        book_id: Option<&str>,
         source: &'a str,
         declaration: SourceDeclaredContent,
     ) -> Result<PreparedContent<'a>, ApiError> {
-        let file = if declaration.mode.has_file() {
+        // This read only decides whether to fetch bytes. The writer rechecks
+        // the canonical identity and mode against the final local target.
+        let needs_download = match (declaration.mode, book_id) {
+            (ContentMode::Chapters, _) => false,
+            (ContentMode::File, None) => true,
+            (ContentMode::File, Some(id)) => {
+                let mut conn = self.diesel_db.get().await?;
+                Self::plugin_file(&mut conn, source, &declaration.id, id)
+                    .await?
+                    .is_none()
+            }
+        };
+        let file = if needs_download {
             let file = self
                 .plugins()
                 .get_book_file(source, &declaration.id)
@@ -334,7 +361,8 @@ impl Library<'_> {
             AttachContent::Plugin { source, content_id } => {
                 let source = source.as_str();
                 let declaration = self.declare_content(source, content_id.as_str()).await?;
-                self.prepare_plugin_content(source, declaration).await?
+                self.prepare_plugin_content(Some(book_id), source, declaration)
+                    .await?
             }
         };
         let file = self

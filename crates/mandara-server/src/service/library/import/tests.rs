@@ -304,6 +304,56 @@ async fn failed_edition_rolls_back_its_parent_then_retry_downloads_every_selecte
     );
 }
 
+/// Hello cannot serve files. A seeded edition must remain reusable without a
+/// download, but deleting it before commit must not create a placeholder.
+#[tokio::test]
+async fn file_reuse_skips_provider_bytes_and_rechecks_under_the_writer_lock() {
+    let (resources, fixture, _dir) = download_fixture().await;
+    let library = resources.library();
+    let declaration = || SourceDeclaredContent {
+        id: "saved-file".into(),
+        mode: ContentMode::File,
+        chapters: vec![],
+    };
+    let bytes = library
+        .prepare_file("第一章 开始\n正文".as_bytes(), "示例.txt")
+        .await
+        .unwrap();
+    let saved = Library::attach_plugin_file(
+        &mut library.diesel_db.get().await.unwrap(),
+        "fixture",
+        &declaration(),
+        Some(&bytes),
+        &fixture.book_id,
+        "原版",
+    )
+    .await
+    .unwrap();
+    let content = library
+        .prepare_plugin_content(Some(&fixture.book_id), "fixture", declaration())
+        .await
+        .unwrap();
+    let attach = async || {
+        library
+            .diesel_db
+            .get()
+            .await?
+            .immediate_transaction(async |conn| {
+                Library::attach_prepared(conn, &fixture.book_id, &content, "另一个标签").await
+            })
+            .await
+    };
+    let reused = attach().await.unwrap();
+    assert_eq!(reused.id, saved.id);
+    assert_eq!(reused.label, "原版");
+
+    library.delete_file(&saved.id).await.unwrap();
+    assert!(matches!(attach().await, Err(ApiError::Conflict(_))));
+    let entry = library.get_book_entry(&fixture.book_id).await.unwrap();
+    assert_eq!(entry.files.len(), 1);
+    assert_eq!(entry.files[0].id, fixture.id);
+}
+
 #[tokio::test]
 async fn file_metadata_alone_does_not_retain_the_original_or_chapters() {
     use crate::service::blobs::sha256_digest;

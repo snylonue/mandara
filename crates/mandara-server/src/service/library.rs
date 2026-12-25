@@ -508,6 +508,13 @@ impl<'resources> Library<'resources> {
             }
             return Ok(file);
         }
+        // A preflight hit may have disappeared. Never create an empty file or
+        // fetch from a provider while holding the SQLite writer lock.
+        if content.mode.has_file() && prepared.is_none() {
+            return Err(ApiError::Conflict(
+                "edition removed during import; retry".into(),
+            ));
+        }
         let file_id = uuid::Uuid::new_v4().simple().to_string();
         let chapter_count =
             u32::try_from(content.chapters.len()).context("too many declared chapters")?;
