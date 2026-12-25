@@ -119,6 +119,36 @@ fn fallback_marks_download_only_resolved_images() {
     );
 }
 
+#[test]
+fn skipped_illustration_only_volume_keeps_its_identity_but_is_unavailable() {
+    let volumes = parse_toc(
+        r#"<td class="vcss">第一卷</td>
+        <td class="ccss"><a href="reader.php?aid=1&amp;cid=1">插图</a></td>
+        <td class="vcss">第二卷</td>
+        <td class="ccss"><a href="reader.php?aid=1&amp;cid=3">正文</a></td>"#,
+    )
+    .unwrap();
+    let mut toc = TocInfo {
+        order: build_order(&volumes, Placement::Skip),
+        volumes,
+    };
+    let options: Vec<_> = toc
+        .volume_options("1", None)
+        .map(|(_, option)| option)
+        .collect();
+    assert_eq!(options.len(), 2);
+    assert!(!options[0].available);
+    assert!(options[1].available);
+    assert_eq!(options[1].id, "wenku8:volume:1:3");
+    assert_eq!(toc.volume_options("1", Some(9)).count(), 0);
+    toc.order = build_order(&toc.volumes, Placement::End);
+    let mut selected = toc.volume_options("1", Some(1));
+    let (_, first) = selected.next().unwrap();
+    assert_eq!(first.id, options[0].id);
+    assert!(first.available);
+    assert!(selected.next().is_none());
+}
+
 /// Moving or skipping illustration chapters affects only their own volume's chapter count.
 #[test]
 fn parses_volume_titles_and_counts() {
@@ -132,16 +162,7 @@ fn parses_volume_titles_and_counts() {
     assert_eq!(vols.len(), 2);
     assert_eq!(vols[0].title, "第一卷 相遇");
     assert_eq!(vols[1].title, "第二卷 觉醒");
-    let options = |selected| {
-        vols.iter()
-            .filter_map(|v| volume_option("1", v, selected))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(options(None).len(), 2);
-    let second = options(Some(3));
-    assert_eq!(second.len(), 1);
-    assert_eq!(second[0].id, "wenku8:volume:1:3");
-    assert!(options(Some(9)).is_empty());
+
     // Per-volume counts under the default `end` placement (插图
     // stays in its volume, at the end).
     let order = build_order(&vols, Placement::End);

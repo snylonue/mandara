@@ -11,6 +11,18 @@ impl PluginService<'_> {
     }
 }
 
+#[test]
+fn declarations_require_an_identity_and_a_directory_only_for_chapter_mode() {
+    let empty = |id: &str, mode| SourceDeclaredContent {
+        id: id.into(),
+        mode,
+        chapters: vec![],
+    };
+    assert!(validate_declaration(empty(" \t", ContentMode::File)).is_err());
+    assert!(validate_declaration(empty("volume", ContentMode::Chapters)).is_err());
+    assert!(validate_declaration(empty("volume", ContentMode::File)).is_ok());
+}
+
 fn book() -> BookEntry {
     BookEntry {
         id: "external".into(),

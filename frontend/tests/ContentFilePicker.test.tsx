@@ -118,16 +118,20 @@ it("matches listed files to local volumes without exposing internal IDs", async 
   expect(screen.queryByText("内容 ID")).toBeNull();
 });
 
-// Series matching should list every eligible upload without acquiring a new catalog entry.
-it("offers all available files for explicit series matching without metadata import", async () => {
+it("skips unavailable volumes without shifting later matches or previewing skipped IDs", async () => {
   const user = userEvent.setup();
-  const onPick = vi.fn();
-  render(<ContentFilePicker instance={source} multiple onPick={onPick} />);
-  await user.type(screen.getByLabelText("书籍 ID"), "series");
-  await user.click(screen.getByRole("button", { name: "列出文件" }));
+  const onChange = vi.fn();
+  vi.mocked(api).mockResolvedValueOnce([{ ...options[0], available: false }, options[1]]);
+  render(<SeriesContentMatch targets={[{ id: "one", title: "第一卷" }, { id: "two", title: "第二卷" }]}
+    selectedIds={["one", "two"]} instances={[source]} disabled={false} completedIds={[]} failures={{}} onChange={onChange} />);
+  await user.selectOptions(screen.getAllByRole("combobox")[0], source.id);
+  await user.type(screen.getByLabelText("书籍 ID"), "series{Enter}");
   await user.click(await screen.findByRole("button", { name: "使用这些文件并匹配卷册" }));
-  expect(onPick).toHaveBeenCalledWith(options.slice(0, 2), "series");
-  expect(api).toHaveBeenCalledOnce();
+  await waitFor(() => expect(onChange).toHaveBeenLastCalledWith({ ready: true, assignments: [
+    expect.objectContaining({ targetId: "one", content: null }),
+    expect.objectContaining({ targetId: "two", content: expect.objectContaining({ id: "canonical:" + options[1].id }) }),
+  ] }));
+  expect(api).toHaveBeenCalledTimes(2);
 });
 
 // For missing, forbidden and upstream failures, show the server message and repeat the original query.

@@ -27,7 +27,7 @@ type BrowserProps = SourceProps & ((ContentSelection & { series?: false }) | {
   series: true;
   onClear: () => void;
   onLoadingChange: (loading: boolean) => void;
-  onPick: (source: string, items: Pick<PluginContentOption, "id" | "title">[], reference?: string) => void;
+  onPick: (source: string, items: PluginContentOption[], reference?: string) => void;
 });
 
 /** Series picks are *candidates*: the matcher previews them before submission. */
@@ -73,7 +73,7 @@ export function PluginContentBrowser(props: BrowserProps) {
       <p className="hint">{t("plugin.directSeriesContentHint")}</p>
       <button type="button" disabled={props.disabled || !id} onClick={() => {
         const ids = input.split("\n").map((line) => line.trim()).filter(Boolean);
-        props.onPick(source, ids.map((id) => ({ id, title: id })));
+        props.onPick(source, ids.map((id) => ({ id, title: id, available: true })));
       }}>{t("library.useAsSeriesContentSource")}</button>
     </div>;
     return <div className="field">

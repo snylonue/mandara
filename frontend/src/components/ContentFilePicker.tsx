@@ -64,7 +64,6 @@ export function ContentFilePicker(props: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [instance.id, fixed]);
 
-  const available = (items ?? []).filter((item) => item.available);
   return <div className="content-file-picker">
     {fixed !== undefined ? <p className="hint">{t("library.sourceContentHint")}</p> : <>
       <p className="hint">{instance.metadata.source_info.id_hint?.trim() || t("plugin.contentBookHint")}</p>
@@ -88,8 +87,8 @@ export function ContentFilePicker(props: Props) {
       <button type="button" disabled={disabled || loading} onClick={() => void load()}>{t("common.retry")}</button>
     </div>}
     {items?.length === 0 && <p className="hint">{t("plugin.noContentFiles")}</p>}
-    {props.multiple && available.length > 0 && <button type="button" disabled={disabled}
-      onClick={() => props.onPick(available, reference)}>{t("plugin.useContentFiles")}</button>}
+    {props.multiple && items?.some((item) => item.available) && <button type="button" disabled={disabled}
+      onClick={() => props.onPick(items, reference)}>{t("plugin.useContentFiles")}</button>}
     <ul className="source-results">
       {(items ?? []).map((item) => <li key={item.id} className="source-result">
         <div><span className="strong">{item.title}</span>

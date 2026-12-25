@@ -1172,8 +1172,8 @@ impl<'resources> Library<'resources> {
                     .get_content(&file.source, &file.external_id, false)
                     .await?
                     .ok_or_else(|| ApiError::not_found("content"))?;
-                if content.chapters.is_empty() {
-                    return Err(ApiError::bad_request("empty chapter directory"));
+                if content.mode != ContentMode::Chapters {
+                    return Err(ApiError::bad_request("plugin content mode changed"));
                 }
                 DownloadSource::Chapters(content.chapters)
             }

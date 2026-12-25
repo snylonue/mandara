@@ -965,21 +965,39 @@ fn parse_volume_id(id: &str) -> Option<(String, u32)> {
     Some((book, anchor))
 }
 
-// Only a series reference may enumerate sibling volumes.
-fn volume_option(book: &str, volume: &Volume, selected: Option<u32>) -> Option<ContentOption> {
-    let anchor = volume_anchor(volume)?;
-    if selected.is_some_and(|id| id != anchor) {
-        return None;
+impl TocInfo {
+    // Identity comes from the raw TOC, availability from the configured reading order.
+    fn volume_options<'a>(
+        &'a self,
+        book: &'a str,
+        selected: Option<u32>,
+    ) -> impl Iterator<Item = (&'a Volume, ContentOption)> {
+        let mut available = vec![false; self.volumes.len()];
+        for chapter in &self.order {
+            available[chapter.volume] = true;
+        }
+        self.volumes
+            .iter()
+            .zip(available)
+            .filter_map(move |(volume, available)| {
+                let anchor = volume_anchor(volume)?;
+                if selected.is_some_and(|id| id != anchor) {
+                    return None;
+                }
+                Some((
+                    volume,
+                    ContentOption {
+                        id: format!("wenku8:volume:{book}:{anchor}"),
+                        title: if volume.title.is_empty() {
+                            format!("第{}卷", volume.vol_no)
+                        } else {
+                            volume.title.clone()
+                        },
+                        available,
+                    },
+                ))
+            })
     }
-    Some(ContentOption {
-        id: format!("wenku8:volume:{book}:{anchor}"),
-        title: if volume.title.is_empty() {
-            format!("第{}卷", volume.vol_no)
-        } else {
-            volume.title.clone()
-        },
-        available: true,
-    })
 }
 
 struct Wenku8Plugin;
@@ -1097,20 +1115,16 @@ impl Guest for Wenku8Plugin {
         };
         let toc = fetch_toc(&config, &book)?;
         let books = toc
-            .volumes
-            .iter()
-            .filter_map(|volume| {
-                let option = volume_option(&book, volume, None)?;
-                Some(BookEntry {
-                    id: option.id,
-                    title: option.title,
-                    authors: series.authors.clone(),
-                    description: series.description.clone(),
-                    cover_url: series.cover_url.clone(),
-                    extra: None,
-                    series: Some(series.clone()),
-                    volume_no: volume.vol_no as u32,
-                })
+            .volume_options(&book, None)
+            .map(|(volume, option)| BookEntry {
+                id: option.id,
+                title: option.title,
+                authors: series.authors.clone(),
+                description: series.description.clone(),
+                cover_url: series.cover_url.clone(),
+                extra: None,
+                series: Some(series.clone()),
+                volume_no: volume.vol_no as u32,
             })
             .collect();
         Some(SeriesResult { series, books })
@@ -1140,9 +1154,8 @@ impl Guest for Wenku8Plugin {
         };
         let toc = fetch_toc(&config, &book)?;
         Some(
-            toc.volumes
-                .iter()
-                .filter_map(|v| volume_option(&book, v, selected))
+            toc.volume_options(&book, selected)
+                .map(|(_, option)| option)
                 .collect(),
         )
     }

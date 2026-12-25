@@ -263,18 +263,10 @@ impl Library<'_> {
         source: &str,
         content_id: &str,
     ) -> Result<SourceDeclaredContent, ApiError> {
-        let content = self
-            .plugins()
+        self.plugins()
             .get_content(source, content_id, true)
             .await?
-            .ok_or_else(|| ApiError::not_found("content"))?;
-        if content.id.trim().is_empty() {
-            return Err(ApiError::bad_request("empty canonical content ID"));
-        }
-        if content.mode == ContentMode::Chapters && content.chapters.is_empty() {
-            return Err(ApiError::bad_request("empty chapter directory"));
-        }
-        Ok(content)
+            .ok_or_else(|| ApiError::not_found("content"))
     }
 
     async fn prepare_plugin_content<'a>(

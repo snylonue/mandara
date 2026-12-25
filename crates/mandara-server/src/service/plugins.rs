@@ -20,6 +20,7 @@ use std::sync::Arc;
 use futures_util::{StreamExt as _, stream};
 use serde::Serialize;
 
+use mandara_core::model::ContentMode;
 use mandara_core::source::{
     SourceBook, SourceBookFile, SourceChapter, SourceDeclaredContent, SourceSeries,
 };
@@ -677,11 +678,12 @@ impl PluginService<'_> {
         require_enabled: bool,
     ) -> Result<Option<SourceDeclaredContent>, ApiError> {
         let instance = self.instance_for_call(id, require_enabled).await?;
-        Ok(self
-            .registry
+        self.registry
             .runtime
             .get_content(&instance, content_id)
-            .await?)
+            .await?
+            .map(validate_declaration)
+            .transpose()
     }
 
     /// Execute the plugin's file provider without host-owned fallback policy.
@@ -697,6 +699,17 @@ impl PluginService<'_> {
             .get_book_file(&instance, book_id)
             .await?)
     }
+}
+
+/// Previews and imports must agree on what constitutes a usable declaration.
+fn validate_declaration(content: SourceDeclaredContent) -> Result<SourceDeclaredContent, ApiError> {
+    if content.id.trim().is_empty() {
+        return Err(ApiError::bad_request("empty canonical content ID"));
+    }
+    if content.mode == ContentMode::Chapters && content.chapters.is_empty() {
+        return Err(ApiError::bad_request("empty chapter directory"));
+    }
+    Ok(content)
 }
 
 impl From<ConfigErrors> for ApiError {

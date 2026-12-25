@@ -16,6 +16,7 @@ export type SeriesContentAssignment = {
 export type SeriesContentPlan = { ready: boolean; assignments: SeriesContentAssignment[] };
 type Candidate = {
   key: string;
+  position: number;
   title: string;
   file?: File;
   source?: string;
@@ -98,7 +99,9 @@ export function SeriesContentMatch({ targets, selectedIds, instances, disabled, 
       ? { ...candidate, ...value } : candidate));
   }, []);
   function matchInOrder(items: Candidate[]) {
-    return Object.fromEntries(targets.map((book, index) => [book.id, items[index]?.key ?? ""]));
+    // Unavailable volumes leave holes; later candidates must not shift up.
+    const byPosition = new Map(items.map((item) => [item.position, item.key]));
+    return Object.fromEntries(targets.map((book, index) => [book.id, byPosition.get(index) ?? ""]));
   }
   function chooseCandidates(items: Candidate[], title: string) {
     setCandidates(items);
@@ -106,13 +109,13 @@ export function SeriesContentMatch({ targets, selectedIds, instances, disabled, 
     setContentTitle(title);
   }
   function clear() { chooseCandidates([], ""); }
-  function choosePlugin(source: string, options: Pick<PluginContentOption, "id" | "title">[], reference?: string) {
+  function choosePlugin(source: string, options: PluginContentOption[], reference?: string) {
     const revision = ++nextPick.current;
-    const items = options.map(({ id, title }, index) => ({
-      key: reference === undefined ? "direct:" + index : source + ":" + id,
-      title, source, candidateId: id, contentOption: reference !== undefined,
+    const items = options.flatMap(({ id, title, available }, position) => available ? [{
+      key: reference === undefined ? "direct:" + position : source + ":" + id,
+      position, title, source, candidateId: id, contentOption: reference !== undefined,
       revision, preview: null, loading: true, error: null,
-    }));
+    }] : []);
     chooseCandidates(items, reference ?? "");
   }
   function changeMatch(targetId: string, key: string) {
@@ -162,7 +165,7 @@ export function SeriesContentMatch({ targets, selectedIds, instances, disabled, 
           <span>{t("library.pickFile")}</span>
           <input type="file" accept=".epub,.txt,.text" multiple hidden aria-label={t("library.seriesContentFiles")}
             onChange={(event) => {
-              const items = Array.from(event.target.files ?? []).map((file) => ({ key: "file:" + nextFile.current++, title: file.name,
+              const items = Array.from(event.target.files ?? []).map((file, position) => ({ position, key: "file:" + nextFile.current++, title: file.name,
                 file, candidateId: "", preview: null, loading: false, error: null }));
               chooseCandidates(items, ""); event.target.value = "";
             }} />
@@ -192,7 +195,7 @@ export function SeriesContentMatch({ targets, selectedIds, instances, disabled, 
                 <span className="strong">{book.title}</span><span className="hint">{book.id}</span>
                 <select aria-label={t("library.seriesMatchFor", { title: book.title })} value={matches[book.id] ?? ""} onChange={(event) => changeMatch(book.id, event.target.value)}>
                   <option value="">{skipLabel ?? t("library.seriesNoContent")}</option>
-                  {candidates.map((item, index) => <option key={item.key} value={item.key}>{index + 1}. {item.title}</option>)}
+                  {candidates.map((item) => <option key={item.key} value={item.key}>{item.position + 1}. {item.title}</option>)}
                 </select>
               </label>
               {candidate && <>
