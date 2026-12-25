@@ -5,14 +5,14 @@ use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::IntoResponse;
+use mandara_core::NonBlankString;
 use serde::Deserialize;
 
 use crate::error::ApiError;
 use crate::extractors::{AuthenticatedUser, BookUpload, CoverUpload};
 use crate::routes::{ListParams, St};
 use crate::service::library::{
-    AttachContent, BookFields, ImportBook, MetadataOverrides, PatchBook, SelectedContent,
-    nonblank_id, present,
+    AttachContent, BookFields, ImportBook, MetadataOverrides, PatchBook, SelectedContent, present,
 };
 
 // GET /api/books -----------------------------------------------------------
@@ -37,10 +37,8 @@ pub async fn list_books(
 enum Metadata {
     Manual(BookFields),
     Plugin {
-        #[serde(deserialize_with = "nonblank_id")]
-        source: String,
-        #[serde(deserialize_with = "nonblank_id")]
-        book_id: String,
+        source: NonBlankString,
+        book_id: NonBlankString,
     },
 }
 
@@ -126,10 +124,8 @@ pub async fn import_book(
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PluginContent {
-    #[serde(deserialize_with = "nonblank_id")]
-    source: String,
-    #[serde(deserialize_with = "nonblank_id")]
-    content_id: String,
+    source: NonBlankString,
+    content_id: NonBlankString,
 }
 
 #[derive(Deserialize)]

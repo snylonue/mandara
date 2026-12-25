@@ -3,9 +3,6 @@
 
 use super::*;
 use crate::schema::{books, series};
-use diesel::serialize::{Output, ToSql};
-use diesel::sql_types::Text;
-use diesel::sqlite::Sqlite;
 
 #[cfg(test)]
 mod tests;
@@ -42,38 +39,13 @@ struct CatalogBook<'a> {
     volume_no: u32,
 }
 
-/// A title is normalized when it enters a manual book or an override, not at write time.
-#[derive(Debug, serde::Deserialize, diesel::AsExpression)]
-#[serde(try_from = "String")]
-#[diesel(sql_type = Text)]
-pub struct BookTitle(String);
-
-impl TryFrom<String> for BookTitle {
-    type Error = &'static str;
-
-    fn try_from(value: String) -> Result<Self, Self::Error> {
-        let title = value.trim();
-        if title.is_empty() {
-            return Err("a book needs a title");
-        }
-        Ok(Self(title.to_owned()))
-    }
-}
-
-impl ToSql<Text, Sqlite> for BookTitle {
-    fn to_sql<'b>(&'b self, out: &mut Output<'b, '_, Sqlite>) -> diesel::serialize::Result {
-        out.set_value(self.0.as_str());
-        Ok(diesel::serialize::IsNull::No)
-    }
-}
-
 /// Complete manual or resolved metadata. Refresh replaces these fields wholesale,
 /// including nullable fields, but never local cover bytes or provenance.
 #[derive(serde::Deserialize, diesel::Insertable, diesel::AsChangeset)]
 #[serde(deny_unknown_fields)]
 #[diesel(table_name = books, treat_none_as_null = true)]
 pub struct BookFields {
-    title: BookTitle,
+    title: NonBlankString,
     #[serde(default)]
     authors: Authors,
     #[serde(default, deserialize_with = "present")]
@@ -96,13 +68,13 @@ impl BookFields {
         // A valid override can supply a missing source title.
         let title = match overrides.title {
             Some(title) => title,
-            None => BookTitle::try_from(title).map_err(ApiError::bad_request)?,
+            None => NonBlankString::try_from(title).map_err(ApiError::invalid_input)?,
         };
         if let Some(fields) = overrides.ext {
             ext.apply_override(&fields);
         }
         Ok(Self {
-            title,
+            title: title.trimmed(),
             authors: Authors(overrides.authors.unwrap_or(authors)),
             description: overrides.description.or(description),
             cover_url: overrides.cover_url.or(cover_url),
@@ -213,7 +185,10 @@ impl Library<'_> {
         let mut editions = Vec::new();
         let metadata = match request {
             ImportBook::Manual(fields) => PreparedMetadata {
-                fields,
+                fields: BookFields {
+                    title: fields.title.trimmed(),
+                    ..fields
+                },
                 cover: None,
                 catalog: None,
             },
@@ -260,6 +235,8 @@ impl Library<'_> {
                 overrides,
                 selected_contents,
             } => {
+                let source = source.as_str();
+                let book_id = book_id.as_str();
                 let book = self
                     .plugins()
                     .get_book(source, book_id)
@@ -271,7 +248,7 @@ impl Library<'_> {
                     PreparedMetadata::plugin(source, SourceBook::try_from(book)?, overrides)?;
                 let mut seen = HashSet::new();
                 for SelectedContent { content_id, label } in selected_contents {
-                    let declaration = self.declare_content(source, &content_id).await?;
+                    let declaration = self.declare_content(source, content_id.as_str()).await?;
                     // Validate every supplied ID, but prepare a canonical file only once.
                     if seen.insert(declaration.id.clone()) {
                         let content = self.prepare_plugin_content(source, declaration).await?;
@@ -366,7 +343,8 @@ impl Library<'_> {
                 PreparedContent::Upload(self.prepare_file(bytes, filename).await?)
             }
             AttachContent::Plugin { source, content_id } => {
-                let declaration = self.declare_content(source, content_id).await?;
+                let source = source.as_str();
+                let declaration = self.declare_content(source, content_id.as_str()).await?;
                 self.prepare_plugin_content(source, declaration).await?
             }
         };

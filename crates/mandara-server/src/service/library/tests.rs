@@ -82,10 +82,10 @@ pub(super) async fn download_fixture() -> (Arc<TestLibrary>, FileMeta, tempfile:
         .unwrap();
     let book = library
         .import_book(ImportBook::Plugin {
-            source: "fixture",
-            book_id: "hello-1",
+            source: &"fixture".parse().unwrap(),
+            book_id: &"hello-1".parse().unwrap(),
             overrides: MetadataOverrides {
-                title: Some("示例".to_owned().try_into().unwrap()),
+                title: Some("示例".parse().unwrap()),
                 ..Default::default()
             },
             selected_contents: vec![],
@@ -163,8 +163,8 @@ async fn content_attachment_does_not_require_book_metadata_from_its_provider() {
         .attach_content(
             &fixture.book_id,
             AttachContent::Plugin {
-                source: "fixture",
-                content_id: "hello-content-2",
+                source: &"fixture".parse().unwrap(),
+                content_id: &"hello-content-2".parse().unwrap(),
             },
             "正文",
         )

@@ -38,6 +38,8 @@ impl std::ops::Deref for Authors {
 /// Invalid textual representations of domain values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum ModelError {
+    #[error("string must not be blank")]
+    BlankString,
     #[error("unknown role")]
     Role,
     #[error("unknown file format")]
@@ -48,6 +50,47 @@ pub enum ModelError {
     ShareKind,
     #[error("invalid SHA-256 digest")]
     Sha256Digest,
+}
+
+/// Contains at least one non-whitespace character. Preserve the original text
+/// for opaque identifiers; callers can opt into trimming display text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, diesel::AsExpression)]
+#[serde(try_from = "String")]
+#[diesel(sql_type = diesel::sql_types::Text)]
+pub struct NonBlankString(String);
+
+impl NonBlankString {
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn trimmed(self) -> Self {
+        let trimmed = self.0.trim();
+        if trimmed.len() == self.0.len() {
+            self
+        } else {
+            Self(trimmed.to_owned())
+        }
+    }
+}
+
+impl TryFrom<String> for NonBlankString {
+    type Error = ModelError;
+
+    fn try_from(value: String) -> Result<Self, Self::Error> {
+        if value.trim().is_empty() {
+            return Err(ModelError::BlankString);
+        }
+        Ok(Self(value))
+    }
+}
+
+impl std::str::FromStr for NonBlankString {
+    type Err = ModelError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        Self::try_from(value.to_owned())
+    }
 }
 
 /// User role. Administrators can manage every book and every file.

@@ -23,7 +23,7 @@ fn manual_fields_require_a_title_and_overrides_can_supply_one() {
     assert!(resolve(MetadataOverrides::default()).is_err());
     let overrides = from_value(json!({"title":"  补充书名  "})).unwrap();
     let fields = resolve(overrides).unwrap();
-    assert_eq!(fields.title.0, "补充书名");
+    assert_eq!(fields.title.as_str(), "补充书名");
     assert_eq!(fields.authors.0, ["原作者"]);
 }
 
@@ -200,23 +200,22 @@ async fn conflicting_volumes_roll_back_the_parent_and_earlier_members() {
     assert!(library.list_series().await.unwrap().is_empty());
 }
 
-fn selected_editions() -> ImportBook<'static> {
-    ImportBook::Plugin {
-        source: "fixture",
-        book_id: "hello-2",
+#[tokio::test]
+async fn failed_edition_rolls_back_its_parent_then_retry_downloads_every_selected_edition() {
+    let source = "fixture".parse().unwrap();
+    let book_id = "hello-2".parse().unwrap();
+    let selected_editions = || ImportBook::Plugin {
+        source: &source,
+        book_id: &book_id,
         overrides: MetadataOverrides::default(),
         selected_contents: ["hello-1", "hello-content-2", "hello-content-1"]
             .into_iter()
             .map(|content_id| SelectedContent {
-                content_id: content_id.into(),
+                content_id: content_id.parse().unwrap(),
                 label: format!("  {content_id}  "),
             })
             .collect(),
-    }
-}
-
-#[tokio::test]
-async fn failed_edition_rolls_back_its_parent_then_retry_downloads_every_selected_edition() {
+    };
     let (resources, untouched, _dir) = download_fixture().await;
     let library = resources.library();
     let mut import = library.prepare_import(selected_editions()).await.unwrap();
@@ -290,8 +289,8 @@ async fn failed_edition_rolls_back_its_parent_then_retry_downloads_every_selecte
         .attach_content(
             &entry.book.id,
             AttachContent::Plugin {
-                source: "fixture",
-                content_id: "hello-2",
+                source: &source,
+                content_id: &"hello-2".parse().unwrap(),
             },
             "修改标签",
         )

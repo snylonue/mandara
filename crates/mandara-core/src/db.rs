@@ -1,4 +1,4 @@
-//! SQLite JSON codecs shared by domain values.
+//! SQLite codecs shared by domain values.
 
 use diesel::deserialize::{self, FromSql};
 use diesel::serialize::{self, IsNull, Output, ToSql};
@@ -6,7 +6,14 @@ use diesel::sql_types::Text;
 use diesel::sqlite::{Sqlite, SqliteValue};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{Authors, BookExt, SeriesExt};
+use crate::{Authors, BookExt, NonBlankString, SeriesExt};
+
+impl ToSql<Text, Sqlite> for NonBlankString {
+    fn to_sql<'b>(&'b self, out: &mut Output<'b, '_, Sqlite>) -> serialize::Result {
+        out.set_value(self.as_str());
+        Ok(IsNull::No)
+    }
+}
 
 fn read_json<T: DeserializeOwned>(value: SqliteValue<'_, '_, '_>) -> deserialize::Result<T> {
     let text = <String as FromSql<Text, Sqlite>>::from_sql(value)?;

@@ -19,8 +19,8 @@ use futures_util::{Stream, StreamExt as _, TryStreamExt as _, stream};
 use tracing::{info, warn};
 
 use mandara_core::model::{
-    Authors, BookMeta, Chapter, ChapterMeta, ContentMode, FileFormat, FileMeta, OriginalInfo,
-    SeriesMeta, TocNode,
+    Authors, BookMeta, Chapter, ChapterMeta, ContentMode, FileFormat, FileMeta, NonBlankString,
+    OriginalInfo, SeriesMeta, TocNode,
 };
 use mandara_core::source::{
     SourceBook, SourceBookFile, SourceDeclaredChapter, SourceDeclaredContent, SourceSeries,
@@ -76,7 +76,7 @@ use crate::service::plugins::{
 use crate::writes::{BookVolume, ChapterIndex, FileChapterCount, SessionCoordinates};
 
 mod import;
-pub use import::{BookFields, BookTitle};
+pub use import::BookFields;
 
 /// Only editions selected from the metadata source belong to an import.
 pub enum ImportBook<'a> {
@@ -88,8 +88,8 @@ pub enum ImportBook<'a> {
         edition: Option<String>,
     },
     Plugin {
-        source: &'a str,
-        book_id: &'a str,
+        source: &'a NonBlankString,
+        book_id: &'a NonBlankString,
         overrides: MetadataOverrides,
         selected_contents: Vec<SelectedContent>,
     },
@@ -98,8 +98,7 @@ pub enum ImportBook<'a> {
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SelectedContent {
-    #[serde(deserialize_with = "nonblank_id")]
-    pub content_id: String,
+    pub content_id: NonBlankString,
     #[serde(default)]
     pub label: String,
 }
@@ -111,8 +110,8 @@ pub enum AttachContent<'a> {
         filename: &'a str,
     },
     Plugin {
-        source: &'a str,
-        content_id: &'a str,
+        source: &'a NonBlankString,
+        content_id: &'a NonBlankString,
     },
 }
 
@@ -129,7 +128,7 @@ pub struct ImportedMember {
 #[serde(deny_unknown_fields)]
 pub struct MetadataOverrides {
     #[serde(default, deserialize_with = "present")]
-    pub title: Option<BookTitle>,
+    pub title: Option<NonBlankString>,
     #[serde(default, deserialize_with = "present")]
     pub authors: Option<Vec<String>>,
     #[serde(default, deserialize_with = "present")]
@@ -138,17 +137,6 @@ pub struct MetadataOverrides {
     pub cover_url: Option<String>,
     #[serde(default, deserialize_with = "present")]
     pub ext: Option<BookExt>,
-}
-
-/// Provider IDs are opaque: reject whitespace-only input without rewriting IDs.
-pub(crate) fn nonblank_id<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<String, D::Error> {
-    let id = <String as serde::Deserialize>::deserialize(deserializer)?;
-    if id.trim().is_empty() {
-        return Err(serde::de::Error::custom("source IDs must not be blank"));
-    }
-    Ok(id)
 }
 
 /// Deserialize present keys as T, distinguishing omission from explicit null.
